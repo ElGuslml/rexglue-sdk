@@ -76,6 +76,8 @@ constexpr uint32_t kClassMicrophone = 0x60000000;
 constexpr uint32_t kRatesMask = 64 | 256;
 // The packets a read asks for at most (the library's limit), 1 ms of sound each.
 constexpr uint32_t kMaxPackets = 8;
+// The least recording kept for a game that has not read it yet (five reads of kMaxPackets).
+constexpr uint32_t kBacklogMs = 40;
 
 constexpr X_STATUS kStatusDeviceNotConnected = 0xC000009D;
 
@@ -516,10 +518,14 @@ bool UsbMicrophones::CompleteRead(Slot& slot, std::unique_lock<std::mutex>& lock
 
   // The microphone's own clock paces the reads: one ends when the device has recorded its packets.
   // What the game did not ask for in time (before it starts reading, or while it does not) is dropped
-  // down to two reads' worth, so that the singing reaches it late by no more than that.
+  // down to two reads' worth, so that the singing reaches it late by no more than that. The limit is
+  // five reads and at least kBacklogMs: a device hands over its recording in periods (1024 frames, 21 ms,
+  // for many), and a game that reads 2 ms at a time (Rock Band 2) would otherwise lose a part of each.
   int available = SDL_GetAudioStreamAvailable(slot.stream) / frame_bytes;
   std::vector<int16_t> samples;
-  if (available > static_cast<int>(frames * 5)) {
+  const int backlog_limit =
+      std::max(static_cast<int>(frames * 5), static_cast<int>(slot.rate / 1000 * kBacklogMs));
+  if (available > backlog_limit) {
     const int drop = available - static_cast<int>(frames * 2);
     samples.resize(static_cast<size_t>(drop) * slot.stream_channels);
     SDL_GetAudioStreamData(slot.stream, samples.data(), drop * frame_bytes);
