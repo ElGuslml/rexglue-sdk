@@ -39,6 +39,10 @@ REXCVAR_DEFINE_DOUBLE(usb_microphone_1_gain, 0.0, "Audio",
 REXCVAR_DEFINE_DOUBLE(usb_microphone_2_gain, 0.0, "Audio",
                       "Gain applied to microphone 2's recording, in dB (negative: quieter)")
     .range(-40.0, 20.0);
+REXCVAR_DEFINE_BOOL(usb_microphone_raw, true, "Audio",
+                    "Record the microphones without the system's processing of a voice (automatic gain, noise "
+                    "suppression, echo cancellation: a raw stream where the driver offers one), as a game's pitch "
+                    "detector expects");
 
 namespace rex::audio {
 
@@ -386,7 +390,22 @@ bool UsbMicrophones::OpenStream(Slot& slot) {
   spec.format = SDL_AUDIO_S16;
   spec.channels = slot.stream_channels;
   spec.freq = static_cast<int>(slot.rate);
+  // The raw stream (WASAPI's AUDCLNT_STREAMOPTIONS_RAW) only for this device: SDL reads the hint when it opens one,
+  // and the game's own audio output keeps the system's processing.
+  const bool raw = REXCVAR_GET(usb_microphone_raw);
+  const char* previous_raw = SDL_GetHint(SDL_HINT_AUDIO_DEVICE_RAW_STREAM);
+  const std::string previous_raw_value = previous_raw ? previous_raw : "";
+  if (raw) {
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_RAW_STREAM, "1");
+  }
   slot.stream = SDL_OpenAudioDeviceStream(device, &spec, OnRecorded, work_event_.get());
+  if (raw) {
+    if (previous_raw) {
+      SDL_SetHint(SDL_HINT_AUDIO_DEVICE_RAW_STREAM, previous_raw_value.c_str());
+    } else {
+      SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_RAW_STREAM);
+    }
+  }
   if (!slot.stream) {
     REXAPU_ERROR("USB microphone {}: SDL_OpenAudioDeviceStream failed: {}", slot.index + 1,
                  SDL_GetError());
@@ -395,11 +414,12 @@ bool UsbMicrophones::OpenStream(Slot& slot) {
   const char* name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(slot.stream));
   slot.stream_name = name ? name : slot.device;
   SDL_ResumeAudioStreamDevice(slot.stream);
-  REXAPU_INFO("USB microphone {}: opened, {} ({} Hz, {} channels, {} frames a period), {}",
+  REXAPU_INFO("USB microphone {}: opened, {} ({} Hz, {} channels, {} frames a period), {}{}",
               slot.index + 1, slot.stream_name, device_spec.freq, slot.stream_channels, device_frames,
               slot.channel == 0 || slot.stream_channels == 1
                   ? std::string("all channels")
-                  : "channel " + std::to_string(std::min<int>(slot.channel, slot.stream_channels)));
+                  : "channel " + std::to_string(std::min<int>(slot.channel, slot.stream_channels)),
+              raw ? ", raw" : "");
   return true;
 }
 
