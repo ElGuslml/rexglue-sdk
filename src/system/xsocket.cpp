@@ -11,7 +11,9 @@
 
 #include <cstring>
 
+#include <rex/cvar.h>
 #include <rex/kernel/xam/module.h>
+#include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xsocket.h>
@@ -30,6 +32,11 @@
 #include <netinet/ip.h>
 #include <sys/socket.h>
 #endif
+
+REXCVAR_DEFINE_BOOL(net_loopback_without_online, true, "Online",
+                    "Without online play, a socket the game binds to every network (0.0.0.0) is bound to this "
+                    "PC's loopback (127.0.0.1) instead: the game's own network code still works on the PC, "
+                    "nothing outside it can reach the socket, and Windows' firewall does not ask for access");
 
 namespace rex::system {
 
@@ -192,13 +199,24 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
     bound_port_ = port;
     return X_STATUS_SUCCESS;
   }
-  int ret = bind(native_handle_, (sockaddr*)name, name_len);
+  // Without online play a game's network code (Rock Band 2's binds a UDP socket at every start) has
+  // nobody to reach but itself, and the title's address is the loopback (XNetGetTitleXnAddr): a
+  // socket bound to every network would be a port open on the PC, and Windows' firewall asks the
+  // player for each new executable. Bound to the loopback it answers the game as before.
+  N_XSOCKADDR_IN local = *name;
+  if (!kernel_state_->online_net() && REXCVAR_GET(net_loopback_without_online) && local.sin_family == AF_INET &&
+      uint32_t(local.sin_addr) == INADDR_ANY) {
+    local.sin_addr = INADDR_LOOPBACK;
+    REXSYS_INFO("Socket: bound to the loopback, port {} (no online play; net_loopback_without_online)",
+                uint16_t(local.sin_port));
+  }
+  int ret = bind(native_handle_, (sockaddr*)&local, name_len);
   if (ret < 0) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
   bound_ = true;
-  bound_port_ = name->sin_port;
+  bound_port_ = local.sin_port;
 
   return X_STATUS_SUCCESS;
 }
