@@ -926,7 +926,10 @@ void TextureCache::BindingInfoFromFetchConstant(const xenos::xe_gpu_texture_fetc
       if (REXCVAR_GET(gpu_allow_invalid_fetch_constants)) {
         break;
       }
-      REXGPU_WARN(
+      // A debug line, not a warning: a game leaves a texture slot with this type and a shader still reads it (no
+      // texture is bound, as before). Guitar Hero: Warriors of Rock does it in every song: tens of thousands of lines
+      // a session (46,122 in one log), nothing a player's log needs. --log_level=debug shows them again.
+      REXGPU_DEBUG(
           "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) "
           "has \"invalid\" type! This is incorrect behavior, but you can try "
           "bypassing this by launching Xenia with "
