@@ -730,8 +730,6 @@ void XThread::DeliverAPCs() {
     PERF_counter_inc(kApcQueueDepth);
     XAPC* apc = user_apc_queue.HeadObject(mem);
     uint32_t apc_ptr = mem->HostToGuestVirtual(apc);
-    bool needs_freeing = apc->kernel_routine != XAPC::kDummyKernelRoutine;
-
     util::XeRemoveEntryList(&apc->list_entry, mem);
     apc->enqueued = 0;
 
@@ -753,8 +751,13 @@ void XThread::DeliverAPCs() {
         REXSYS_ERROR("DeliverAPCs: kernel_routine {:08X} not found", uint32_t(apc->kernel_routine));
       }
     } else {
+      // The runtime's own APC (NtQueueApcThread, EnqueueApc): the runtime allocated it. An APC with a kernel
+      // routine of the game's is the game's: its kernel routine frees it, as the console's kernel leaves it
+      // to that routine. Freeing it here as well released the region that held the next APC the game had
+      // allocated at the same address (the heap releases the region of any address in its first page): the
+      // XDK's USB microphone library queued that one twice and the thread's APC list broke (The Beatles:
+      // Rock Band crashed at its start with a microphone connected).
       mem->SystemHeapFree(apc_ptr);
-      needs_freeing = false;
     }
 
     uint32_t normal_routine = memory::load_and_swap<uint32_t>(scratch_ptr + 0);
@@ -774,10 +777,6 @@ void XThread::DeliverAPCs() {
 
     REXSYS_DEBUG("Completed delivery of APC to {:08X} ({:08X}, {:08X}, {:08X})", normal_routine,
                  normal_context, arg1, arg2);
-
-    if (needs_freeing) {
-      mem->SystemHeapFree(apc_ptr);
-    }
 
     old_irql = kernel::xboxkrnl::xeKeKfAcquireSpinLock(ctx, &kthread->apc_lock);
   }

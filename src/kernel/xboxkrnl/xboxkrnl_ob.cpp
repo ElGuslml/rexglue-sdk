@@ -154,20 +154,14 @@ u32 ObReferenceObjectByName_entry(mapped_string name, u32 attributes, u32 object
   return result;
 }
 
-u32 ObDereferenceObject_entry(u32 native_ptr) {
-  REXKRNL_IMPORT_TRACE("ObDereferenceObject", "ptr={:#x}", (uint32_t)native_ptr);
-  // Check if a dummy value from ObReferenceObjectByHandle.
-  if (native_ptr == 0xDEADF00D) {
-    return 0;
-  }
-
-  // The object the reference was taken on: ObReferenceObjectByHandle, ObLookupThreadByThreadId and
-  // XamGetPrivateEnumStructureFromHandle give out its guest object, so it is found by that address, and nothing
-  // is created here. GetNativeObject reads a handle stashed in a dispatch header, which not every guest object
-  // has: an enumerator's X_KENUMERATOR keeps its close message and user index there. It made an event on the
-  // enumerator and released it, and from then on released whatever object had taken that event's handle: the
-  // thread running the next call, or a file the game had just opened (GH Warriors of Rock with many DLC packages,
-  // one asynchronous XEnumerate per package: a read of the disc failed with an invalid handle, "Disc Read Error").
+// The object a reference was taken on: ObReferenceObjectByHandle, ObLookupThreadByThreadId and
+// XamGetPrivateEnumStructureFromHandle give out its guest object, so it is found by that address, and nothing
+// is created here. GetNativeObject reads a handle stashed in a dispatch header, which not every guest object
+// has: an enumerator's X_KENUMERATOR keeps its close message and user index there. It made an event on the
+// enumerator and released it, and from then on released whatever object had taken that event's handle: the
+// thread running the next call, or a file the game had just opened (GH Warriors of Rock with many DLC packages,
+// one asynchronous XEnumerate per package: a read of the disc failed with an invalid handle, "Disc Read Error").
+static object_ref<XObject> FindReferencedObject(uint32_t native_ptr) {
   object_ref<XObject> object;
   auto header = REX_KERNEL_MEMORY()->TranslateVirtual<X_DISPATCH_HEADER*>(native_ptr);
   if (header->wait_list_flink == kXObjSignature) {
@@ -179,6 +173,34 @@ u32 ObDereferenceObject_entry(u32 native_ptr) {
   if (!object) {
     object = REX_KERNEL_OBJECTS()->LookupObjectByGuestObject(native_ptr);
   }
+  return object;
+}
+
+// A reference on an object the caller already has a pointer to, released by ObDereferenceObject. It was a stub,
+// so every ObDereferenceObject after it released one of the object's own references: the XDK's USB microphone
+// library (2.0.8276, The Beatles: Rock Band) references the current thread (KPCR's current_thread) for each read
+// with a completion routine, and its APC dereferences it; the reading thread was freed after a few reads and the
+// game crashed at its start with a microphone connected.
+u32 ObReferenceObject_entry(u32 native_ptr) {
+  REXKRNL_IMPORT_TRACE("ObReferenceObject", "ptr={:#x}", (uint32_t)native_ptr);
+  if (!native_ptr || native_ptr == 0xDEADF00D) {
+    return 0;
+  }
+  auto object = FindReferencedObject(native_ptr);
+  if (object) {
+    object->RetainHandle();
+  }
+  return 0;
+}
+
+u32 ObDereferenceObject_entry(u32 native_ptr) {
+  REXKRNL_IMPORT_TRACE("ObDereferenceObject", "ptr={:#x}", (uint32_t)native_ptr);
+  // Check if a dummy value from ObReferenceObjectByHandle.
+  if (native_ptr == 0xDEADF00D) {
+    return 0;
+  }
+
+  auto object = FindReferencedObject(native_ptr);
   if (object) {
     object->ReleaseHandle();
   }
@@ -265,6 +287,7 @@ REX_EXPORT(__imp__ObOpenObjectByPointer, rex::kernel::xboxkrnl::ObOpenObjectByPo
 REX_EXPORT(__imp__ObLookupThreadByThreadId, rex::kernel::xboxkrnl::ObLookupThreadByThreadId_entry)
 REX_EXPORT(__imp__ObReferenceObjectByHandle, rex::kernel::xboxkrnl::ObReferenceObjectByHandle_entry)
 REX_EXPORT(__imp__ObReferenceObjectByName, rex::kernel::xboxkrnl::ObReferenceObjectByName_entry)
+REX_EXPORT(__imp__ObReferenceObject, rex::kernel::xboxkrnl::ObReferenceObject_entry)
 REX_EXPORT(__imp__ObDereferenceObject, rex::kernel::xboxkrnl::ObDereferenceObject_entry)
 REX_EXPORT(__imp__ObCreateSymbolicLink, rex::kernel::xboxkrnl::ObCreateSymbolicLink_entry)
 REX_EXPORT(__imp__ObDeleteSymbolicLink, rex::kernel::xboxkrnl::ObDeleteSymbolicLink_entry)
@@ -278,7 +301,6 @@ REX_EXPORT_STUB(__imp__ObInsertObject);
 REX_EXPORT_STUB(__imp__ObIsTitleObject);
 REX_EXPORT_STUB(__imp__ObLookupAnyThreadByThreadId);
 REX_EXPORT_STUB(__imp__ObMakeTemporaryObject);
-REX_EXPORT_STUB(__imp__ObReferenceObject);
 REX_EXPORT_STUB(__imp__ObTranslateSymbolicLink);
 REX_EXPORT_STUB(__imp__NtCreateDirectoryObject);
 REX_EXPORT_STUB(__imp__NtCreateSymbolicLinkObject);
