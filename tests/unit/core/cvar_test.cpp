@@ -192,6 +192,24 @@ TEST_CASE("cvar TOML config loading", "[cvar]") {
     auto missing = temp_dir / "nonexistent.toml";
     rex::cvar::LoadConfig(missing);
   }
+
+  SECTION("Config in a folder whose name is not ASCII") {
+    // An accent and an n with a tilde (code page 1252 has them) and Japanese (it does not): the
+    // file is read whatever the process's ANSI code page.
+    auto dir = temp_dir / std::filesystem::path(u"rex_cvar_José_Muñoz_新しい");
+    std::filesystem::create_directories(dir);
+    auto path = dir / "test_config.toml";
+    {
+      std::ofstream file(path);
+      file << "test_int32_flag = 777\n";
+    }
+    REXCVAR_SET(test_int32_flag, 0);
+
+    rex::cvar::LoadConfig(path);
+
+    CHECK(REXCVAR_GET(test_int32_flag) == 777);
+    std::filesystem::remove_all(dir);
+  }
 }
 
 TEST_CASE("cvar config replays values for flags registered after loading", "[cvar]") {

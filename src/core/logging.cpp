@@ -26,6 +26,7 @@
 #include <toml++/toml.hpp>
 
 #include <rex/cvar.h>
+#include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/platform/env.h>
@@ -69,7 +70,7 @@ std::optional<int> RunNumber(const std::filesystem::path& file, std::string_view
   if (file.extension() != ".log") {
     return std::nullopt;
   }
-  std::string stem = file.stem().string();
+  std::string stem = rex::path_to_utf8(file.stem());
   if (!stem.starts_with(prefix)) {
     return std::nullopt;
   }
@@ -267,11 +268,22 @@ void InitLogging(const LogConfig& config) {
     }
     resolved_path = NextSequentialLogPath(log_dir, config.app_name);
   }
+  // spdlog opens the file by a narrow name (_fsopen), in the process's ANSI code page, which is
+  // what path::string() gives. A folder name that code page cannot hold (Japanese on code page
+  // 1252) throws there, as does a file that cannot be created: the program goes on without the file
+  // and says so on its other sinks. An executable whose manifest sets activeCodePage to UTF-8 opens
+  // any name.
+  std::string file_sink_error;
   if (!resolved_path.empty()) {
-    auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(resolved_path.string(), false);
-    sink->set_level(spdlog::level::trace);
-    sink->set_pattern(config.file_pattern);
-    g_file_sink = sink;
+    try {
+      auto sink =
+          std::make_shared<spdlog::sinks::basic_file_sink_mt>(resolved_path.string(), false);
+      sink->set_level(spdlog::level::trace);
+      sink->set_pattern(config.file_pattern);
+      g_file_sink = sink;
+    } catch (const std::exception& e) {
+      file_sink_error = e.what();
+    }
   }
 
   g_extra_sinks = config.extra_sinks;
@@ -298,6 +310,11 @@ void InitLogging(const LogConfig& config) {
 
   if (config.flush_interval.count() > 0)
     spdlog::flush_every(config.flush_interval);
+
+  if (!file_sink_error.empty()) {
+    REXLOG_ERROR("Logging: no log file, {} could not be opened: {}",
+                 rex::path_to_utf8(resolved_path), file_sink_error);
+  }
 }
 
 void InitLogging(std::filesystem::path log_file, spdlog::level::level_enum level) {
@@ -594,7 +611,7 @@ std::map<std::string, std::string> ParseCategoryLevelsFromConfig(
     return result;
 
   try {
-    auto config = toml::parse_file(config_path.string());
+    auto config = toml::parse_file(rex::path_to_utf8(config_path));
     auto* log_table = config["log"].as_table();
     if (!log_table)
       return result;
@@ -606,7 +623,9 @@ std::map<std::string, std::string> ParseCategoryLevelsFromConfig(
       if (value.is_string())
         result[std::string(key)] = value.as_string()->get();
     }
-  } catch (const toml::parse_error&) {}
+  } catch (const std::exception&) {
+    // A config that cannot be read leaves the log's levels as they are (LoadConfig logs why).
+  }
 
   return result;
 }

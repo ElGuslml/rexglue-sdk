@@ -20,6 +20,7 @@
 #include <CLI/CLI.hpp>
 
 #include <rex/cvar.h>
+#include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/platform/env.h>
 
@@ -636,18 +637,27 @@ std::vector<std::string> Init(int argc, char** argv) {
   return positional;
 }
 
+// The path goes to toml++ as UTF-8, which it widens on Windows to open the file. path::string() is
+// the process's ANSI code page there: with a folder name outside ASCII (an accent on code page
+// 1252, Japanese on 932) toml++ could not open the file and every setting in it was ignored, and
+// with a character the code page lacks (Japanese on 1252) string() threw and the game closed at its
+// start. A file that cannot be read is logged and skipped, never the end of the program.
 void LoadConfig(const std::filesystem::path& config_path) {
-  if (!std::filesystem::exists(config_path)) {
-    REXLOG_DEBUG("Config file not found: {}", config_path.string());
+  const std::string path_utf8 = rex::path_to_utf8(config_path);
+  std::error_code exists_error;
+  if (!std::filesystem::exists(config_path, exists_error)) {
+    REXLOG_DEBUG("Config file not found: {}", path_utf8);
     return;
   }
 
   try {
-    auto config = toml::parse_file(config_path.string());
+    auto config = toml::parse_file(path_utf8);
     ApplyTomlTable(config, "");
-    REXLOG_DEBUG("Loaded config from {}", config_path.string());
+    REXLOG_DEBUG("Loaded config from {}", path_utf8);
   } catch (const toml::parse_error& err) {
-    REXLOG_ERROR("Failed to parse config {}: {}", config_path.string(), err.what());
+    REXLOG_ERROR("Failed to parse config {}: {}", path_utf8, err.what());
+  } catch (const std::exception& err) {
+    REXLOG_ERROR("Failed to read config {}: {}", path_utf8, err.what());
   }
 }
 
@@ -700,12 +710,12 @@ void SaveConfig(const std::filesystem::path& config_path) {
   try {
     std::ofstream file(config_path);
     if (!file) {
-      REXLOG_ERROR("SaveConfig: failed to open {}", config_path.string());
+      REXLOG_ERROR("SaveConfig: failed to open {}", rex::path_to_utf8(config_path));
       return;
     }
     file << "# Auto-generated cvar configuration\n";
     file << content;
-    REXLOG_INFO("Saved config to {}", config_path.string());
+    REXLOG_INFO("Saved config to {}", rex::path_to_utf8(config_path));
   } catch (const std::exception& e) {
     REXLOG_ERROR("SaveConfig: {}", e.what());
   }
