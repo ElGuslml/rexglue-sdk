@@ -124,6 +124,12 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
     // The tilt's raw values seen so far and those last logged, for the log.
     bool gip_tilt_seen;
     uint8_t gip_tilt_low, gip_tilt_high, gip_tilt_logged_low, gip_tilt_logged_high;
+    // When it was added, and whether its D-pad's left has been held since then (a PlayStation 2 guitar through a USB
+    // adapter holds it at all times: the PS2 games told a guitar apart by it, and the guitar has no left of its own).
+    // While it is, the left is left out of its buttons; let go once, it is read again from then on.
+    std::chrono::steady_clock::time_point added_at;
+    bool dpad_left_checked;
+    bool dpad_left_stuck;
   };
 
   // WindowListener

@@ -1343,6 +1343,15 @@ void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
                 : state.tilt.axis == kGipTiltSource ? std::string("SDL's tilt button: the GameInput device was not found")
                                                     : std::string("gamepad_tilt_calibration's source"));
   }
+  // A PlayStation 2 guitar through a USB adapter: its D-pad's left already held as it connects (or pressed within
+  // kDpadLeftStuckWindow, as the adapter's first reports arrive: OnControllerDeviceButtonChangedLocked).
+  state.added_at = std::chrono::steady_clock::now();
+  if (SDL_GetGamepadButton(controller, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) {
+    state.dpad_left_checked = true;
+    state.dpad_left_stuck = true;
+    REXLOG_INFO("SDL OnControllerDeviceAdded: its D-pad's left is held as it connects (a PlayStation 2 guitar through "
+                "an adapter holds it at all times): left out until it is let go.");
+  }
   controllers_.push_back(state);
 
   const int ordinal = static_cast<int>(controllers_.size()) - 1;
@@ -1468,6 +1477,10 @@ void SDLInputDriver::OnControllerDeviceSensorLocked(const SDL_Event& event) {
   }
 }
 
+// How soon after a controller is added its D-pad's left, pressed, counts as held from its connection: the time a USB
+// adapter takes to send its first reports.
+constexpr auto kDpadLeftStuckWindow = std::chrono::seconds(2);
+
 void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& event) {
   auto idx = GetControllerIndexFromInstanceID(event.gbutton.which);
   if (!idx) {
@@ -1489,6 +1502,25 @@ void SDLInputDriver::OnControllerDeviceButtonChangedLocked(const SDL_Event& even
       controller.state_changed = true;
     }
     return;
+  }
+  // The D-pad's left held since the controller connected (a PlayStation 2 guitar through a USB adapter, which holds it at
+  // all times; a controller is not connected with its D-pad held): left out until it is let go.
+  if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
+    if (event.gbutton.down && !controller.dpad_left_checked &&
+        std::chrono::steady_clock::now() - controller.added_at < kDpadLeftStuckWindow) {
+      controller.dpad_left_stuck = true;
+      REXLOG_INFO("SDL: \"{}\": its D-pad's left is held from its connection (a PlayStation 2 guitar through an "
+                  "adapter holds it at all times): left out until it is let go.",
+                  SDL_GetGamepadName(controller.sdl));
+    }
+    controller.dpad_left_checked = true;
+    if (controller.dpad_left_stuck) {
+      if (event.gbutton.down) {
+        return;
+      }
+      controller.dpad_left_stuck = false;
+      REXLOG_INFO("SDL: \"{}\": its D-pad's left let go: read again.", SDL_GetGamepadName(controller.sdl));
+    }
   }
   // The controller's own button; the guest's follow from gamepad_remap (the standard layout by default).
   if (event.gbutton.down) {
