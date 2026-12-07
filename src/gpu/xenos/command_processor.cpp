@@ -90,6 +90,18 @@ bool IsKnownRegister(u32 index) {
   return kKnown[index];
 }
 
+// Registers whose writes do more than store into the register file: the scratch registers'
+// write-back, COHER_STATUS_HOST, the gamma ramp's registers, and from the shader constants up the
+// backends' dirty tracking (and the extended registers past kRegisterCount).
+bool RegisterWriteHasSideEffects(u32 index) {
+  return index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) ||
+         (index >= std::to_underlying(xenos::Register::SCRATCH_REG0) &&
+          index <= std::to_underlying(xenos::Register::SCRATCH_REG7)) ||
+         index == std::to_underlying(xenos::Register::COHER_STATUS_HOST) ||
+         (index >= std::to_underlying(xenos::Register::DC_LUT_RW_MODE) &&
+          index <= std::to_underlying(xenos::Register::DC_LUT_WRITE_EN_MASK));
+}
+
 }  // namespace
 
 CommandProcessor::CommandProcessor(XenosGraphicsDriverBase* graphics_system, const TitleInfo& info,
@@ -492,10 +504,21 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
   }
 }
 
+void CommandProcessor::StoreOrWriteRegister(u32 index, u32 value) {
+  // Games write dozens of state registers per draw; most are a plain store, without the two levels
+  // of the virtual WriteRegister. An unknown register still goes there for its warning.
+  if (!RegisterWriteHasSideEffects(index) && IsKnownRegister(index)) [[likely]] {
+    // Volatile for the WAIT_REG_MEM loop.
+    const_cast<volatile u32&>(register_file_->values[index]) = value;
+    return;
+  }
+  WriteRegister(index, value);
+}
+
 void CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) {
   for (u32 i = 0; i < num_registers; ++i) {
     u32 data = memory::load<be_u32>(base + i);
-    WriteRegister(start_index + i, data);
+    StoreOrWriteRegister(start_index + i, data);
   }
 }
 
@@ -696,7 +719,7 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, u32 packet
   if (write_one_reg || count == 1) {
     // One register: a range would cost more than the single write.
     for (u32 m = 0; m < count; m++) {
-      WriteRegister(base_index, reader->ReadAndSwap<u32>());
+      StoreOrWriteRegister(base_index, reader->ReadAndSwap<u32>());
     }
   } else {
     // As a range, so that a backend can take a block of shader constants at once.

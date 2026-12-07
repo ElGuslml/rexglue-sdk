@@ -236,6 +236,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * although the documentation says bit 7 is ignored for PWL.
    */
   virtual void WriteRegister(u32 index, u32 value);
+  // A register without side effects stored directly, any other through WriteRegister.
+  void StoreOrWriteRegister(u32 index, u32 value);
   u32 ReadRegisterValue(u32 index) const;
   virtual void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers);
   virtual void WriteRegisterRangeFromRing(memory::RingBuffer* ring, u32 base, u32 num_registers);

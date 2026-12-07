@@ -52,7 +52,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 9 | `b8917789` | upstream | gpu/d3d12: gpu_async_pipelines_no_frame_wait |
 | 10 | `de3a453a` | upstream | gpu: only look up register info for writes when the debug log is on |
 | 11 | `c2856d12` | ported | gpu/d3d12: copy runs of used float constants with one memcpy each |
-| 12 | `ba271545` | pending | gpu: store side-effect-free type-0 register writes directly |
+| 12 | `ba271545` | ported | gpu: store side-effect-free type-0 register writes directly |
 | 13 | `528d2545` | upstream | gpu: write type-0 shader constant ranges in bulk |
 | 14 | `cd5e9b8e` | pending | memory: log guest context on unhandled guest access violations |
 | 15 | `5c8a347a` | dropped: no project uses it | gpu: gpu_guest_fps_limit to cap the guest frame rate |
