@@ -162,6 +162,15 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   rex::kernel::XLanguage GetUserLanguage() const;
 
   /**
+   * Reads the title's achievements and writes them for launchers, without running it: next to
+   * the unlocks in the user data folder, <TITLEID>.info.toml with every language the executable
+   * has and the icons in <TITLEID>/. A title that launches writes them too. Call after Load.
+   *
+   * @return Ok, or why nothing was written.
+   */
+  [[nodiscard]] Result<void> WriteAchievementCache();
+
+  /**
    * Parks or resumes the audio worker and the XMA decoder.
    *
    * @param paused True to park.

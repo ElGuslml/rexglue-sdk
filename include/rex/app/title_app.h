@@ -62,7 +62,8 @@ class REX_APP_API TitleApp : public App {
 
  protected:
   /**
-   * Requires the Xenos graphics family, audio, input and UI.
+   * Requires the Xenos graphics family, audio, input and UI, or nothing for
+   * --achievements_cache_only.
    */
   AppSysRequirements GetRequirements() const override;
 
@@ -76,6 +77,16 @@ class REX_APP_API TitleApp : public App {
    */
   [[nodiscard]] virtual Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
   CreateGameSource();
+
+  /**
+   * Returns TitleApp's actions: --achievements_cache_only writes the title's achievements for a
+   * launcher (TitleRuntime::WriteAchievementCache) and quits, with no window, sound, controller or
+   * GPU. An override that adds its own returns TitleApp's too and passes them to
+   * TitleApp::OnAction.
+   */
+  std::span<const CLIAction> GetActions() const override;
+
+  [[nodiscard]] Result<void> OnAction(const CLIActionHit& hit) override;
 
   /**
    * Runs after TitleRuntime::Load and before the guest starts.

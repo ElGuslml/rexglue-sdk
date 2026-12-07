@@ -53,6 +53,7 @@ class TitleContext final : public IPhysicalMemory,
       std::string_view name, MoveOnlyFunction<void(std::stop_token)> fn) override;
   std::vector<Achievement> GetAchievements() override;
   [[nodiscard]] Result<std::vector<std::byte>> GetAchievementIcon(u32 image_id) override;
+  Achievement LocalizeAchievement(const Achievement& achievement, u32 xlanguage) override;
   [[nodiscard]] ScopeGuard OnAchievementUnlocked(
       MoveOnlyFunction<void(const Achievement&)> fn) override;
 

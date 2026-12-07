@@ -10,7 +10,11 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
+
+#include <rex/platform.h>
 
 #include <imgui_internal.h>
 
@@ -182,6 +186,49 @@ void Painter::Shadow(ImVec2 min, ImVec2 max, f32 rounding_px) const {
                          ImVec2(max.x + spread, max.y + spread + drop),
                          Pack(style_.shadow, layer_alpha), Px(rounding_px) + spread);
   }
+}
+
+std::string FormatDate(u64 filetime, u32 language) {
+  constexpr u64 kUnixEpoch = 116'444'736'000'000'000ULL;  // 1970-01-01 in FILETIME units (100 ns)
+  if (filetime < kUnixEpoch) {
+    return {};
+  }
+  const auto seconds = static_cast<std::time_t>((filetime - kUnixEpoch) / 10'000'000ULL);
+  std::tm local = {};
+#if REX_PLATFORM_WIN32
+  if (localtime_s(&local, &seconds) != 0) {
+    return {};
+  }
+#else
+  if (!localtime_r(&seconds, &local)) {
+    return {};
+  }
+#endif
+  const int day = local.tm_mday;
+  const int month = local.tm_mon + 1;
+  const int year = local.tm_year + 1900;
+  char text[32];
+  switch (language) {
+    case 1:  // English
+      std::snprintf(text, sizeof(text), "%02d/%02d/%04d", month, day, year);
+      break;
+    case 2:   // Japanese
+    case 7:   // Korean
+    case 8:   // Traditional Chinese
+    case 10:  // Simplified Chinese
+    case 17:
+      std::snprintf(text, sizeof(text), "%04d/%02d/%02d", year, month, day);
+      break;
+    case 3:   // German
+    case 11:  // Polish
+    case 12:  // Russian
+      std::snprintf(text, sizeof(text), "%02d.%02d.%04d", day, month, year);
+      break;
+    default:
+      std::snprintf(text, sizeof(text), "%02d/%02d/%04d", day, month, year);
+      break;
+  }
+  return text;
 }
 
 }  // namespace rex::ui::dialog

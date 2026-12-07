@@ -50,6 +50,8 @@
 #include "kernel/rexkernel_module.h"
 #include "kernel/dispatcher.h"
 #include "kernel/title_state.h"
+#include "kernel/achievement_cache.h"
+#include <rex/platform/file.h>
 #include "kernel/module_registry.h"
 #include "kernel/notification_broadcaster.h"
 #include "kernel/object_table.h"
@@ -798,7 +800,7 @@ std::unique_ptr<rex::filesystem::IXDBFTitleData> TitleState::GetTitleXDBF() cons
   return xam_managers_->GetTitleXDBF();
 }
 
-void TitleState::LoadAchievements() {
+void TitleState::ReadAchievements() {
   std::vector<Achievement> achievements;
 
   const std::unique_ptr<rex::filesystem::IXDBFTitleData> db = xam_managers_->GetTitleXDBF();
@@ -825,12 +827,44 @@ void TitleState::LoadAchievements() {
                   loaded.error().message);
     }
   }
+}
 
+void TitleState::WriteAchievementsForLaunchers() {
+  if (user_data_root_.empty()) {
+    return;
+  }
+  const std::unique_ptr<rex::filesystem::IXDBFTitleData> db = xam_managers_->GetTitleXDBF();
+  if (!db->IsValid()) {
+    return;
+  }
+  kernel::WriteAchievementCache(*db, xam_managers_->GetTitleID(), user_language_,
+                                xam_managers_->GetAchievementManager().ListAchievements(),
+                                platform::ResolveEntryCase(user_data_root_, "achievements"));
+}
+
+void TitleState::LoadAchievements() {
+  ReadAchievements();
   const auto user_root = user_data_root_;
   if (!user_root.empty()) {
     xam_managers_->GetAchievementManager().LoadUnlockStateFrom(user_root,
                                                                xam_managers_->GetTitleID());
   }
+  WriteAchievementsForLaunchers();
+}
+
+Result<void> TitleState::WriteAchievementCache() {
+  if (!setup_complete_) {
+    return Err(ErrorCategory::kRuntime, "the title is not loaded");
+  }
+  if (user_data_root_.empty()) {
+    return Err(ErrorCategory::kConfig, "the user data folder is not set");
+  }
+  if (!xam_managers_->GetTitleXDBF()->IsValid()) {
+    return Err(ErrorCategory::kRuntime, "the executable has no XDBF");
+  }
+  ReadAchievements();
+  WriteAchievementsForLaunchers();
+  return Ok();
 }
 
 Result<void> TitleState::CreateXAM() {

@@ -16,6 +16,12 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
+#include <rex/apu/audio_system.h>
+#include <rex/gpu/graphics_system.h>
+#include <rex/hid/input_system.h>
+#include <rex/logging/log_category.h>
+#include <rex/ppc/image.h>
+#include <rex/setting.h>
 #include <rex/ui/ui_system.h>
 
 #include "app/lifecycle.h"
@@ -52,6 +58,12 @@ namespace rex::app {
 
 namespace {
 
+constexpr CLIAction kTitleActions[] = {
+    {"achievements_cache_only",
+     "Write the title's achievements for a launcher (the user data's achievements folder: "
+     "<TITLEID>.info.toml and the icons) and quit without starting the title"},
+};
+
 std::string ExitMessage(rex::kernel::TitleExitReason reason) {
   switch (reason) {
     case rex::kernel::TitleExitReason::kNormalExit:
@@ -76,6 +88,7 @@ struct TitleApp::State {
   bool com_initialized = false;
   bool unloading = false;
   bool stopped = false;
+  bool achievements_cache_only = false;
 };
 
 TitleApp::TitleApp(std::string_view app_name, const ppc::PPCImage& image)
@@ -95,11 +108,36 @@ rex::kernel::TitleRuntime& TitleApp::GetTitleRuntime() {
 
 AppSysRequirements TitleApp::GetRequirements() const {
   AppSysRequirements needs;
+  if (state_->achievements_cache_only) {
+    return needs;
+  }
   needs.graphics_family = GraphicsFamily::kXenos;
   needs.audio = true;
   needs.input = true;
   needs.ui = true;
   return needs;
+}
+
+std::span<const CLIAction> TitleApp::GetActions() const {
+  return kTitleActions;
+}
+
+Result<void> TitleApp::OnAction(const CLIActionHit& hit) {
+  if (hit.action.name != kTitleActions[0].name) {
+    return App::OnAction(hit);
+  }
+  // --achievements_cache_only, or =true as a launcher passes it.
+  if (const std::optional<std::string>& value = hit.option.value;
+      value && (*value == "false" || *value == "0")) {
+    return Ok();
+  }
+  state_->achievements_cache_only = true;
+  // No window, sound, controller or GPU, whatever the config file says: locked.
+  REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kLock, "none"));
+  REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(SettingLayer::kLock, "none"));
+  REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(SettingLayer::kLock, "none"));
+  REX_TRY_VOID(GetGraphics().GetSettings().driver.SetText(SettingLayer::kLock, "none"));
+  return Ok();
 }
 
 void TitleApp::OnRun() {
@@ -117,6 +155,21 @@ Result<void> TitleApp::LaunchTitle() {
     return Fail("title", Error(ErrorCategory::kRuntime, std::string(message)));
   };
   rex::kernel::TitleRuntime& title = state_->runtime;
+  if (state_->achievements_cache_only) {
+    // The executable loaded by a runtime in tool mode (no guest code, no guest thread), as the
+    // rexglue tools do, then the achievements written, then the app quits.
+    rex::kernel::TitleRuntime tool{ppc::PPCImage{}};
+    Result<void> written = tool.Load();
+    if (written) {
+      written = tool.WriteAchievementCache();
+      tool.Unload();
+    }
+    if (!written) {
+      REXLOG_ERROR("achievements_cache_only: {}", written.error().message);
+    }
+    ::rex::app::RequestShutdown(written ? 0 : 1);
+    return Ok();
+  }
   auto source = CreateGameSource();
   if (!source) {
     return failure(source.error().message);

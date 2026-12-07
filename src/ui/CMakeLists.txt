@@ -3,6 +3,7 @@ add_library(
   imgui_host.cpp
   overlay/achievement_icon_cache.cpp
   overlay/achievement_toast.cpp
+  overlay/achievement_ui.cpp
   overlay/achievement_overlay.cpp
   overlay/bind_table.cpp
   overlay/console/model.cpp

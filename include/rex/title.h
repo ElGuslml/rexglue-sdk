@@ -68,6 +68,21 @@ class IAchievementRegistry {
   [[nodiscard]] virtual Result<std::vector<std::byte>> GetAchievementIcon(u32 image_id) = 0;
 
   /**
+   * Returns an achievement with its name and descriptions in another language, for the SDK's
+   * dialogs when they draw in a language other than the one the achievements were loaded in
+   * (IUISystem::SetOverlayLanguage). The default returns it as it is.
+   *
+   * @param achievement An achievement from GetAchievements or an unlock.
+   * @param xlanguage The XLanguage.
+   * @return The achievement in that language when the title has it and achievements.toml did not
+   *         give its texts, otherwise as it is.
+   */
+  virtual Achievement LocalizeAchievement(const Achievement& achievement, u32 xlanguage) {
+    (void)xlanguage;
+    return achievement;
+  }
+
+  /**
    * Calls a function when an achievement unlocks, on the unlocking thread.
    *
    * @return The guard, destroyed to stop the calls.

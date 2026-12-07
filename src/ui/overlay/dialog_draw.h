@@ -100,6 +100,16 @@ class Painter {
   std::array<ImFont*, static_cast<size_t>(DialogFont::kCount)> fonts_{};
 };
 
+/**
+ * A date in a language's usual order, in the local time zone: 09/27/2026 in English, 27.09.2026 in
+ * German, 2026/09/27 in Japanese.
+ *
+ * @param filetime The time in FILETIME units, as the unlocks keep it.
+ * @param language The XLanguage.
+ * @return The date, empty for a time before 1970.
+ */
+std::string FormatDate(u64 filetime, u32 language);
+
 }  // namespace dialog
 
 }  // namespace rex::ui

@@ -7,7 +7,9 @@
 #include <iterator>
 #include <memory>
 
+#include <rex/filesystem/xdbf.h>
 #include <rex/kernel/title_runtime.h>
+#include <rex/kernel/types/content.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/object/object.h>
@@ -253,6 +255,33 @@ Result<std::vector<std::byte>> TitleContext::GetAchievementIcon(u32 image_id) {
     }
   }
   return Err<std::vector<std::byte>>(ErrorCategory::kNotFound, "no icon has the image id");
+}
+
+Achievement TitleContext::LocalizeAchievement(const Achievement& achievement, u32 xlanguage) {
+  const std::unique_ptr<rex::filesystem::IXDBFTitleData> db = runtime_.GetTitleXDBF();
+  if (!db || !db->IsValid()) {
+    return achievement;
+  }
+  const XLanguage requested = ToXLanguage(xlanguage);
+  const XLanguage loaded = db->GetSupportedLanguage(runtime_.GetUserLanguage());
+  if (requested == XLanguage::kInvalid || db->GetSupportedLanguage(requested) != requested ||
+      requested == loaded) {
+    return achievement;
+  }
+  for (const auto& entry : db->GetAchievements()) {
+    if (static_cast<u32>(entry.id) != achievement.id) {
+      continue;
+    }
+    if (db->GetStringTableEntry(loaded, entry.label_id) != achievement.label) {
+      return achievement;  // achievements.toml gave its own texts
+    }
+    Achievement result = achievement;
+    result.label = db->GetStringTableEntry(requested, entry.label_id);
+    result.description = db->GetStringTableEntry(requested, entry.description_id);
+    result.unachieved_description = db->GetStringTableEntry(requested, entry.unachieved_id);
+    return result;
+  }
+  return achievement;
 }
 
 ScopeGuard TitleContext::OnAchievementUnlocked(MoveOnlyFunction<void(const Achievement&)> fn) {

@@ -174,6 +174,14 @@ class TitleState : public ITitleExit,
   std::unique_ptr<rex::filesystem::IXDBFTitleData> GetTitleXDBF() const;
 
   /**
+   * Reads the achievements and writes them for launchers (kernel/achievement_cache.h), without
+   * running the title. Call after Load.
+   *
+   * @return Ok, or why nothing was written.
+   */
+  [[nodiscard]] Result<void> WriteAchievementCache();
+
+  /**
    * Builds the facts about the title that systems read at attach.
    *
    * @return The video mode, and the title ID when an executable is loaded, else 0.
@@ -429,7 +437,13 @@ class TitleState : public ITitleExit,
   void EndServing();
   void ReleaseXAMApps();
   void DestroyXAM();
+  /** The achievements of the XDBF into the manager, achievements.toml applied. */
+  void ReadAchievements();
+  /** The achievements read, the unlocks, and the cache for launchers (kernel/achievement_cache.h).
+   */
   void LoadAchievements();
+  /** The cache for launchers from the achievements read. */
+  void WriteAchievementsForLaunchers();
 
   /**
    * Reports whether a terminate notification runs past the timeout.

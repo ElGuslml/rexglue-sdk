@@ -101,6 +101,10 @@ rex::kernel::XLanguage TitleRuntime::GetUserLanguage() const {
   return state_->GetUserLanguage();
 }
 
+Result<void> TitleRuntime::WriteAchievementCache() {
+  return state_->WriteAchievementCache();
+}
+
 void TitleRuntime::SetAudioPaused(bool paused) {
   state_->SetAudioPaused(paused);
 }

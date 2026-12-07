@@ -80,7 +80,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 35 | `61ccef74` | ported | ui: quit prompt through a condition, language set by the game |
 | 36 | `5a61aaf0` | ported | input: gamepad_remap, a controller's buttons moved to other Xbox 360 controls |
 | 37 | `de85e581` | ported | ui: ImGui textures on request, Barlow and a common style for the SDK's dialogs |
-| 38 | `7818452f` | pending | achievements: toast and list in the dialogs' style, icons on any drawer, cache for launchers |
+| 38 | `7818452f` | ported | achievements: toast and list in the dialogs' style, icons on any drawer, cache for launchers |
 | 39 | `8b911bd9` | ported | audio: audio_callback_min_interval_us |
 | 40 | `0a3adc6b` | pending | xma: a packet's skip count carries into the next input buffer |
 | 41 | `c9bcbd86` | ported | input: gamepad_subtype, a gamepad reported as a guitar or drum kit |
@@ -94,7 +94,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 49 | `704a9bd8` | upstream | profile_root in UTF-8, the achievement files through wide paths |
 | 50 | `3e4ada31` | pending | the profile follows the controller that starts the game; the others are its guests |
 | 51 | `19052996` | pending | guitar_subtype, the XInput subtype reported for a guitar |
-| 52 | `c0f5645a` | pending | the achievement cache also writes the title's own icon |
+| 52 | `c0f5645a` | ported (with 38) | the achievement cache also writes the title's own icon |
 | 53 | `0706d3e9` | pending | xma: an output buffer whose offsets meet is full only if the decoder wrote into it |
 | 54 | `a7540642` | pending | xma: a frame whose length straddles an XMA1 packet's end is decoded |
 | 55 | `a2fa06a8` | pending | USB microphones answered with the host's recording devices |
