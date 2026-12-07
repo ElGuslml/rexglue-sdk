@@ -65,7 +65,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 22 | `8443c9ea` | ported | codegen: keep the return address in the frame when eliding __savegprlr |
 | 23 | `698f896a` | ported | gpu: poll WAIT_REG_MEM every 100 us, not every millisecond |
 | 24 | `63082119` | upstream | cmake: stage the runtime DLLs and GPU plugins on every build |
-| 25 | `bdafbcab` | pending | codegen: keep a share_registers function's registers across calls |
+| 25 | `bdafbcab` | ported | codegen: keep a share_registers function's registers across calls |
 | 26 | `d542e5cf` | pending | gpu: optional draw observer in the command processor |
 | 27 | `ac4e8afa` | pending | gpu: switch to turn host rendering off (sync-only command processor) |
 | 28 | `8ff7a968` | pending | gpu: a sync-only consumer answers occlusion queries |

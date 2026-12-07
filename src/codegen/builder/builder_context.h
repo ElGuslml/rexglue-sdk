@@ -57,6 +57,12 @@ struct RecompilerLocalVariables {
 /** Placeholder lines that stand for copying every localized nonvolatile into ctx or back. */
 inline constexpr std::string_view kSyncToCtx = "@sync_to_ctx";
 inline constexpr std::string_view kSyncFromCtx = "@sync_from_ctx";
+/**
+ * Placeholder lines that stand for keeping what ctx held in every localized nonvolatile across a
+ * call: a copy before kSyncToCtx, put back after kSyncFromCtx.
+ */
+inline constexpr std::string_view kSaveSharedCtx = "@save_shared_ctx";
+inline constexpr std::string_view kRestoreSharedCtx = "@restore_shared_ctx";
 
 /**
  * Flush mode state of the host floating point control register. kUnknown is the initial state and

@@ -260,11 +260,19 @@ void BuilderContext::EmitCallToFunction(const FunctionNode& target_fn) {
     }
   }
 
+  // A register-sharing function (an SEH funclet, or one a game marks, such as a caller of setjmp)
+  // reads and writes the nonvolatiles in ctx, so the localized ones are handed over and taken back.
+  // What ctx held belongs to a register-sharing function further up the stack, whose registers the
+  // guest code here would have saved and restored: it is put back after the call.
   if (target_fn.IsRegisterSharing()) {
+    Println("\t{{");
+    Println("\t{}", kSaveSharedCtx);
     Println("\t{}", kSyncToCtx);
     emit_ctx.Reference(name);
     Println("\t{}(ctx, base);", name);
     Println("\t{}", kSyncFromCtx);
+    Println("\t{}", kRestoreSharedCtx);
+    Println("\t}}");
     return;
   }
 

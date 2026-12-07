@@ -289,6 +289,27 @@ void EmitPrint(std::string& out, std::format_string<Args...> fmt, Args&&... args
   std::vformat_to(std::back_inserter(out), fmt.get(), std::make_format_args(args...));
 }
 
+/** Calls visit with the name of each localized nonvolatile. */
+template <class Visit>
+void ForEachLocalNonVolatile(const RecompilerLocalVariables& locals, Visit&& visit) {
+  for (size_t i = 14; i < 32; ++i) {
+    if (locals.r[i])
+      visit(std::format("r{}", i));
+  }
+  for (size_t i = 14; i < 32; ++i) {
+    if (locals.f[i])
+      visit(std::format("f{}", i));
+  }
+  for (size_t i = 14; i < 128; ++i) {
+    if ((i < 32 || i >= 64) && locals.v[i])
+      visit(std::format("v{}", i));
+  }
+  for (size_t i = 2; i < 6; ++i) {
+    if (locals.cr[i])
+      visit(std::format("cr{}", i));
+  }
+}
+
 /**
  * Builds one assignment per localized nonvolatile, from the locals into ctx or back. The localized
  * r0, r11 and r12 go into ctx only, since a register-sharing callee reads them and they are
@@ -308,30 +329,36 @@ std::string RegisterSyncLines(const RecompilerLocalVariables& locals, bool to_ct
         copy(std::format("r{}", i));
     }
   }
-  for (size_t i = 14; i < 32; ++i) {
-    if (locals.r[i])
-      copy(std::format("r{}", i));
-  }
-  for (size_t i = 14; i < 32; ++i) {
-    if (locals.f[i])
-      copy(std::format("f{}", i));
-  }
-  for (size_t i = 14; i < 128; ++i) {
-    if ((i < 32 || i >= 64) && locals.v[i])
-      copy(std::format("v{}", i));
-  }
-  for (size_t i = 2; i < 6; ++i) {
-    if (locals.cr[i])
-      copy(std::format("cr{}", i));
-  }
+  ForEachLocalNonVolatile(locals, copy);
+  return lines;
+}
+
+/**
+ * Builds one line per localized nonvolatile that keeps what ctx held across a call to a
+ * register-sharing function: a copy taken before the locals go into ctx, or put back after they
+ * come out.
+ */
+std::string SharedRegisterLines(const RecompilerLocalVariables& locals, bool save) {
+  std::string lines;
+  ForEachLocalNonVolatile(locals, [&](const std::string& name) {
+    if (save)
+      EmitPrintln(lines, "\tconst auto shared_{0} = ctx.{0};", name);
+    else
+      EmitPrintln(lines, "\tctx.{0} = shared_{0};", name);
+  });
   return lines;
 }
 
 /** Replaces each sync placeholder line with the copies, known only once the body is emitted. */
 void ExpandRegisterSync(std::string& body, const RecompilerLocalVariables& locals) {
-  for (const bool to_ctx : {true, false}) {
-    const std::string marker = std::format("\t{}\n", to_ctx ? kSyncToCtx : kSyncFromCtx);
-    const std::string lines = RegisterSyncLines(locals, to_ctx);
+  const std::pair<std::string_view, std::string> expansions[] = {
+      {kSyncToCtx, RegisterSyncLines(locals, true)},
+      {kSyncFromCtx, RegisterSyncLines(locals, false)},
+      {kSaveSharedCtx, SharedRegisterLines(locals, true)},
+      {kRestoreSharedCtx, SharedRegisterLines(locals, false)},
+  };
+  for (const auto& [placeholder, lines] : expansions) {
+    const std::string marker = std::format("\t{}\n", placeholder);
     for (size_t at = body.find(marker); at != std::string::npos;
          at = body.find(marker, at + lines.size())) {
       body.replace(at, marker.size(), lines);
