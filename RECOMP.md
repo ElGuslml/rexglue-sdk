@@ -129,7 +129,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 83 | `28cef617` | upstream | the Xbox Live Vision camera's exports built |
 | 84 (its message says 82) | `9982a899` | pending | shared memory requests of valid pages without the global lock |
 | 85 | `5fcc8462` | ported | the player's output settings: device, channels, volume, silence in the background |
-| 86 | `1e394fc4` | pending | gpu_adapter, the GPU to draw with by PCI vendor and device IDs |
+| 86 | `1e394fc4` | ported | gpu_adapter, the GPU to draw with by PCI vendor and device IDs |
 | 87 | `fd94ce3c` | ported (with 56) | gamepad_device_subtypes takes capability flags after the subtype |
 | 88 | `899b78c1` | pending | the signal gate told which submission each signal came in |
 | 89 | `1ab42651` | pending | the profile signed in to Xbox Live with an online XUID |

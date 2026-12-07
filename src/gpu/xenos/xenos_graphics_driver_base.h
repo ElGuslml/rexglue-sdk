@@ -32,6 +32,7 @@
 #include <rex/xenos/register.h>
 #include <rex/settings_registry.h>
 #include "gpu/xenos/host/graphics_provider.h"
+#include "gpu/xenos/host/gpu_adapter.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/host/xenos_presentation.h"
 #include "gpu/xenos/xenos_settings.h"
@@ -89,6 +90,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
     return presentation_ ? presentation_->GetPresenter() : nullptr;
   }
   ::rex::gpu::GraphicsProvider* GetProvider() const { return provider_.get(); }
+
+  /** Reads gpu.adapter: the GPU's PCI IDs, or nothing to let the provider choose. */
+  std::optional<GpuAdapterIds> GetAdapterIds() const;
 
   /**
    * Reports a host GPU loss. Callable from any thread, repeatedly.

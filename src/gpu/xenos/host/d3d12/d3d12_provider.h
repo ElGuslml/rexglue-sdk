@@ -12,10 +12,12 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <rex/settings_registry.h>
 
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
 #include "gpu/xenos/host/d3d12/d3d12_settings.h"
+#include "gpu/xenos/host/gpu_adapter.h"
 #include "gpu/xenos/host/graphics_provider.h"
 
 namespace rex::gpu::d3d12 {
@@ -35,8 +37,10 @@ class D3D12Provider : public GraphicsProvider {
    *
    * @param adapter_index The adapter to use, or -1 for the first one that fits.
    * @param settings The gpu.d3d12 settings, which must outlive the provider.
+   * @param adapter_ids The hardware adapter of these PCI IDs (gpu.adapter), before the index.
    */
-  static std::unique_ptr<D3D12Provider> Create(i32 adapter_index, const D3D12Settings& settings);
+  static std::unique_ptr<D3D12Provider> Create(i32 adapter_index, const D3D12Settings& settings,
+                                               std::optional<GpuAdapterIds> adapter_ids = {});
 
   const D3D12Settings& GetSettings() const { return *settings_; }
 
@@ -128,7 +132,7 @@ class D3D12Provider : public GraphicsProvider {
   const D3D12Settings* settings_ = nullptr;
 
   static bool EnableIncreaseBasePriorityPrivilege();
-  bool Initialize(i32 adapter_index);
+  bool Initialize(i32 adapter_index, std::optional<GpuAdapterIds> adapter_ids);
 
   using PFNCreateDXGIFactory2 = HRESULT(WINAPI*)(UINT Flags, REFIID riid,
                                                  _COM_Outptr_ void** ppFactory);

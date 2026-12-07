@@ -24,7 +24,8 @@ namespace vulkan {
 std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emulation,
                                                        const bool with_presentation,
                                                        const i32 device_index,
-                                                       const VulkanSettings& settings) {
+                                                       const VulkanSettings& settings,
+                                                       std::optional<GpuAdapterIds> adapter_ids) {
   auto provider = std::make_unique<VulkanProvider>(Key{});
   provider->settings_ = &settings;
 
@@ -56,7 +57,27 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
                std::string_view{physical_device_properties.deviceName});
   }
 
-  if (device_index >= 0 && static_cast<u32>(device_index) < physical_devices.size()) {
+  // gpu.adapter: the physical device of those PCI IDs, before the index.
+  if (adapter_ids) {
+    for (const VkPhysicalDevice physical_device : physical_devices) {
+      VkPhysicalDeviceProperties properties;
+      ifn.vkGetPhysicalDeviceProperties(physical_device, &properties);
+      if (properties.vendorID == adapter_ids->vendor &&
+          properties.deviceID == adapter_ids->device) {
+        provider->vulkan_device_ =
+            VulkanDevice::CreateIfSupported(provider->vulkan_instance_.get(), physical_device,
+                                            with_gpu_emulation, with_presentation, settings);
+        break;
+      }
+    }
+    if (!provider->vulkan_device_) {
+      REXUI_WARN("gpu.adapter {:04X}:{:04X} is not found, the device chosen by gpu.vulkan.device",
+                 adapter_ids->vendor, adapter_ids->device);
+    }
+  }
+
+  if (!provider->vulkan_device_ && device_index >= 0 &&
+      static_cast<u32>(device_index) < physical_devices.size()) {
     provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
         provider->vulkan_instance_.get(), physical_devices[static_cast<size_t>(device_index)],
         with_gpu_emulation, with_presentation, settings);

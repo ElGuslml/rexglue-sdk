@@ -131,6 +131,21 @@ u32 XenosGraphicsDriverBase::GetResolutionScaleY() const {
       1, graphics_settings_ != nullptr ? graphics_settings_->resolution_scale_y.Get() : 1));
 }
 
+std::optional<GpuAdapterIds> XenosGraphicsDriverBase::GetAdapterIds() const {
+  if (graphics_settings_ == nullptr) {
+    return std::nullopt;
+  }
+  const std::string text = graphics_settings_->adapter.Get();
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  const std::optional<GpuAdapterIds> ids = ParseGpuAdapter(text);
+  if (!ids) {
+    REXGPU_WARN("gpu.adapter '{}' is not a vendor and device ID pair such as 10DE:2782", text);
+  }
+  return ids;
+}
+
 i32 XenosGraphicsDriverBase::GetAnisotropicOverride() const {
   return graphics_settings_ != nullptr ? graphics_settings_->anisotropic_override.Get() : 3;
 }

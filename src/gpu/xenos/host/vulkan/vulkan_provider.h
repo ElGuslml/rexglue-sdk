@@ -12,9 +12,11 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <rex/settings_registry.h>
 
 #include "gpu/xenos/host/graphics_provider.h"
+#include "gpu/xenos/host/gpu_adapter.h"
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
 #include "gpu/xenos/host/vulkan/vulkan_instance.h"
 #include "gpu/xenos/host/vulkan/vulkan_settings.h"
@@ -35,10 +37,12 @@ class VulkanProvider : public GraphicsProvider {
    * @param with_presentation True to create the instance with surface support.
    * @param device_index The physical device to use, or -1 to choose.
    * @param settings The gpu.vulkan settings, which must outlive the provider.
+   * @param adapter_ids The physical device of these PCI IDs (gpu.adapter), before the index.
    * @return The provider, or null when no usable device exists.
    */
   static std::unique_ptr<VulkanProvider> Create(bool with_gpu_emulation, bool with_presentation,
-                                                i32 device_index, const VulkanSettings& settings);
+                                                i32 device_index, const VulkanSettings& settings,
+                                                std::optional<GpuAdapterIds> adapter_ids = {});
 
   const VulkanSettings& GetSettings() const { return *settings_; }
 

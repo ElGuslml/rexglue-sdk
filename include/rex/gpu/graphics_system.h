@@ -43,6 +43,11 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
               "Guest vblank rate in Hz, 0 for the refresh rate of the title's video mode. Ignored "
               "when vsync is off",
               Range{0.0, 1000.0});
+  REX_SETTING(std::string, adapter, "",
+              "The GPU to draw with by its PCI vendor and device IDs, \"10DE:2782\" (the same in "
+              "Direct3D 12 and Vulkan, unlike their adapter indices), before gpu.d3d12.adapter and "
+              "gpu.vulkan.device; not found, those choose, with a warning. Empty: as they choose",
+              kInitOnly);
   REX_SETTING(
       bool, vblank_follows_display, false,
       "With vsync, the guest's vertical blank follows the display's (Windows: the monitor "

@@ -32,10 +32,11 @@ bool D3D12Provider::IsD3D12APIAvailable() {
 }
 
 std::unique_ptr<D3D12Provider> D3D12Provider::Create(i32 adapter_index,
-                                                     const D3D12Settings& settings) {
+                                                     const D3D12Settings& settings,
+                                                     std::optional<GpuAdapterIds> adapter_ids) {
   auto provider = std::make_unique<D3D12Provider>(Key{});
   provider->settings_ = &settings;
-  if (!provider->Initialize(adapter_index)) {
+  if (!provider->Initialize(adapter_index, adapter_ids)) {
     REXGPU_FATAL(
         "Unable to initialize Direct3D 12 graphics subsystem.\n"
         "\n"
@@ -101,7 +102,7 @@ bool D3D12Provider::EnableIncreaseBasePriorityPrivilege() {
   return enabled;
 }
 
-bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+bool D3D12Provider::Initialize(i32 adapter_index_wanted, std::optional<GpuAdapterIds> adapter_ids) {
   library_dxgi_ = LoadLibraryW(L"dxgi.dll");
   library_d3d12_ = LoadLibraryW(L"D3D12.dll");
   if (!library_dxgi_ || !library_d3d12_) {
@@ -222,7 +223,25 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
 
   u32 adapter_index = 0;
   IDXGIAdapter1* adapter = nullptr;
-  while (dxgi_factory->EnumAdapters1(adapter_index, &adapter) == S_OK) {
+  // gpu.adapter: the hardware adapter of those PCI IDs that creates a device, before the index.
+  if (adapter_ids) {
+    for (u32 index = 0; dxgi_factory->EnumAdapters1(index, &adapter) == S_OK; ++index) {
+      DXGI_ADAPTER_DESC1 desc;
+      if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
+          desc.VendorId == adapter_ids->vendor && desc.DeviceId == adapter_ids->device &&
+          SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0, _uuidof(ID3D12Device),
+                                             nullptr))) {
+        break;
+      }
+      adapter->Release();
+      adapter = nullptr;
+    }
+    if (!adapter) {
+      REXGPU_WARN("gpu.adapter {:04X}:{:04X} is not found, the adapter chosen by gpu.d3d12.adapter",
+                  adapter_ids->vendor, adapter_ids->device);
+    }
+  }
+  while (!adapter && dxgi_factory->EnumAdapters1(adapter_index, &adapter) == S_OK) {
     DXGI_ADAPTER_DESC1 adapter_desc;
     if (SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
       if (SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0, _uuidof(ID3D12Device),
