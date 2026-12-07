@@ -248,6 +248,8 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
      "gpu.xenos.render_target_skip_transfers_on_overwrite"},
     {"render_target_draw_clears", "gpu.xenos.render_target_draw_clears"},
     {"audio_callback_min_interval_us", "apu.callback_min_interval_us"},
+    {"audio_keep_time", "apu.keep_time"},
+    {"audio_keep_time_device_gaps", "apu.keep_time_device_gaps"},
     {"gamepad_subtype", "hid.gamepad_subtype"},
     {"quit_prompt", "ui.quit_prompt"},
     {"debug_hotkeys", "ui.debug_hotkeys"},

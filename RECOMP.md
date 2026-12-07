@@ -104,15 +104,15 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 59 | `78f84376` | ported | gamepad_device_remap, the layout of particular controllers |
 | 60 | `95a42ba7` | ported | whammy bars that rest elsewhere: calibration, a guitar reporting itself as a gamepad |
 | 61 | `c57fadb3` | pending | vblank_follows_display, the emulated vertical blank on the display's own |
-| 62 | `29a81d06` | pending | audio_keep_time, the silence played for a late frame made up |
-| 62b | `fa21e394` | pending | audio_keep_time's log line outside the frames' lock |
+| 62 | `29a81d06` | ported | audio_keep_time, the silence played for a late frame made up |
+| 62b | `fa21e394` | ported (with 62) | audio_keep_time's log line outside the frames' lock |
 | 63 | `b4091a55` | pending | audio_thread_priority, the audio threads in "Pro Audio" (MMCSS) |
 | 64 | `29c06ff0` | pending | audio_wasapi_exclusive, sound through WASAPI in exclusive mode |
 | 65 | `34e1f46d` | ported | NtCancelIoFile succeeds; NtCancelIoFileEx finds nothing to cancel |
 | 66 | `6fd5386c` | ported | the device in use by changes; TakeDeviceKindChange for a game's hook |
 | 67 | `04f9b256` | ported | Shift, Ctrl and Alt as keys of their own for the keyboard's controller |
 | 68 | `4474b94d` | ported | debug_hotkeys, and a key the keyboard's controller plays fires no bind |
-| 69 | `a8221050` | pending | audio_keep_time never drops a frame the device is about to take |
+| 69 | `a8221050` | ported (with 62) | audio_keep_time never drops a frame the device is about to take |
 | 70 | `df341f97` | pending | a precise vblank timer; just under a VRR display's top rate |
 | 71 | `71362845` | ported | guitar_ps3_protocol, a PS3 Guitar Hero guitar as an Xbox 360 guitar |
 | 72 | `0a7c86cc` | ported | gamepad_tilt_calibration, the tilt from any axis or the accelerometer |
@@ -167,7 +167,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 121 | `8823c730` | upstream | Audio: the game told the speakers it plays on |
 | 122 | `10a7a7cf` | pending | Display: refresh rates up to 1000 Hz, the vblank spin a quarter of a tick |
 | 123 | `cd2bb217` | upstream | Clock: the guest's clock no longer gains on the host's |
-| 124 | `a764adcd` | pending | Audio: a gap in the device's own output is made up |
+| 124 | `a764adcd` | ported (with 62) | Audio: a gap in the device's own output is made up |
 | 125 | `a9a11b99` | ported (with 112) | Input: the keyboard's pad on Guitar Hero III's controller layout too |
 | 126 | `9c636cf5` | ported (with 112) | Input: the keyboard on GH III's layout also when it is reported as a gamepad |
 | 127 | `4e91e3a8` | pending | Filesystem: game data overlays |

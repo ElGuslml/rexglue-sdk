@@ -33,6 +33,7 @@ class AudioSystem final : public rex::apu::IAudioSystem {
   void CloseStream(rex::apu::AudioStreamID stream) override;
   [[nodiscard]] Result<void> Submit(rex::apu::AudioStreamID stream,
                                     rex::apu::AudioFrame frame) override;
+  bool IsCatchingUp(rex::apu::AudioStreamID stream) const override;
   u32 GetOutputChannels() const override;
   rex::apu::AudioStats GetStats() const override;
   void SetFocused(bool focused) override;
@@ -52,6 +53,11 @@ class AudioSystem final : public rex::apu::IAudioSystem {
   void Stop();
 
  private:
+  struct GapWatch;
+
+  /** keep_time_device_gaps: owes the open streams the frames of a gap in the device's output. */
+  void WatchDeviceGaps(GapWatch& gaps);
+
   rex::apu::AudioSettings settings_;
   struct State;
   std::unique_ptr<State> state_;

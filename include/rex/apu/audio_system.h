@@ -60,6 +60,21 @@ class REX_APU_API AudioSettings final : public SettingOwner {
               "call, in microseconds, 0 to call it as soon as a frame is free. The console calls "
               "it every 5333 us; the device frees frames in bursts",
               Range{0, 5000});
+  REX_SETTING(
+      bool, keep_time, false,
+      "The sound keeps real time when a title's audio comes late: each frame of silence the "
+      "device plays for want of the title's (its audio thread held up longer than the queue "
+      "lasts) is made up by dropping one of the title's next frames while the device has "
+      "others of them to play, a short skip instead of the sound staying that much behind (a "
+      "music game's notes do not wait). Off: the silence delays the rest of the sound");
+  REX_SETTING(
+      bool, keep_time_device_gaps, true,
+      "With keep_time: a gap in the device's own output is made up too. When the device's "
+      "call comes late and the device runs dry, it plays the gap and then the title's sound, "
+      "late by that much for good, though no frame was missing from the queue. The frames "
+      "given to the device are compared with the time that passed, and when they fall "
+      "behind and stay behind (4 ms or more from one 1.5 s window to the next), as many of "
+      "the title's next frames are dropped");
   REX_SETTING(std::string, usb_microphone_1, "",
               "Recording device that answers for the title's USB microphone 1: a device's name as "
               "the system lists it, \"default\" for the system's default recording device, empty "
@@ -95,7 +110,7 @@ class REX_APU_API AudioSettings final : public SettingOwner {
  * A sample that is not finite becomes silence. With apu.peak_limit above 0, a stream whose peak
  * stays above it for two periods ramps to silence until a frame comes back under it.
  */
-REX_DECLARE_INTERFACE(IAudioSystem, 5)
+REX_DECLARE_INTERFACE(IAudioSystem, 6)
   static constexpr u32 kMaxStreams = 8;
 
   virtual AudioSettings& GetSettings() = 0;
@@ -120,6 +135,12 @@ REX_DECLARE_INTERFACE(IAudioSystem, 5)
    * @return Ok, or an error when the stream is unknown or holds max_queued_frames.
    */
   [[nodiscard]] virtual Result<void> Submit(AudioStreamID stream, AudioFrame frame) = 0;
+
+  /**
+   * Reports whether a stream owes frames for silence the device played (keep_time): its next
+   * frames are dropped as they come, and its title should be asked for them without delay.
+   */
+  virtual bool IsCatchingUp(AudioStreamID stream) const = 0;
 
   /**
    * Returns the channel count the device plays. It is fixed before any title launches. The count is

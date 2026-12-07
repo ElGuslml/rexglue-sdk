@@ -739,3 +739,45 @@ REX_TEST_CASE("the driver setting is frozen and the gain setting is not", "[apu]
     CHECK_FALSE(REX_SETTINGS().Find("apu.gain").value()->IsFrozen());
   });
 }
+
+REX_TEST_CASE("keep_time drops as many of a late stream's frames as the silence it caused",
+              "[apu]") {
+  Run({{"apu.driver", "none"}, {"apu.keep_time", "true"}}, [](rex::apu::IAudioSystem& audio) {
+    std::atomic<int> played{0};
+    auto stream = audio.OpenStream([&played] { ++played; });
+    REQUIRE(stream);
+    REQUIRE(audio.Submit(*stream, Constant(0.1f)));
+    REQUIRE(WaitFor([&] { return audio.IsCatchingUp(*stream); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // Frames come faster than the mix takes them: one stays queued and the others are dropped,
+    // each credited at once, until the silence is made up.
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    int submitted = 0;
+    while (audio.IsCatchingUp(*stream) && std::chrono::steady_clock::now() < end) {
+      if (audio.Submit(*stream, Constant(0.1f))) {
+        ++submitted;
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    CHECK_FALSE(audio.IsCatchingUp(*stream));
+    CHECK(submitted >= 8);
+    CHECK(audio.GetStats().queued_frames <= 1);
+    audio.CloseStream(*stream);
+  });
+}
+
+REX_TEST_CASE("without keep_time a late stream owes nothing", "[apu]") {
+  Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
+    auto stream = audio.OpenStream([] {});
+    REQUIRE(stream);
+    REQUIRE(audio.Submit(*stream, Constant(0.1f)));
+    REQUIRE(WaitFor([&] { return audio.GetStats().underruns >= 5; }));
+    CHECK_FALSE(audio.IsCatchingUp(*stream));
+    for (int i = 0; i < 4; ++i) {
+      REQUIRE(audio.Submit(*stream, Constant(0.1f)));
+    }
+    CHECK(audio.GetStats().queued_frames >= 3);
+    audio.CloseStream(*stream);
+  });
+}

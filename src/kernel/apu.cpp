@@ -108,14 +108,20 @@ void APU::WorkerMain() {
       const auto index = result.second;
       u32 client_callback;
       u32 client_callback_arg;
+      rex::apu::AudioStreamID stream{};
       {
         std::lock_guard lock(mutex_);
         client_callback = clients_[index].callback;
         client_callback_arg = clients_[index].wrapped_callback_arg;
+        stream = clients_[index].stream;
       }
       if (client_callback) {
         REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
-        PaceClientCallback(index);
+        // Frames owed for silence the device played (apu.keep_time) are made as fast as the
+        // client can.
+        if (!audio_ || !audio_->IsCatchingUp(stream)) {
+          PaceClientCallback(index);
+        }
         last_callback_[index] = std::chrono::steady_clock::now();
         u64 args[] = {client_callback_arg};
         StateOf(runtime_).GetFunctionDispatcher()->Execute(
