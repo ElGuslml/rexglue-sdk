@@ -69,6 +69,13 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
       "and its whammy bar at rest at the middle of its axis. A launcher's calibration of the "
       "bar still wins. For a title that plays guitars");
   REX_SETTING(
+      std::string, gamepad_tilt_calibration, "",
+      "Tilts a launcher calibrated: controller=source:rest:full entries separated by "
+      "commas, a controller named as in gamepad_device_remap, source one of lx ly rx ry lt rt "
+      "or ax ay az (the controller's accelerometer, in thousandths of m/s2), rest and full "
+      "its values at rest and tilted. The right stick's Y, a guitar's tilt, is then that "
+      "source, from 0 at rest to 32767 a fifth short of full");
+  REX_SETTING(
       bool, guitar_whammy_rest, false,
       "A guitar's whammy bar (the right stick's X axis) is at rest, -32768, until the "
       "guitar reports a position: an Xbox 360 guitar reads 0 there, half pressed, until the "
@@ -99,6 +106,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   ScopeGuard calibration_watch_;
   ScopeGuard song_binds_watch_;
   ScopeGuard ps3_watch_;
+  ScopeGuard tilt_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {

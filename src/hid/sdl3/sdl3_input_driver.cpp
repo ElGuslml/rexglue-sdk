@@ -363,7 +363,9 @@ struct WhammyCalibration {
 /** gamepad_whammy_calibration's entry for a controller: its serial number's, else its GUID's. */
 WhammyCalibration WhammyCalibrationFor(std::string_view text, std::string_view serial,
                                        std::string_view guid) {
-  constexpr std::array<std::string_view, 6> kAxes = {"lx", "ly", "rx", "ry", "lt", "rt"};
+  // SDL_GamepadAxis's order, then the accelerometer's axes (kAccelSource on).
+  constexpr std::array<std::string_view, 9> kAxes = {"lx", "ly", "rx", "ry", "lt",
+                                                     "rt", "ax", "ay", "az"};
   std::optional<WhammyCalibration> by_serial;
   std::optional<WhammyCalibration> by_guid;
   ForEachPiece(text, ',', [&](std::string_view entry) {
@@ -403,6 +405,20 @@ WhammyCalibration WhammyCalibrationFor(std::string_view text, std::string_view s
     }
   });
   return by_serial ? *by_serial : by_guid ? *by_guid : WhammyCalibration{};
+}
+
+/** Past SDL_GamepadAxis, the accelerometer's axes, as calibration sources. */
+constexpr i32 kAccelSource = SDL_GAMEPAD_AXIS_COUNT;
+
+/**
+ * A calibrated tilt as the right stick's Y: 0 at rest, 32767 from a fifth short of where it was
+ * held. Guitar Hero: Metallica's star_tilt_threshold is -1.0 of the axis, so it takes the stick at
+ * its very end (98 %): a scale that ends at the position held would rarely get there.
+ */
+i16 CalibratedTilt(const WhammyCalibration& calibration, i32 value) {
+  const f64 t = static_cast<f64>(value - calibration.rest) /
+                static_cast<f64>(calibration.full - calibration.rest) / 0.8;
+  return static_cast<i16>(std::lround(std::clamp(t, 0.0, 1.0) * 32767.0));
 }
 
 /** A calibrated bar's position as the right stick's X: from -32768 at rest to 32767 all the way. */
@@ -612,6 +628,8 @@ struct SDL3InputDriver::State {
     bool whammy_unknown = false;
     /** The calibrated bar (hid.sdl.gamepad_whammy_calibration), axis -1 for none. */
     WhammyCalibration whammy;
+    /** Its calibrated tilt (hid.sdl.gamepad_tilt_calibration): the right stick's Y. */
+    WhammyCalibration tilt;
     /**
      * Where the right stick's X rests, judged once it stays still a second: a guitar that reports
      * itself as a gamepad (a CRKD guitar in its Xbox 360 mode may) has its bar there, at -32768.
@@ -658,6 +676,8 @@ struct SDL3InputDriver::State {
   std::string calibration_text;
   /** hid.sdl.gamepad_song_binds, set by its watch on the writing thread. */
   std::string song_binds_text;
+  /** hid.sdl.gamepad_tilt_calibration, set by its watch on the writing thread. */
+  std::string tilt_text;
   std::atomic<bool> remap_changed{false};
 
   static bool EventWatch(void* userdata, SDL_Event* event);
@@ -669,6 +689,7 @@ struct SDL3InputDriver::State {
   void OnGamepadRemovedLocked(const SDL_Event& event);
   void OnAxisLocked(const SDL_Event& event);
   void OnButtonLocked(const SDL_Event& event);
+  void OnSensorLocked(const SDL_Event& event);
   void ResolveRemapLocked(Controller& controller);
   static void ApplyRemap(Controller& controller);
   Controller* FindByInstance(SDL_JoystickID instance);
@@ -733,10 +754,28 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
   SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(controller.sdl)), guid, sizeof(guid));
   std::string calibration_text_copy;
   std::string song_text;
+  std::string tilt_text_copy;
   {
     std::lock_guard<std::mutex> remap_guard(remap_mutex);
     calibration_text_copy = calibration_text;
     song_text = song_binds_text;
+    tilt_text_copy = tilt_text;
+  }
+  const WhammyCalibration tilt = WhammyCalibrationFor(tilt_text_copy, serial ? serial : "", guid);
+  if (tilt.axis != controller.tilt.axis || tilt.rest != controller.tilt.rest ||
+      tilt.full != controller.tilt.full) {
+    controller.tilt = tilt;
+    if (tilt.axis >= 0) {
+      controller.state.thumb_ry = 0;
+      REXHID_INFO(
+          "SDL: \"{}\"'s tilt calibrated (hid.sdl.gamepad_tilt_calibration): source {}, {} at "
+          "rest, {} tilted.",
+          SDL_GetGamepadName(controller.sdl), tilt.axis, tilt.rest, tilt.full);
+      if (tilt.axis >= kAccelSource &&
+          !SDL_SetGamepadSensorEnabled(controller.sdl, SDL_SENSOR_ACCEL, true)) {
+        REXHID_WARN("SDL: the accelerometer did not start: {}", SDL_GetError());
+      }
+    }
   }
   const SongSources song = SongSourcesFor(song_text, serial ? serial : "", guid);
   if (song != controller.song_sources && song != kDefaultSongSources) {
@@ -840,9 +879,25 @@ void SDL3InputDriver::State::ProcessEventLocked(const SDL_Event& event) {
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
       OnButtonLocked(event);
       break;
+    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+      OnSensorLocked(event);
+      break;
     default:
       break;
   }
+}
+
+void SDL3InputDriver::State::OnSensorLocked(const SDL_Event& event) {
+  Controller* controller = FindByInstance(event.gsensor.which);
+  if (!controller || event.gsensor.sensor != SDL_SENSOR_ACCEL) {
+    return;
+  }
+  const i32 source = controller->tilt.axis - kAccelSource;
+  if (source < 0 || source > 2) {
+    return;
+  }
+  controller->state.thumb_ry = CalibratedTilt(
+      controller->tilt, static_cast<i32>(std::lround(event.gsensor.data[source] * 1000.0f)));
 }
 
 void SDL3InputDriver::State::OnJoystickAddedLocked(const SDL_Event& event) {
@@ -935,6 +990,9 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
   if (controller->whammy.axis == event.gaxis.axis) {
     pad.thumb_rx = CalibratedWhammy(controller->whammy, event.gaxis.value);
   }
+  if (controller->tilt.axis == event.gaxis.axis) {
+    pad.thumb_ry = CalibratedTilt(controller->tilt, event.gaxis.value);
+  }
   switch (event.gaxis.axis) {
     case SDL_GAMEPAD_AXIS_LEFTX:
       pad.thumb_lx = event.gaxis.value;
@@ -963,6 +1021,9 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
       pad.thumb_rx = event.gaxis.value;
       break;
     case SDL_GAMEPAD_AXIS_RIGHTY:
+      if (controller->tilt.axis >= 0) {
+        break;  // The calibrated tilt's, above.
+      }
       pad.thumb_ry = static_cast<i16>(~event.gaxis.value);
       break;
     // The triggers go through the remap, as the buttons do.
@@ -1068,6 +1129,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     }
     state->remap_changed = true;
   });
+  tilt_watch_ = gamepad_tilt_calibration.Bind([state = state_](const std::string& text) {
+    {
+      std::lock_guard<std::mutex> guard(state->remap_mutex);
+      state->tilt_text = text;
+    }
+    state->remap_changed = true;
+  });
   ps3_watch_ = guitar_ps3_protocol.Bind([state = state_](const bool& on) {
     state->guitar_ps3_protocol.store(on, std::memory_order_relaxed);
     state->remap_changed = true;
@@ -1142,6 +1210,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     calibration_watch_.Reset();
     song_binds_watch_.Reset();
     ps3_watch_.Reset();
+    tilt_watch_.Reset();
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
@@ -1160,6 +1229,7 @@ void SDL3InputDriver::Shutdown() {
   calibration_watch_.Reset();
   song_binds_watch_.Reset();
   ps3_watch_.Reset();
+  tilt_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {

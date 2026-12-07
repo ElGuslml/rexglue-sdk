@@ -115,7 +115,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 69 | `a8221050` | pending | audio_keep_time never drops a frame the device is about to take |
 | 70 | `df341f97` | pending | a precise vblank timer; just under a VRR display's top rate |
 | 71 | `71362845` | ported | guitar_ps3_protocol, a PS3 Guitar Hero guitar as an Xbox 360 guitar |
-| 72 | `0a7c86cc` | pending | gamepad_tilt_calibration, the tilt from any axis or the accelerometer |
+| 72 | `0a7c86cc` | ported | gamepad_tilt_calibration, the tilt from any axis or the accelerometer |
 | 73 | `bb609c09` | pending | SPIR-V translator reads the resolution scale from the system constants |
 | 74 | `4023cbf0` | pending | ReXApp::OnToolMode, an app's own tool mode before any window or guest |
 | 75 | `af2afc06` | upstream | critical_section_spin_us, a guest lock watched before its waiter sleeps |

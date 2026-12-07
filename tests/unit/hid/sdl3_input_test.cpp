@@ -489,3 +489,36 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a D-pad left held from the connection is lef
   driver->Shutdown();
   context.RunPosted();
 }
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_tilt_calibration makes an axis the tilt",
+                     "[hid][sdl3]") {
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  {
+    VirtualPad pad(*driver, context);
+    char guid[33];
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad.instance), guid, sizeof(guid));
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_tilt_calibration",
+                                   std::string(guid) + "=ly:0:10000"));
+    const auto tilt = [&] {
+      auto state = driver->GetDeviceState(pad.id);
+      REQUIRE(state.has_value());
+      return state->thumb_ry;
+    };
+    CHECK(tilt() == 0);
+    // A fifth short of the position held is all the way.
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTY, 8000));
+    CHECK(tilt() == INT16_MAX);
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTY, 4000));
+    CHECK(tilt() == 16384);
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_RIGHTY, 20000));
+    CHECK(tilt() == 16384);
+  }
+  REQUIRE(
+      REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_tilt_calibration", ""));
+  driver->Shutdown();
+  context.RunPosted();
+}
