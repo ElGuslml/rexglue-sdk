@@ -10,6 +10,7 @@
  */
 
 #include "xam/xam_state.h"
+#include <algorithm>
 #include <cstring>
 
 #include "xam/xam_ui.h"
@@ -165,6 +166,8 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
 
+  auto& user_profile = CurrentXAM().GetUserProfile();
+
   u32 needed_header_size = 0;
   u32 needed_data_size = 0;
   for (u32 i = 0; i < setting_count; ++i) {
@@ -173,9 +176,19 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
     setting_key.value = static_cast<u32>(setting_ids[i]);
     switch (static_cast<rex::xam::UserProfile::Setting::Type>(setting_key.type)) {
       case rex::xam::UserProfile::Setting::Type::kUnicode:
-      case rex::xam::UserProfile::Setting::Type::kBinary:
-        needed_data_size += setting_key.size;
+      case rex::xam::UserProfile::Setting::Type::kBinary: {
+        // The key gives the setting's nominal maximum, but a title may have stored more through
+        // XamUserWriteProfileSettings (Pirates of the Caribbean: At World's End writes 1024 bytes
+        // into the 1000-byte title specific settings). The title allocates its buffer from the
+        // size reported here and WriteTo writes the stored value: report the larger of the two.
+        size_t data_size = setting_key.size;
+        if (const auto* setting = user_profile.GetSetting(setting_key.value);
+            setting && setting->is_set) {
+          data_size = std::max(data_size, setting->DataSize());
+        }
+        needed_data_size += static_cast<u32>(data_size);
         break;
+      }
       default:
         break;
     }
@@ -201,8 +214,6 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
     }
     return kernel::X_ERROR_NO_SUCH_USER;
   }
-
-  auto& user_profile = CurrentXAM().GetUserProfile();
 
   auto out_header = reinterpret_cast<X_USER_READ_PROFILE_SETTINGS*>(buffer);
   auto out_setting = reinterpret_cast<rex::xam::X_USER_PROFILE_SETTING*>(&out_header[1]);
@@ -232,7 +243,16 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
       out_setting->setting_id = setting_id;
 
       if (setting && setting->is_set) {
-        setting->WriteTo(&out_setting->data, &out_stream);
+        // Never write past the title's buffer: the setting is left unset instead.
+        if (out_stream.GetOffset() + setting->DataSize() > buffer_size) {
+          REXXAM_ERROR(
+              "XamUserReadProfileSettingsEx: setting {:08X} needs {} bytes at offset {} of a {} "
+              "byte buffer, skipped",
+              setting_id, setting->DataSize(), out_stream.GetOffset(), buffer_size);
+          out_setting->from = 0;
+        } else {
+          setting->WriteTo(&out_setting->data, &out_stream);
+        }
       }
       ++out_setting;
     }

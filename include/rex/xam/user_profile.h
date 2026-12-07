@@ -148,6 +148,11 @@ class UserProfile {
       (void)stream;
       data->type = static_cast<u8>(type);
     }
+    /**
+     * Returns the bytes WriteTo puts in the stream after the setting array: the stored value of a
+     * unicode or binary setting, 0 for the types held in the setting itself.
+     */
+    virtual size_t DataSize() const { return 0; }
     /** Returns the bytes saved to disk for a title specific setting. */
     virtual std::vector<u8> Serialize() const { return std::vector<u8>(); }
     /** Restores the value from bytes saved to disk. */
@@ -187,6 +192,7 @@ class UserProfile {
     UnicodeSetting(u32 id, const std::u16string& value)
         : Setting(id, Type::kUnicode, 8, true), value(value) {}
     std::u16string value;
+    size_t DataSize() const override { return value.empty() ? 0 : 2 * (value.size() + 1); }
     void WriteTo(X_USER_PROFILE_SETTING_DATA* data, SettingByteStream* stream) override {
       Setting::WriteTo(data, stream);
       if (value.empty()) {
@@ -217,6 +223,7 @@ class UserProfile {
     BinarySetting(u32 id, const std::vector<u8>& value)
         : Setting(id, Type::kBinary, 8, true), value(value) {}
     std::vector<u8> value;
+    size_t DataSize() const override { return value.size(); }
     void WriteTo(X_USER_PROFILE_SETTING_DATA* data, SettingByteStream* stream) override {
       Setting::WriteTo(data, stream);
       if (value.empty()) {
