@@ -59,7 +59,7 @@ std::unique_ptr<VirtualNet> MakeNet(u64 id, u32 title, Endpoint* endpoint = null
 std::unique_ptr<SocketObject> MakeSocket(VirtualNet& net) {
   auto socket = std::make_unique<SocketObject>(rex::xam::kXAFInet, rex::xam::kXSockDgram,
                                                rex::xam::kXIPProtoVDP);
-  REQUIRE(socket->InitializeVirtual(net) == rex::kernel::X_STATUS_SUCCESS);
+  REQUIRE(socket->InitializeVirtual(&net) == rex::kernel::X_STATUS_SUCCESS);
   return socket;
 }
 
@@ -364,5 +364,45 @@ REX_TEST_CASE("Online play: offline, the XNet calls of online play are the stubs
     const u32 xnaddr = c.Alloc(36);
     CHECK(c.XAM("NetDll_XNetGetTitleXnAddr", {1, xnaddr}) == 0x04);
     CHECK(c.Load32(xnaddr) == kLoopback);
+  });
+}
+
+REX_TEST_CASE("Online play: without it a VDP socket has no network, and takes no real port",
+              "[xam][online]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE_FALSE(rex::xam::CurrentXAM().GetUserProfile().IsOnline());
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    // Guitar Hero: Warriors of Rock's network layer binds VDP port 1000 at every start.
+    const u32 vdp = c.XAM("NetDll_socket", {0, 2, 2, 254});
+    REQUIRE(vdp != kSocketError);
+    {
+      auto object = c.GetRuntime().GetObjectTable().Get<SocketObject>(SocketObject::HandleFor(vdp));
+      // Required: a real socket would bind every address and send off this PC below.
+      REQUIRE(object);
+      REQUIRE(object->IsVirtual());
+      REQUIRE_FALSE(object->socket.IsValid());
+    }
+    REQUIRE(c.XAM("NetDll_bind", {0, vdp, GuestAddress(c, 0, 1000), 16}) == 0);
+    // Its datagrams go nowhere, and none arrive.
+    const u32 payload = c.Alloc(4);
+    CHECK(c.XAM("NetDll_sendto", {0, vdp, payload, 3, 0, GuestAddress(c, 0x0A000002, 1000), 16}) ==
+          3);
+    const u32 one = c.Alloc(4);
+    c.Store32(one, 1);
+    REQUIRE(c.XAM("NetDll_ioctlsocket", {0, vdp, 0x8004667E, one}) == 0);
+    CHECK(c.XAM("NetDll_recvfrom", {0, vdp, c.Alloc(16), 16, 0, 0, 0}) == kSocketError);
+    CHECK(c.XAM("NetDll_WSAGetLastError") == kWSAEWOULDBLOCK);
+    // A UDP socket stays a real one.
+    const u32 udp = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(udp != kSocketError);
+    {
+      auto object = c.GetRuntime().GetObjectTable().Get<SocketObject>(SocketObject::HandleFor(udp));
+      REQUIRE(object);
+      CHECK_FALSE(object->IsVirtual());
+    }
+    CHECK(c.XAM("NetDll_closesocket", {0, udp}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, vdp}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
 }

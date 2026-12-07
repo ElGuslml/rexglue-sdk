@@ -20,7 +20,7 @@ constexpr u32 kBroadcast = 0xFFFFFFFF;
 
 }  // namespace
 
-VirtualSocket::VirtualSocket(VirtualNet& net, rex::platform::Event& readable)
+VirtualSocket::VirtualSocket(VirtualNet* net, rex::platform::Event& readable)
     : net_(net),
       readable_(readable),
       closed_event_(rex::platform::Event::CreateManualResetEvent(false)) {}
@@ -40,7 +40,7 @@ u32 VirtualSocket::Bind(u16 port) {
       return kWSAEINVAL;
     }
   }
-  if (!net_.Bind(this, &port)) {
+  if (net_ && !net_->Bind(this, &port)) {
     return kWSAEADDRINUSE;
   }
   port_ = port;
@@ -121,7 +121,7 @@ int VirtualSocket::SendTo(u32 dst_in_addr, u16 dst_port, const u8* data, u32 siz
     std::lock_guard lock(bind_mutex_);
     if (!bound_) {
       // A socket sending before bind() gets a port, as a real one does.
-      if (net_.Bind(this, &port)) {
+      if (!net_ || net_->Bind(this, &port)) {
         port_ = port;
         bound_ = true;
       }
@@ -131,7 +131,11 @@ int VirtualSocket::SendTo(u32 dst_in_addr, u16 dst_port, const u8* data, u32 siz
   if (dst_in_addr == kBroadcast) {
     return static_cast<int>(size);
   }
-  const int sent = net_.SendTo(port, dst_in_addr, dst_port, data, size);
+  if (!net_) {
+    // No network: the datagram goes nowhere, as one sent where nobody listens.
+    return static_cast<int>(size);
+  }
+  const int sent = net_->SendTo(port, dst_in_addr, dst_port, data, size);
   if (sent < 0) {
     *error = size > VirtualNet::kMaxDatagram ? kWSAEMSGSIZE : kWSAEHOSTUNREACH;
   }
@@ -154,7 +158,9 @@ void VirtualSocket::Close() {
     std::lock_guard lock(bind_mutex_);
     if (bound_) {
       // No delivery to this socket after it: they come under the network's lock.
-      net_.Unbind(this, port_);
+      if (net_) {
+        net_->Unbind(this, port_);
+      }
       bound_ = false;
     }
   }

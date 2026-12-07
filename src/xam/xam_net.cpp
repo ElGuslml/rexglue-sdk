@@ -1035,12 +1035,18 @@ u32 NetDll_socket_entry([[maybe_unused]] u32 caller, u32 af, u32 type, u32 proto
     return -1;
   }
   // Online play: a datagram socket (VDP or UDP) is a virtual one, its datagrams carried between
-  // the players' titles; no real port is taken.
-  online::VirtualNet* net = SocketType(type) == kXSockDgram ? OnlineNet() : nullptr;
+  // the players' titles; no real port is taken. Without online play a VDP socket (the protocol of
+  // Xbox Live and system link) has nobody to reach: virtual with no network, as on a console
+  // without one. Guitar Hero: Warriors of Rock's network layer (bdNet) binds one on VDP port 1000
+  // at every start; as a real UDP socket it opened port 1000 on the PC (and the firewall's
+  // question) for nothing. UDP and TCP sockets stay real.
+  const bool datagram = SocketType(type) == kXSockDgram;
+  online::VirtualNet* net = datagram ? OnlineNet() : nullptr;
+  const bool offline_vdp = datagram && !net && SocketProtocol(protocol) == kXIPProtoVDP;
   kernel::X_STATUS initialized = kernel::X_STATUS_SUCCESS;
   {
     auto created = table.Get<SocketObject>(*added);
-    initialized = net ? created->InitializeVirtual(*net) : created->Initialize();
+    initialized = net || offline_vdp ? created->InitializeVirtual(net) : created->Initialize();
   }
   if (kernel::XFAILED(initialized)) {
     const u32 error = rex::platform::GetSocketError();

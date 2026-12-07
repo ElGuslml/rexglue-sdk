@@ -201,10 +201,11 @@ struct SocketObject final : kernel::IXAMObject {
    * Makes the datagram socket a virtual one, on the virtual network of online play: bound to a
    * virtual port, its datagrams carried to and from the peers, no native socket.
    *
-   * @param net The network, which outlives the object.
+   * @param net The network, which outlives the object; null for a VDP socket without online play,
+   *        which has no network (bound, its datagrams go nowhere and none arrive).
    * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
    */
-  kernel::X_STATUS InitializeVirtual(online::VirtualNet& net);
+  kernel::X_STATUS InitializeVirtual(online::VirtualNet* net);
 
   /** Reports whether the socket is a virtual one (InitializeVirtual). */
   bool IsVirtual() const { return virtual_socket != nullptr; }

@@ -307,7 +307,7 @@ kernel::X_STATUS SocketObject::Initialize() {
   return Prepare(*this);
 }
 
-kernel::X_STATUS SocketObject::InitializeVirtual(online::VirtualNet& net) {
+kernel::X_STATUS SocketObject::InitializeVirtual(online::VirtualNet* net) {
   event = rex::platform::Event::CreateManualResetEvent(false);
   if (!event) {
     return kernel::X_STATUS_UNSUCCESSFUL;

@@ -43,11 +43,13 @@ class VirtualSocket final : public PacketSink {
   static constexpr size_t kMaxQueued = 512;
 
   /**
-   * @param net The network, which outlives the socket.
+   * @param net The network, which outlives the socket; null for a VDP socket without online play,
+   *        which has no network: bound, its datagrams go nowhere and none arrive, as on a console
+   *        without one.
    * @param readable A manual reset event, set while a datagram waits or a receive returns at once
    *        (the socket shut down or closed). It outlives the socket.
    */
-  VirtualSocket(VirtualNet& net, rex::platform::Event& readable);
+  VirtualSocket(VirtualNet* net, rex::platform::Event& readable);
   ~VirtualSocket() override;
 
   VirtualSocket(const VirtualSocket&) = delete;
@@ -132,7 +134,8 @@ class VirtualSocket final : public PacketSink {
   /** Sets or resets the readable event from the queue and the shutdown. Under mutex_. */
   void UpdateReadableLocked();
 
-  VirtualNet& net_;
+  /** Null for a socket with no network. */
+  VirtualNet* net_;
   rex::platform::Event& readable_;
   std::unique_ptr<rex::platform::Event> closed_event_;
 
