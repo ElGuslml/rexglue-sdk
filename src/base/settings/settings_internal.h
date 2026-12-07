@@ -114,6 +114,8 @@ struct SettingsRegistry::State {
   std::vector<std::string> notices;
   std::set<std::string, std::less<>> awaiting;
   bool env_active = false;
+  /** SetAliasNotices: whether a value given by an alias leaves a notice. */
+  bool alias_notices = true;
 };
 
 }  // namespace rex

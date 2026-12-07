@@ -235,7 +235,8 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"license_mask", ""},
     {"user_country", ""},
     {"headless", ""},
-    {"user_language", ""},
+    // The games' launchers write the game's language under its old name (RECOMP.md, change 141).
+    {"user_language", "kernel.user_language"},
     {"kernel_pix", ""},
     {"log_high_frequency_kernel_calls", ""},
     {"cl", ""},
@@ -247,6 +248,20 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"cache_root", ""},
     {"metadata_root", ""},
     {"video_driver", ""},
+    // SDK 0.13's renames without an alias that the games' configuration files and their launcher
+    // still write (RECOMP.md, change 141).
+    {"vsync", "gpu.vsync"},
+    {"gpu_backend", "gpu.driver"},
+    {"draw_resolution_scale_x", "gpu.resolution_scale_x"},
+    {"draw_resolution_scale_y", "gpu.resolution_scale_y"},
+    {"anisotropic_override", "gpu.anisotropic_override"},
+    {"present_letterbox", "gpu.xenos.present_letterbox"},
+    {"readback_resolve", "gpu.xenos.readback_resolve"},
+    {"clear_memory_page_state", "gpu.xenos.clear_memory_page_state"},
+    {"execute_unclipped_draw_vs_on_cpu", "gpu.xenos.execute_unclipped_draw_vs_on_cpu"},
+    {"dxbc_switch", "gpu.d3d12.dxbc_switch"},
+    {"vulkan_allow_present_mode_immediate", "gpu.vulkan.allow_present_mode_immediate"},
+    {"vulkan_allow_present_mode_fifo_relaxed", "gpu.vulkan.allow_present_mode_fifo_relaxed"},
     // The flat names of the feat/sdk-0.13 branch's own settings (RECOMP.md), which the games and
     // their launcher wrote before SDK 0.13.
     {"invalidate_physical_on_alloc", "runtime.invalidate_physical_on_alloc"},

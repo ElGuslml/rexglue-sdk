@@ -179,6 +179,13 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
   [[nodiscard]] Result<void> Load(const std::filesystem::path& file,
                                   SettingLayer layer = SettingLayer::kRuntime) override;
 
+  /**
+   * Turns the notice a value given by an alias leaves ("<old name> is now <new name>") on or off,
+   * for a source that writes the old names on purpose (a launcher shared by games on an older SDK).
+   * On by default.
+   */
+  void SetAliasNotices(bool enabled);
+
  private:
   friend REX_API SettingsRegistry& GetSettingsRegistry();
   friend class ProcessSettingsControl;

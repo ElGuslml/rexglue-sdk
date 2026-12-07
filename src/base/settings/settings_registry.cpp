@@ -205,7 +205,9 @@ Result<SettingBase*> SettingsRegistry::Find(std::string_view name) const {
     if (alias->second.empty()) {
       return Err<SettingBase*>(ErrorCategory::kNotFound, std::format("{} was removed", name));
     }
-    state_->notices.push_back(std::format("{} is now {}", name, alias->second));
+    if (state_->alias_notices) {
+      state_->notices.push_back(std::format("{} is now {}", name, alias->second));
+    }
     if (auto it = state_->settings.find(alias->second); it != state_->settings.end()) {
       return it->second;
     }
@@ -276,7 +278,9 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
         return Ok();
       }
       resolved = alias->second;
-      state_->notices.push_back(std::format("{} is now {}", name, resolved));
+      if (state_->alias_notices) {
+        state_->notices.push_back(std::format("{} is now {}", name, resolved));
+      }
     }
     auto it = state_->settings.find(resolved);
     if (it == state_->settings.end()) {
@@ -307,7 +311,9 @@ Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view t
         return Ok();
       }
       resolved = alias->second;
-      state_->notices.push_back(std::format("{} is now {}", name, resolved));
+      if (state_->alias_notices) {
+        state_->notices.push_back(std::format("{} is now {}", name, resolved));
+      }
     }
   }
   auto found = Find(resolved);
@@ -359,6 +365,11 @@ void SettingsRegistry::EndSession() {
   state_->env_active = false;
   g_startup_frozen = false;
   g_launch_frozen = false;
+}
+
+void SettingsRegistry::SetAliasNotices(bool enabled) {
+  std::lock_guard lock(state_->mutex);
+  state_->alias_notices = enabled;
 }
 
 std::vector<std::string> SettingsRegistry::TakeNotices() {
