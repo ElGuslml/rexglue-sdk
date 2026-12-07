@@ -159,7 +159,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 113 | `3b974bbc` | ported (with 112) | Input: a GH III-layout controller's own buttons in a song |
 | 114 | `830bb99a` | pending | Input: GameInput's raw reports only with an Xbox One instrument connected |
 | 115 | `a3136681` | ported (with 112) | Input: each gamepad's own Guitar Hero III layout |
-| 116 | `2f6ca38f` | pending | Graphics: PrimitiveProcessor can skip its next index request |
+| 116 | `2f6ca38f` | ported | Graphics: PrimitiveProcessor can skip its next index request |
 | 117 | `54c082db` | upstream | audio: the volume up to 200 % |
 | 118 | `b7e00f72` | ported | Kernel: XeKeysSetKey and XeKeysAesCbc keep and use a title's AES keys |
 | 119 | `26494135` | upstream | Sockets: overlapped WSARecvFrom and WSASendTo, and WSAGetOverlappedResult |
