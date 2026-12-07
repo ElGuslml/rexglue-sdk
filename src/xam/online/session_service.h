@@ -241,6 +241,16 @@ class SessionService {
   void SetInviteGate(std::function<bool()> gate);
   static constexpr auto kInviteGateSettle = std::chrono::seconds(1);
 
+  /**
+   * Sets what is called, on the network thread with no lock held, when the friends list
+   * (GetFriends) changes: a friend connects or goes, hosts or leaves a party, or Steam lists
+   * another. A console tells the title with XN_FRIENDS_PRESENCE_CHANGED, and a title that keeps
+   * its list (Guitar Hero: Warriors of Rock reads it once and again on that notification) needs
+   * it. Looked at every kFriendsCheckInterval.
+   */
+  void SetFriendsChanged(std::function<void()> changed);
+  static constexpr auto kFriendsCheckInterval = std::chrono::milliseconds(500);
+
   /** Decodes an advertisement (tests). */
   static std::vector<AdvertisedSession> DecodeSessions(const u8* data, size_t size, u64 owner);
 
@@ -283,8 +293,13 @@ class SessionService {
   void Deliver(u32 user_index);
   /** Tells the title of an invite waiting for the gate, if the gate allows. Outside mutex_. */
   void TryDeliver();
-  /** On the network thread: drops a pending invite whose party never came, tries the gate. */
+  /**
+   * On the network thread: drops a pending invite whose party never came, tells a change of the
+   * friends list, tries the gate.
+   */
   void Tick();
+  /** Returns the friends list as bytes, to tell a change. */
+  std::vector<u8> FriendsSignature() const;
   /**
    * A joiner in its own lobby is invited to the hub's open party. Under mutex_.
    *
@@ -326,6 +341,9 @@ class SessionService {
   bool deliver_ = false;
   u32 deliver_user_ = 0;
   std::chrono::steady_clock::time_point gate_open_since_{};
+  std::function<void()> friends_changed_;
+  std::vector<u8> friends_signature_;
+  std::chrono::steady_clock::time_point friends_checked_{};
 
   /** What an answer reaches: the service while it lives, nothing after. */
   struct AnswerTarget {

@@ -188,17 +188,59 @@ void SessionService::TryDeliver() {
 }
 
 void SessionService::Tick() {
+  const auto now = std::chrono::steady_clock::now();
+  std::function<void()> friends_changed;
   {
     std::lock_guard lock(mutex_);
-    if (pending_invite_ &&
-        std::chrono::steady_clock::now() - pending_since_ > kPendingInviteTimeout) {
+    if (pending_invite_ && now - pending_since_ > kPendingInviteTimeout) {
       REXXAM_WARN(
           "online: the party of the invite from {:016X} was never found, the invite is dropped",
           pending_invite_->inviter);
       pending_invite_.reset();
     }
+    if (friends_changed_ && now - friends_checked_ >= kFriendsCheckInterval) {
+      friends_checked_ = now;
+      friends_changed = friends_changed_;
+    }
+  }
+  if (friends_changed) {
+    // GetFriends takes the lock (and asks Steam's bridge): outside it.
+    std::vector<u8> signature = FriendsSignature();
+    bool changed;
+    {
+      std::lock_guard lock(mutex_);
+      changed = signature != friends_signature_;
+      if (changed) {
+        friends_signature_ = std::move(signature);
+      }
+    }
+    if (changed) {
+      REXXAM_DEBUG("online: the friends list changed, the title is told");
+      friends_changed();
+    }
   }
   TryDeliver();
+}
+
+void SessionService::SetFriendsChanged(std::function<void()> changed) {
+  std::lock_guard lock(mutex_);
+  friends_changed_ = std::move(changed);
+}
+
+std::vector<u8> SessionService::FriendsSignature() const {
+  std::vector<u8> signature;
+  for (const Friend& f : GetFriends()) {
+    for (int i = 0; i < 8; ++i) {
+      signature.push_back(static_cast<u8>(f.xuid >> (i * 8)));
+    }
+    signature.push_back(f.has_party ? 1 : 0);
+    if (f.has_party) {
+      signature.insert(signature.end(), f.party.xnkid.begin(), f.party.xnkid.end());
+    }
+    signature.insert(signature.end(), f.name.begin(), f.name.end());
+    signature.push_back(0);
+  }
+  return signature;
 }
 
 u64 SessionService::LocalUserXuid(u32 user_index) const {

@@ -645,3 +645,63 @@ REX_TEST_CASE("Online play: a session's key is registered by its creation, its h
   host.net->UnregisterKey(party_info.xnkid.data());
   CHECK(lookup(party_info.xnkid) == kQosComplete);
 }
+
+REX_TEST_CASE("Online play: the friends list's changes are told, as XN_FRIENDS_PRESENCE_CHANGED",
+              "[xam][online]") {
+  // Guitar Hero: Warriors of Rock reads its friends list once, and again on that notification.
+  Player host(0x0009000000000461ull, "Host");
+  std::atomic<int> changes = 0;
+  host.sessions->SetFriendsChanged([&] { ++changes; });
+  host.net->Start({});
+  std::this_thread::sleep_for(SessionService::kFriendsCheckInterval * 2);
+  CHECK(changes == 0);  // Nobody yet: nothing to tell.
+  auto friend_ = std::make_unique<Player>(0x0009000000000462ull, "Friend");
+  friend_->net->Start(host.endpoint);
+  // The friend connects.
+  REQUIRE(WaitFor([&] { return changes == 1; }));
+  // It hosts a party (advertised to the host).
+  SessionInfo party_info;
+  u64 nonce = 0;
+  friend_->sessions->Create(0x1000, kParty, 0, 8, 0, &party_info, &nonce);
+  REQUIRE(WaitFor([&] { return changes == 2; }));
+  const auto friends = host.sessions->GetFriends();
+  REQUIRE(friends.size() == 1);
+  CHECK(friends[0].has_party);
+  // Nothing new: nothing told.
+  std::this_thread::sleep_for(SessionService::kFriendsCheckInterval * 2);
+  CHECK(changes == 2);
+  // It goes.
+  friend_.reset();
+  REQUIRE(WaitFor([&] { return changes == 3; }, 20000));
+  CHECK(host.sessions->GetFriends().empty());
+}
+
+REX_TEST_CASE("Online play: a friend connecting sends the title XN_FRIENDS_PRESENCE_CHANGED",
+              "[xam][online]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto& xam = rex::xam::CurrentXAM();
+    xam.GetUserProfile().SignInOnline({}, "0009000000ABCDEF");
+    u16 port = 0;
+    auto transport = CreateUdpTransport(0, &port, kLoopback);
+    REQUIRE(transport);
+    xam.SetOnlineNet(
+        std::make_unique<VirtualNet>(0x0009000000ABCDEFull, kTitle, std::move(transport)));
+    const u32 listener = c.XAM("XamNotifyCreateListener", {~0ull, 0});
+    REQUIRE(listener != 0);
+    const u32 id_ptr = c.Alloc(4);
+    const u32 param_ptr = c.Alloc(4);
+    constexpr u32 kFriendsPresenceChanged = 0x04000001;
+    std::this_thread::sleep_for(SessionService::kFriendsCheckInterval * 2);
+    CHECK(c.XAM("XNotifyGetNext", {listener, kFriendsPresenceChanged, id_ptr, param_ptr}) == 0);
+
+    Player friend_(0x0009000000000C01ull, "Friend");
+    friend_.net->Start(Endpoint::Udp(kLoopback, port));
+    REQUIRE(WaitFor([&] {
+      return c.XAM("XNotifyGetNext", {listener, kFriendsPresenceChanged, id_ptr, param_ptr}) == 1;
+    }));
+    CHECK(c.Load32(id_ptr) == kFriendsPresenceChanged);
+    CHECK(c.Kernel("NtClose", {listener}) == 0);
+    friend_.net->Stop();
+  });
+}

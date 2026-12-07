@@ -28,6 +28,8 @@ namespace {
 constexpr u32 kXNotificationSystemInputDevicesChanged = 0x00000012;
 /** XN_LIVE_INVITE_ACCEPTED. */
 constexpr u32 kXNotificationLiveInviteAccepted = 0x02000002;
+/** XN_FRIENDS_PRESENCE_CHANGED: a friend came online or went, joined or left a party. */
+constexpr u32 kXNotificationFriendsPresenceChanged = 0x04000001;
 
 std::atomic<XAMState*> g_current{nullptr};
 
@@ -210,6 +212,10 @@ void XAMState::StartOnlineLocked(const online::Endpoint& hub, online::SteamBridg
       [&notifier](u32 user_index) {
         notifier.BroadcastNotification(kXNotificationLiveInviteAccepted, user_index);
       });
+  // The friends list changed (a friend connected or left, hosts or left a party): the
+  // notification for the profile's user, as the console sends it.
+  online_sessions_->SetFriendsChanged(
+      [&notifier] { notifier.BroadcastNotification(kXNotificationFriendsPresenceChanged, 0); });
   // A friend's invite asks the player through the UI's invite prompt; without a UI it is ignored.
   online_sessions_->SetInvitePrompt(
       [this](const std::string& inviter, std::function<void(bool)> answer) {
