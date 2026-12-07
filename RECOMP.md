@@ -27,7 +27,7 @@ The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.1
   `kernel.user_language`, the profile in UTF-8, controllers read on several threads, the active device and its pad type,
   the guest object's dereference, STFS under a lock, the Vision camera's exports, overlapped socket calls, the guest
   clock, the audio's volume to 200 %, config files in a folder whose name is not ASCII, the kernel's object references
-  and APCs.
+  and APCs, the runtime DLLs and modules staged when only they changed (the host relinks on them).
 
 ## States
 
@@ -64,7 +64,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 21 | `26a59569` | ported | gpu: sample cube maps at a LOD computed in the SPIR-V shader |
 | 22 | `8443c9ea` | ported | codegen: keep the return address in the frame when eliding __savegprlr |
 | 23 | `698f896a` | ported | gpu: poll WAIT_REG_MEM every 100 us, not every millisecond |
-| 24 | `63082119` | pending | cmake: stage the runtime DLLs and GPU plugins on every build |
+| 24 | `63082119` | upstream | cmake: stage the runtime DLLs and GPU plugins on every build |
 | 25 | `bdafbcab` | pending | codegen: keep a share_registers function's registers across calls |
 | 26 | `d542e5cf` | pending | gpu: optional draw observer in the command processor |
 | 27 | `ac4e8afa` | pending | gpu: switch to turn host rendering off (sync-only command processor) |
