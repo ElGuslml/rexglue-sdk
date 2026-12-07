@@ -12,9 +12,11 @@
 #include <bit>
 #include <bitset>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <string_view>
 
@@ -1245,8 +1247,15 @@ void CommandProcessor::WriteSampleCounts(xenos::DepthSampleCounts& counts, u32 s
   counts.StencilFail_B = 0;
   counts.ZFail_B.Store(0, std::memory_order_release);
   counts.ZFail_A.Store(0, std::memory_order_release);
-  counts.ZPass_B.Store(0, std::memory_order_release);
-  counts.ZPass_A.Store(samples, std::memory_order_release);
+  // D3D takes the query as finished as soon as ZPass_A or ZPass_B no longer holds the end marker,
+  // and then adds both, possibly while this thread is writing them: the pair is written last, with
+  // one 8-byte store (ZPass_A, the samples, in the little-endian low half; ZPass_B = 0).
+  static_assert(offsetof(xenos::DepthSampleCounts, ZPass_B) ==
+                offsetof(xenos::DepthSampleCounts, ZPass_A) + sizeof(u32));
+  static_assert(std::endian::native == std::endian::little);
+  const u64 zpass = samples;
+  std::atomic_thread_fence(std::memory_order_release);
+  std::memcpy(static_cast<void*>(&counts.ZPass_A), &zpass, sizeof(zpass));
 }
 
 bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,

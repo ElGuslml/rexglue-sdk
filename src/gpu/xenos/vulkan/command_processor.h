@@ -722,6 +722,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
+  /** The guest has begun a query and not ended it yet (the host query may have ended early). */
+  bool guest_occlusion_query_open_ = false;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
 

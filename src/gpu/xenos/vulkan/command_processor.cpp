@@ -644,21 +644,23 @@ bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuff
       sample_counts->ZFail_A == kQueryFinished || sample_counts->ZFail_B == kQueryFinished;
   bool is_end = is_end_via_z_pass || is_end_via_z_fail;
 
-  if (!is_end) {
-    if (active_occlusion_query_.valid &&
-        active_occlusion_query_.sample_count_address != sample_count_addr) {
-      DisableHostOcclusionQueries();
-      return write_fallback_result();
-    }
+  // D3D may point the begin and the end events at different structures (begin = end + 32 in some
+  // titles) and computes the result as end - begin, so the end pairs with the begin whatever its
+  // address, and the begin counts are zero. With predicated tiling, each tile's pass begins and
+  // ends the query on that tile's structures, but D3D marks only the last tile's end: an event
+  // while the guest's query is open ends it. Whether it is open is tracked apart from the host
+  // query, which ending a submission ends early: such an end must not be taken for a begin.
+  if (!is_end && !guest_occlusion_query_open_) {
+    guest_occlusion_query_open_ = true;
     if (!BeginGuestOcclusionQuery(sample_count_addr)) {
       return write_fallback_result();
     }
+    WriteSampleCounts(*sample_counts, 0);
     return true;
   }
 
-  if (!active_occlusion_query_.valid ||
-      active_occlusion_query_.sample_count_address != sample_count_addr) {
-    DisableHostOcclusionQueries();
+  guest_occlusion_query_open_ = false;
+  if (!active_occlusion_query_.valid) {
     return write_fallback_result();
   }
 
@@ -4476,6 +4478,7 @@ void VulkanCommandProcessor::EvictOldReadbackBuffers(
 
 bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
   active_occlusion_query_ = {};
+  guest_occlusion_query_open_ = false;
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_pool_ = VK_NULL_HANDLE;
