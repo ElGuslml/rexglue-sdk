@@ -14,6 +14,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -598,4 +599,49 @@ REX_TEST_CASE(
   const auto invite = friend_.sessions->GetAcceptedInvite();
   REQUIRE(invite);
   CHECK(invite->info.xnkid == second_info.xnkid);
+}
+
+REX_TEST_CASE("Online play: a session's key is registered by its creation, its host is contacted",
+              "[xam][online]") {
+  // Guitar Hero: Warriors of Rock never calls XNetRegisterKey; a friend joining its party needs
+  // the host contacted.
+  Player host(0x0009000000000451ull, "Host");
+  Player friend_(0x0009000000000452ull, "Friend");
+  host.net->Start({});
+  friend_.net->Start(host.endpoint);
+  REQUIRE(WaitFor([&] { return friend_.net->GetHub() == host.net->GetSelf(); }));
+  SessionInfo party_info;
+  u64 nonce = 0;
+  host.sessions->Create(0x1000, kParty, 0, 8, 0, &party_info, &nonce);
+
+  XNADDR host_addr{};
+  host.net->GetTitleXnAddr(&host_addr);
+  std::mutex mutex;
+  std::vector<QosResult> results;
+  const auto lookup = [&](const std::array<u8, kXnKidSize>& xnkid) {
+    {
+      std::lock_guard lock(mutex);
+      results.clear();
+    }
+    friend_.net->QosLookup({{host_addr, xnkid}}, 1, [&](size_t, const QosResult& result) {
+      std::lock_guard lock(mutex);
+      results.push_back(result);
+    });
+    REQUIRE(WaitFor([&] {
+      std::lock_guard lock(mutex);
+      return results.size() == 1;
+    }));
+    std::lock_guard lock(mutex);
+    return results[0].flags;
+  };
+  CHECK(lookup(party_info.xnkid) == (kQosComplete | kQosTargetContacted));
+  // Another session's key: never contacted.
+  std::array<u8, kXnKidSize> other = party_info.xnkid;
+  other[7] ^= 0xFF;
+  CHECK(lookup(other) == kQosComplete);
+  // The title unregisters the key after deleting the session (Warriors of Rock does): unknown
+  // again.
+  host.sessions->Delete(0x1000);
+  host.net->UnregisterKey(party_info.xnkid.data());
+  CHECK(lookup(party_info.xnkid) == kQosComplete);
 }

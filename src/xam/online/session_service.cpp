@@ -254,6 +254,13 @@ void SessionService::Create(u32 obj, u32 flags, u32 user_index, u32 max_public, 
     session.info = *info;
   }
   *nonce = session.nonce;
+  // XSessionCreate registers the session's key with XNet, as the XDK's later session library
+  // does: Guitar Hero: Warriors of Rock never calls XNetRegisterKey (it does not import it; it
+  // unregisters the key itself when it deletes the session). Unregistered, the key's QoS probes
+  // were answered as an unknown session, and a friend's join, which needs the party's host
+  // contacted, failed with "the session is no longer available". A title that also registers it
+  // (Guitar Hero: Metallica) only registers it again.
+  net_.RegisterKey(session.info.xnkid.data(), session.info.xnkey.data());
   REXXAM_INFO("online: session {:08X} created ({}), flags {:08X}, {} + {} slots, id {}", obj,
               session.host ? "host" : "joined", flags, max_public, max_private,
               KidText(session.info.xnkid));
