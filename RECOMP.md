@@ -116,7 +116,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 70 | `df341f97` | ported (with 61) | a precise vblank timer; just under a VRR display's top rate |
 | 71 | `71362845` | ported | guitar_ps3_protocol, a PS3 Guitar Hero guitar as an Xbox 360 guitar |
 | 72 | `0a7c86cc` | ported | gamepad_tilt_calibration, the tilt from any axis or the accelerometer |
-| 73 | `bb609c09` | pending | SPIR-V translator reads the resolution scale from the system constants |
+| 73 | `bb609c09` | ported | SPIR-V translator reads the resolution scale from the system constants |
 | 74 | `4023cbf0` | pending | ReXApp::OnToolMode, an app's own tool mode before any window or guest |
 | 75 | `af2afc06` | upstream | critical_section_spin_us, a guest lock watched before its waiter sleeps |
 | 76 | `8feed3a3` | pending | sync_only_lean: no shader loads or presenter refresh when the CP only synchronizes |
