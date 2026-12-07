@@ -1317,7 +1317,9 @@ bool PipelineCache::GetCurrentStateDescription(
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;
   }
-  description_out.depth_clip = !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+  // gpu.xenos.depth_clamp: Xenos does not seem to clip in Z, so depth is clamped instead.
+  description_out.depth_clip = !regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable &&
+                               !command_processor_.GetXenosSettings().depth_clamp.Get();
   bool depth_stencil_bound_and_used = false;
   if (!edram_rov_used) {
     // No stencil, an always passing depth test and no depth writes mean depth is disabled.

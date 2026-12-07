@@ -243,6 +243,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     // The flat names of the feat/sdk-0.13 branch's own settings (RECOMP.md), which the games and
     // their launcher wrote before SDK 0.13.
     {"invalidate_physical_on_alloc", "runtime.invalidate_physical_on_alloc"},
+    {"gpu_depth_clamp", "gpu.xenos.depth_clamp"},
     {"audio_callback_min_interval_us", "apu.callback_min_interval_us"},
     {"gamepad_subtype", "hid.gamepad_subtype"},
 };

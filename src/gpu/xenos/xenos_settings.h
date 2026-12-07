@@ -102,6 +102,11 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
+  REX_SETTING(bool, depth_clamp, false,
+              "Never clip primitives against the near and far planes; clamp depth to the viewport "
+              "range instead. Xenos appears to behave this way: Ghost Recon Advanced Warfighter "
+              "(555307D5) draws its sky dome 1.5x beyond its own far plane with "
+              "PA_CL_CLIP_CNTL.clip_disable = 0 and expects it to be visible");
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

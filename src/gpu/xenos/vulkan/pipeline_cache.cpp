@@ -1202,8 +1202,11 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.primitive_topology = primitive_topology;
   description_out.primitive_restart = primitive_processing_result.host_primitive_reset_enabled;
 
+  // gpu.xenos.depth_clamp: Xenos does not seem to clip in Z (see the D3D12 pipeline cache), clamp
+  // instead.
   description_out.depth_clamp_enable =
-      device_properties.depthClamp && regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+      device_properties.depthClamp && (regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable ||
+                                       command_processor_.GetXenosSettings().depth_clamp.Get());
 
   // Tessellated patch draws are always polygonal, even when the major mode is not explicit.
   bool primitive_polygonal = tessellated ? true : draw_state::IsPrimitivePolygonal(regs);

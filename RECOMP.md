@@ -45,7 +45,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 1 | `a636b43b` | upstream | ppc: keep host FP exceptions masked when updating the FPSCR |
 | 2 | `0026e6e2` | ported | memory: invalidate GPU copies of newly allocated physical memory |
 | 3 | `27d2e5d8` | upstream | codegen: fix vpkd3d128 losing the sign when vD aliases vB |
-| 4 | `572b2047` | pending | gpu: gpu_depth_clamp, clamp depth instead of clipping in Z |
+| 4 | `572b2047` | ported | gpu: gpu_depth_clamp, clamp depth instead of clipping in Z |
 | 6 | `bd200032` | upstream | ui: gpu_backend cvar to choose the GPU plugin backend |
 | 7 | `452896a0` | upstream | xam: XGetLanguage honors user_language |
 | 8 | `72df9ed9` | upstream | core, ui: stop burning CPU while there is no work |
