@@ -439,6 +439,21 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                                                      bool load_mips) = 0;
 
   /**
+   * Loads the base level, the mips or both from a copy the host made of the guest's resolve into
+   * that memory, in place of the guest memory, for a renderer that keeps its resolves on the host
+   * (NativeXRenderer's resolved textures, its D70). Called before the shared memory is requested.
+   *
+   * @return True when loaded: the texture is then up to date and watched, its memory not read.
+   */
+  virtual bool TryLoadTextureDataFromResolveCache(Texture& texture, bool load_base,
+                                                  bool load_mips) {
+    static_cast<void>(texture);
+    static_cast<void>(load_base);
+    static_cast<void>(load_mips);
+    return false;
+  }
+
+  /**
    * Converts a texture fetch constant to a texture key, normalizing and validating the values or
    * producing an invalid key, and gets the signedness after the guest swizzle.
    *

@@ -61,21 +61,21 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 16 | `922c804c` | ported | xam: no overrun of the title's buffer in XamUserReadProfileSettings |
 | 17 | `7024f9c1` | ported | gpu: skip ownership transfers into render targets a draw fully overwrites |
 | 18 | `9f572feb` | ported | gpu: constant full-coverage draws as clears of the owning render targets |
-| 19 | `21744e65` | dropped: no project uses it | gpu: d3d12: keep color resolves as host render target copies (lazy resolves) |
+| 19 | `21744e65` | dropped: no project uses it (its texture cache hook kept: see the next row) | gpu: d3d12: keep color resolves as host render target copies (lazy resolves) |
 | 20 | `8a616de8` | ported | gpu: pair occlusion query ends with the active begin |
 | 21 | `26a59569` | ported | gpu: sample cube maps at a LOD computed in the SPIR-V shader |
 | 22 | `8443c9ea` | ported | codegen: keep the return address in the frame when eliding __savegprlr |
 | 23 | `698f896a` | ported | gpu: poll WAIT_REG_MEM every 100 us, not every millisecond |
 | 24 | `63082119` | upstream | cmake: stage the runtime DLLs and GPU plugins on every build |
 | 25 | `bdafbcab` | ported | codegen: keep a share_registers function's registers across calls |
-| 26 | `d542e5cf` | pending: NativeXRenderer's driver | gpu: optional draw observer in the command processor |
-| 27 | `ac4e8afa` | pending: NativeXRenderer's driver | gpu: switch to turn host rendering off (sync-only command processor) |
-| 28 | `8ff7a968` | pending: NativeXRenderer's driver | gpu: a sync-only consumer answers occlusion queries |
-| 29 | `acf3cf0b` | pending: NativeXRenderer's driver | gpu: a renderer that presents itself reads the guest's gamma ramp |
+| 26 | `d542e5cf` | by design: NativeXRenderer's driver (its D195) | gpu: optional draw observer in the command processor |
+| 27 | `ac4e8afa` | by design: NativeXRenderer's driver (its D195) | gpu: switch to turn host rendering off (sync-only command processor) |
+| 28 | `8ff7a968` | by design: NativeXRenderer's driver (its D195) | gpu: a sync-only consumer answers occlusion queries |
+| 29 | `acf3cf0b` | by design: NativeXRenderer's driver (its D195) | gpu: a renderer that presents itself reads the guest's gamma ramp |
 | 30 | `49ee79b5` | ported | gpu: SPIR-V translator reverts a fractional resolution scale |
 | 31 | `677ceef8` | ported: CommandProcessor::OnGuestSignal | gpu: a renderer on its own thread holds the command processor's signals |
 | 32 | `886447c8` | ported | gpu: keep SharedMemory::RequestRanges' merged ranges between calls |
-| 33 | `8eae8122` | pending: NativeXRenderer's driver | gpu: count the guest's swaps, tell a renderer when one executes |
+| 33 | `8eae8122` | by design: NativeXRenderer's driver (its D195) | gpu: count the guest's swaps, tell a renderer when one executes |
 | 34 | `894cc861` | ported | ui: quit prompt offered on the title screen; input: a host input filter |
 | 35 | `61ccef74` | ported | ui: quit prompt through a condition, language set by the game |
 | 36 | `5a61aaf0` | ported | input: gamepad_remap, a controller's buttons moved to other Xbox 360 controls |
@@ -117,9 +117,9 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 71 | `71362845` | ported | guitar_ps3_protocol, a PS3 Guitar Hero guitar as an Xbox 360 guitar |
 | 72 | `0a7c86cc` | ported | gamepad_tilt_calibration, the tilt from any axis or the accelerometer |
 | 73 | `bb609c09` | ported | SPIR-V translator reads the resolution scale from the system constants |
-| 74 | `4023cbf0` | pending | ReXApp::OnToolMode, an app's own tool mode before any window or guest |
+| 74 | `4023cbf0` | by design: the app's actions, NativeXRenderer's tool modes (its D195) | ReXApp::OnToolMode, an app's own tool mode before any window or guest |
 | 75 | `af2afc06` | upstream | critical_section_spin_us, a guest lock watched before its waiter sleeps |
-| 76 | `8feed3a3` | pending | sync_only_lean: no shader loads or presenter refresh when the CP only synchronizes |
+| 76 | `8feed3a3` | by design: NativeXRenderer's driver (its D195) | sync_only_lean: no shader loads or presenter refresh when the CP only synchronizes |
 | 77 | `49f58467` | upstream | GetActiveDevice and DeviceInfo::gamepad_type, for button prompts |
 | 78 | `d2df38b0` | upstream | ObDereferenceObject releases by the guest object |
 | 79 | `eb1d3eb5` | upstream | STFS under a lock, block lists on first read, runs merged |
@@ -183,6 +183,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 137 | `ecaea82a` | ported (with 71) | input: leave out a D-pad left held since a controller connected (PS2 guitars) |
 | 138 | new | ported | platform: SleepOnTimer, a sleep on the high resolution timer without SleepFor's spin |
 | 139 | new | ported | input: ReleaseUIBlock without the input lock (the UI thread and a pad read waited for each other) |
+| 140 | new | ported | graphics: a texture cache loads a texture from a host resolve copy (TryLoadTextureDataFromResolveCache; from change 19, for NativeXRenderer) |
 
 ## Working on this branch
 
