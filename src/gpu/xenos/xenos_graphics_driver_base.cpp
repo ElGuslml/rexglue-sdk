@@ -19,11 +19,14 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <thread>
 #include <utility>
 
 #include <rex/string/text.h>
 #include "gpu/xenos/command_processor.h"
 #include "gpu/xenos/vblank_pacing.h"
+#include "gpu/xenos/display_vblank.h"
 #include <rex/assert.h>
 #include <rex/chrono.h>
 #include <rex/logging/log_category.h>
@@ -75,6 +78,7 @@ Result<void> XenosGraphicsDriverBase::Initialize(IDriverContext& context) {
 }
 
 Result<void> XenosGraphicsDriverBase::SetSurface(const NativeWindow& window) {
+  window_handle_ = window.type == NativeWindow::Type::kWin32 ? window.window : nullptr;
   CreateProvider(true);
   if (!provider_) {
     return Err(ErrorCategory::kRuntime, "Unable to create graphics provider");
@@ -162,13 +166,62 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
     constexpr std::chrono::milliseconds kLongestSleep{50};
     u64 last_frame_time = Clock::QueryGuestTickCount();
     u64 scheduled_interval = 0;
+    // gpu.vblank_follows_display: the display's vertical blanks while they fit the guest's rate;
+    // the timer below otherwise, and for a second after the display gave none within three of its
+    // periods.
+    std::optional<DisplayVblank> display;
+    auto display_checked = std::chrono::steady_clock::time_point{};
+    auto display_timer_until = std::chrono::steady_clock::time_point{};
+    bool display_drain = true;
+    u64 display_blanks = 0;
+    f64 display_timer_hz = 0.0;
     while (vsync_worker_running_) {
+      const bool vsync = IsVSyncEnabled();
+      const f64 vblank_rate =
+          graphics_settings_ != nullptr ? graphics_settings_->vblank_rate.Get() : 0.0;
+      const f64 guest_hz =
+          vblank_rate > 0.0 ? std::clamp(vblank_rate, 1.0, 1000.0) : refresh_rate_hz;
+      if (vsync && graphics_settings_ != nullptr &&
+          graphics_settings_->vblank_follows_display.Get()) {
+        if (!display) {
+          display.emplace();
+          display_checked = {};
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now - display_checked >= std::chrono::seconds(1)) {
+          display_checked = now;
+          display->Update(guest_hz, window_handle_.load());
+          display_timer_hz = display->GetTimerHz();
+        }
+        if (const u32 divisor = display->GetDivisor(); divisor != 0 && now >= display_timer_until) {
+          if (display_drain) {
+            display->Wait(std::chrono::nanoseconds(0));  // the blanks counted while the timer ran
+            display_drain = false;
+          }
+          if (const u64 blanks = display->Wait(3 * display->GetPeriod())) {
+            for (display_blanks += blanks; display_blanks >= divisor; display_blanks -= divisor) {
+              MarkVblank();
+            }
+            last_frame_time = Clock::QueryGuestTickCount();
+            continue;
+          }
+          REXGPU_WARN(
+              "vblank_follows_display: no vertical blank from the display in {} ms, the timer for "
+              "a second",
+              3 * display->GetPeriod().count() / 1000000);
+          display_timer_until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
+        display_drain = true;
+      } else if (display) {
+        display.reset();
+        display_timer_hz = 0.0;
+      }
+      // The timer's rate: the guest's, or a variable refresh rate display's, a little under its
+      // most.
+      const f64 timer_hz = display_timer_hz > 0.0 ? display_timer_hz : guest_hz;
       const u64 interval_ticks =
-          IsVSyncEnabled()
-              ? GetVblankIntervalTicks(
-                    graphics_settings_ != nullptr ? graphics_settings_->vblank_rate.Get() : 0.0,
-                    refresh_rate_hz, guest_tick_frequency)
-              : no_vsync_interval_ticks;
+          vsync ? GetVblankIntervalTicks(timer_hz, refresh_rate_hz, guest_tick_frequency)
+                : no_vsync_interval_ticks;
       ApplyVblankInterval(Clock::QueryGuestTickCount(), last_frame_time, scheduled_interval,
                           interval_ticks);
       DeliverVblanks(
@@ -177,10 +230,29 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
       const u64 current_time = Clock::QueryGuestTickCount();
       const u64 next_time = last_frame_time + interval_ticks;
       const u64 remaining_ticks = next_time > current_time ? next_time - current_time : 0;
-      rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(
+      const auto remaining = std::chrono::nanoseconds(
+          static_cast<i64>(static_cast<f64>(remaining_ticks) * nanoseconds_per_tick));
+      // gpu.vblank_timer_spin_us: the high resolution timer's sleep until that long before the
+      // tick, then a spin to it (700 us: ticks 8.30 to 8.36 ms apart at 120 Hz). At most a quarter
+      // of a tick: at 1000 Hz 700 us would be most of each tick's thread time.
+      const i32 spin_setting = vsync && graphics_settings_ != nullptr
+                                   ? graphics_settings_->vblank_timer_spin_us.Get()
+                                   : 0;
+      const auto spin = std::min<std::chrono::nanoseconds>(
+          std::chrono::microseconds(std::clamp(spin_setting, 0, 2000)),
           std::chrono::nanoseconds(
-              static_cast<i64>(static_cast<f64>(remaining_ticks) * nanoseconds_per_tick)),
-          kLongestSleep));
+              static_cast<i64>(static_cast<f64>(interval_ticks) * nanoseconds_per_tick / 4)));
+      if (spin.count() > 0 && remaining <= kLongestSleep) {
+        if (remaining > spin) {
+          rex::platform::SleepOnTimer(
+              std::chrono::duration_cast<std::chrono::microseconds>(remaining - spin));
+        }
+        while (vsync_worker_running_ && Clock::QueryGuestTickCount() < next_time) {
+          std::this_thread::yield();
+        }
+      } else {
+        rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(remaining, kLongestSleep));
+      }
     }
   });
   if (!thread) {

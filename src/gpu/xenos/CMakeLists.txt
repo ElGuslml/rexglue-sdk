@@ -4,6 +4,7 @@ set(REXGPU_XENOS_BASE_SOURCES
     pipeline/shader/shader.cpp
     sampler_info.cpp
     xenos_graphics_driver_base.cpp
+    display_vblank.cpp
     command_processor.cpp
     draw_extent_estimator.cpp
     draw_state.cpp

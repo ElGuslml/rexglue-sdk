@@ -43,6 +43,21 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
               "Guest vblank rate in Hz, 0 for the refresh rate of the title's video mode. Ignored "
               "when vsync is off",
               Range{0.0, 1000.0});
+  REX_SETTING(
+      bool, vblank_follows_display, false,
+      "With vsync, the guest's vertical blank follows the display's (Windows: the monitor "
+      "the window is on) while its rate is within 2 % of the display's refresh rate or of a "
+      "whole fraction of it: the title's frames in step with the display's refreshes, where "
+      "a timer's rate drifts from them (a frame dropped or shown twice every few seconds). "
+      "The timer otherwise, while the display gives no vertical blank, and for a variable "
+      "refresh rate display, whose timer keeps a little under its most");
+  REX_SETTING(i32, vblank_timer_spin_us, 0,
+              "With vsync and the vertical blank on its timer: how long before each tick the "
+              "timer's thread stops sleeping and spins, in microseconds, at most a quarter of a "
+              "tick, for ticks within a few of them of their time (a high resolution timer's sleep "
+              "ends up to half a millisecond late). 0: the SDK's sleep. A variable refresh rate "
+              "display shows each frame when it comes, so the ticks' regularity is the frames'",
+              Range{0, 2000});
   REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, anisotropic_override, 3,

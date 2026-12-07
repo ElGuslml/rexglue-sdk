@@ -170,6 +170,8 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   GraphicsSettings* graphics_settings_ = nullptr;
   static inline GraphicsSettings* provided_settings = nullptr;
   std::atomic<bool> vsync_worker_running_;
+  /** The window's native handle (an HWND), for gpu.vblank_follows_display. */
+  std::atomic<void*> window_handle_{nullptr};
   ScopeGuard vsync_worker_thread_;
 
   xenos::RegisterFile register_file_;

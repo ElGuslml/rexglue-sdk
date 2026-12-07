@@ -75,7 +75,7 @@ VideoMode ui::UISystem::GetVideoMode() const {
   mode.width = static_cast<u32>(std::clamp(width, 640, 0x0FFF));
   mode.height = static_cast<u32>(std::clamp(height, 480, 0x0FFF));
   mode.refresh_rate =
-      static_cast<f32>(std::clamp(settings_.video_mode_refresh_rate.Get(), 24.0, 240.0));
+      static_cast<f32>(std::clamp(settings_.video_mode_refresh_rate.Get(), 24.0, 1000.0));
   return mode;
 }
 

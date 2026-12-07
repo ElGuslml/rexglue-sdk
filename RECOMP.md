@@ -103,7 +103,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 58 | `0ba73268` | upstream | the controllers read on several threads at once |
 | 59 | `78f84376` | ported | gamepad_device_remap, the layout of particular controllers |
 | 60 | `95a42ba7` | ported | whammy bars that rest elsewhere: calibration, a guitar reporting itself as a gamepad |
-| 61 | `c57fadb3` | pending | vblank_follows_display, the emulated vertical blank on the display's own |
+| 61 | `c57fadb3` | ported | vblank_follows_display, the emulated vertical blank on the display's own |
 | 62 | `29a81d06` | ported | audio_keep_time, the silence played for a late frame made up |
 | 62b | `fa21e394` | ported (with 62) | audio_keep_time's log line outside the frames' lock |
 | 63 | `b4091a55` | ported | audio_thread_priority, the audio threads in "Pro Audio" (MMCSS) |
@@ -113,7 +113,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 67 | `04f9b256` | ported | Shift, Ctrl and Alt as keys of their own for the keyboard's controller |
 | 68 | `4474b94d` | ported | debug_hotkeys, and a key the keyboard's controller plays fires no bind |
 | 69 | `a8221050` | ported (with 62) | audio_keep_time never drops a frame the device is about to take |
-| 70 | `df341f97` | pending | a precise vblank timer; just under a VRR display's top rate |
+| 70 | `df341f97` | ported (with 61) | a precise vblank timer; just under a VRR display's top rate |
 | 71 | `71362845` | ported | guitar_ps3_protocol, a PS3 Guitar Hero guitar as an Xbox 360 guitar |
 | 72 | `0a7c86cc` | ported | gamepad_tilt_calibration, the tilt from any axis or the accelerometer |
 | 73 | `bb609c09` | pending | SPIR-V translator reads the resolution scale from the system constants |
@@ -165,7 +165,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 119 | `26494135` | upstream | Sockets: overlapped WSARecvFrom and WSASendTo, and WSAGetOverlappedResult |
 | 120 | `a125d46c` | upstream | Sockets: WSAWaitForMultipleEvents waits for its timeout and names the event |
 | 121 | `8823c730` | upstream | Audio: the game told the speakers it plays on |
-| 122 | `10a7a7cf` | pending | Display: refresh rates up to 1000 Hz, the vblank spin a quarter of a tick |
+| 122 | `10a7a7cf` | ported (with 61) | Display: refresh rates up to 1000 Hz, the vblank spin a quarter of a tick |
 | 123 | `cd2bb217` | upstream | Clock: the guest's clock no longer gains on the host's |
 | 124 | `a764adcd` | ported (with 62) | Audio: a gap in the device's own output is made up |
 | 125 | `a9a11b99` | ported (with 112) | Input: the keyboard's pad on Guitar Hero III's controller layout too |
