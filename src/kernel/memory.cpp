@@ -1894,7 +1894,7 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
-  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+  std::unique_lock<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
   u32 parent_heap_start = GetPhysicalAddress(heap_base_);
@@ -1918,6 +1918,8 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
   }
   scribble.Add(*parent_heap_, parent_address, size);
   scribble.Add(*this, address, size);
+  heap_lock.unlock();
+  InvalidateNewAllocation(reconcile_lock, parent_address, size);
   *out_address = address;
   return true;
 }
@@ -1930,11 +1932,11 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
-  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+  std::unique_lock<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
   u32 parent_base_address = GetPhysicalAddress(base_address);
-  std::lock_guard<std::recursive_mutex> parent_lock(parent_heap_->heap_mutex_);
+  std::unique_lock<std::recursive_mutex> parent_lock(parent_heap_->heap_mutex_);
   const u32 parent_size =
       parent_base_address % alignment == 0 ? rex::RoundUpPow2(size, alignment) : size;
   const u32 parent_first =
@@ -1975,6 +1977,9 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   }
   scribble.Add(*parent_heap_, parent_base_address, size);
   scribble.Add(*this, address, size);
+  parent_lock.unlock();
+  heap_lock.unlock();
+  InvalidateNewAllocation(reconcile_lock, parent_base_address, size);
 
   return true;
 }
@@ -1989,7 +1994,7 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   PendingScribble scribble(allocation_type, protect);
   const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
-  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+  std::unique_lock<std::recursive_mutex> heap_lock(heap_mutex_);
 
   // The parent heap allocation gives a physical address in the first 512MB.
   low_address = std::max(heap_base_, low_address);
@@ -2015,6 +2020,8 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   }
   scribble.Add(*parent_heap_, parent_address, size);
   scribble.Add(*this, address, size);
+  heap_lock.unlock();
+  InvalidateNewAllocation(reconcile_lock, parent_address, size);
   *out_address = address;
   return true;
 }
@@ -2367,6 +2374,28 @@ bool PhysicalHeap::IsHostPageWriteWatched(u32 host_page_number) const {
   }
   return (system_page_flags_[host_page_number >> 6].notify_on_invalidation &
           (static_cast<u64>(1) << (host_page_number & 63))) != 0;
+}
+
+void PhysicalHeap::InvalidateNewAllocation(
+    const std::unique_lock<rex::platform::RankedMutex>& reconcile_lock, u32 physical_address,
+    u32 length) {
+  // A GPU write (a resolve the GPU processed late, after the game had released the memory) may have
+  // marked this range as valid in a GPU-side copy while it was not allocated. Released pages are
+  // not watched, so nothing would invalidate that copy, and the CPU's writes after the memory is
+  // reused would go unnoticed (a video texture in color bands, a help screen's picture in noise).
+  // Newly allocated memory has no meaningful GPU-side contents, so dropping them only costs an
+  // upload from guest memory. Release does the same through TriggerCallbacksLocked, which only
+  // reaches watched pages.
+  if (!length || !GetRuntimeSettings().invalidate_physical_on_alloc.Get()) {
+    return;
+  }
+  std::unique_lock<rex::platform::RankedMutex> watch_lock;
+  if (!reconcile_lock.owns_lock()) {
+    watch_lock = std::unique_lock(memory_->watch_mutex_);
+  }
+  for (const auto& invalidation_callback : memory_->physical_memory_invalidation_callbacks_) {
+    invalidation_callback->first(invalidation_callback->second, physical_address, length, true);
+  }
 }
 
 u32 PhysicalHeap::GetPhysicalAddress(u32 address) const {

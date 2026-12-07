@@ -15,13 +15,16 @@
 #include <functional>
 #include <future>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include <rex/logging/log_category.h>
 #include <rex/kernel/heap.h>
+#include <rex/kernel/runtime_settings.h>
 #include <rex/memory/virtual_memory.h>
 
 #include "kernel/physical_heap_observer.h"
+#include "kernel/settings_access.h"
 #include "test_memory.h"
 
 namespace {
@@ -645,6 +648,19 @@ REX_TEST_CASE("A physical view allocation made from a release callback stays com
   if (rex::memory::GetPageSize() > rex::kernel::kPageSize4KiB) {
     SKIP("Alloc waits for the watch lock that Release holds during the callbacks");
   }
+  // runtime.invalidate_physical_on_alloc drops the GPU's copies of a new range under the watch
+  // lock, which Release holds while its callbacks run: the competing allocation would wait for the
+  // release instead of running inside it, the case this test makes.
+  struct InvalidateOnAllocOff {
+    InvalidateOnAllocOff()
+        : was(rex::kernel::GetRuntimeSettings().invalidate_physical_on_alloc.Get()) {
+      std::ignore = rex::kernel::GetRuntimeSettings().invalidate_physical_on_alloc.Set(false);
+    }
+    ~InvalidateOnAllocOff() {
+      std::ignore = rex::kernel::GetRuntimeSettings().invalidate_physical_on_alloc.Set(was);
+    }
+    bool was;
+  } invalidate_on_alloc_off;
   auto& memory = GetTestMemory();
   rex::kernel::PhysicalHeap& view = WriteCombinedView();
   rex::kernel::BaseHeap& parent = *memory.GetPhysicalHeap();

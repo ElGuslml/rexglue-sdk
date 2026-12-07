@@ -41,7 +41,7 @@ The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.1
 | # | Old commit | State | Change |
 |---|---|---|---|
 | 1 | `a636b43b` | upstream | ppc: keep host FP exceptions masked when updating the FPSCR |
-| 2 | `0026e6e2` | pending | memory: invalidate GPU copies of newly allocated physical memory |
+| 2 | `0026e6e2` | ported | memory: invalidate GPU copies of newly allocated physical memory |
 | 3 | `27d2e5d8` | upstream | codegen: fix vpkd3d128 losing the sign when vD aliases vB |
 | 4 | `572b2047` | pending | gpu: gpu_depth_clamp, clamp depth instead of clipping in Z |
 | 6 | `bd200032` | upstream | ui: gpu_backend cvar to choose the GPU plugin backend |

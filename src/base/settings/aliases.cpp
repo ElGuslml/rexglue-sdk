@@ -240,6 +240,9 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"cache_root", ""},
     {"metadata_root", ""},
     {"video_driver", ""},
+    // The flat names of the feat/sdk-0.13 branch's own settings (RECOMP.md), which the games and
+    // their launcher wrote before SDK 0.13.
+    {"invalidate_physical_on_alloc", "runtime.invalidate_physical_on_alloc"},
 };
 
 }  // namespace

@@ -567,6 +567,16 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool IsHostPageWriteWatched(u32 host_page_number) const override;
 
   /**
+   * Drops the GPU's copies of a newly allocated physical range
+   * (runtime.invalidate_physical_on_alloc). Called with no heap lock held; takes the memory watch
+   * lock unless reconcile_lock holds it.
+   *
+   * @param reconcile_lock The allocation's AcquireHostPageReconcileLock, which may be empty.
+   */
+  void InvalidateNewAllocation(const std::unique_lock<rex::platform::RankedMutex>& reconcile_lock,
+                               u32 physical_address, u32 length);
+
+  /**
    * Takes the memory watch lock when this heap or its parent has guest pages smaller than host
    * pages.
    *

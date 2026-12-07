@@ -26,6 +26,11 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(bool, protect_zero, true, "The first 64 KiB fault on any access", kLockedInGame);
   REX_SETTING(bool, protect_on_release, false, "Released memory faults on access", kLockedInGame);
+  REX_SETTING(bool, invalidate_physical_on_alloc, true,
+              "Drop the GPU's copies of newly allocated physical memory: a GPU write processed "
+              "after the memory was released is not watched, and the GPU would keep that data "
+              "once the memory is reused",
+              kLockedInGame);
   REX_SETTING(bool, scribble_heap, false, "Fill new heap memory with a pattern", kLockedInGame);
   REX_SETTING(bool, ignore_thread_priorities, true, "Ignore guest thread priorities");
   REX_SETTING(bool, ignore_thread_affinities, true, "Ignore guest thread affinities");
