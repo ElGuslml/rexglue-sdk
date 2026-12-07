@@ -79,7 +79,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 36 | `5a61aaf0` | pending | input: gamepad_remap, a controller's buttons moved to other Xbox 360 controls |
 | 37 | `de85e581` | pending | ui: ImGui textures on request, Barlow and a common style for the SDK's dialogs |
 | 38 | `7818452f` | pending | achievements: toast and list in the dialogs' style, icons on any drawer, cache for launchers |
-| 39 | `8b911bd9` | pending | audio: audio_callback_min_interval_us |
+| 39 | `8b911bd9` | ported | audio: audio_callback_min_interval_us |
 | 40 | `0a3adc6b` | pending | xma: a packet's skip count carries into the next input buffer |
 | 41 | `c9bcbd86` | ported | input: gamepad_subtype, a gamepad reported as a guitar or drum kit |
 | 42 | `c7fe68ab` | pending | codegen: non_volatile_vectors_as_local |
@@ -123,7 +123,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 79 | `eb1d3eb5` | upstream | STFS under a lock, block lists on first read, runs merged |
 | 80 | `b87347b5` | pending | DLC read in place from a list of package files |
 | 81 | `20d6f96b` | upstream | exclusive output shared by every audio client, frames mixed |
-| 82 | `b42c495d` | pending | callback spacing counted from the previous call's start |
+| 82 | `b42c495d` | ported (with 39) | callback spacing counted from the previous call's start |
 | 83 | `28cef617` | upstream | the Xbox Live Vision camera's exports built |
 | 84 (its message says 82) | `9982a899` | pending | shared memory requests of valid pages without the global lock |
 | 85 | `5fcc8462` | pending | the player's output settings: device, channels, volume, silence in the background |

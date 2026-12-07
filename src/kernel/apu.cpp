@@ -107,6 +107,8 @@ void APU::WorkerMain() {
       }
       if (client_callback) {
         REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
+        PaceClientCallback(index);
+        last_callback_[index] = std::chrono::steady_clock::now();
         u64 args[] = {client_callback_arg};
         StateOf(runtime_).GetFunctionDispatcher()->Execute(
             KernelThread::GetCallingThread()->GetThreadState(), client_callback, args,
@@ -125,6 +127,31 @@ void APU::WorkerMain() {
     }
   }
   worker_running_ = false;
+}
+
+// The console's render driver calls each client once per frame of 256 samples, every 5333 us. Here
+// a client is called when the host device has played one of its queued frames, and the device takes
+// them in bursts: two at a time on a 10 ms WASAPI period, so two calls 0.1 ms apart and then none
+// for 10 ms. A game that polls how far the render driver has read, instead of counting the calls,
+// misses the frames in between: an FMOD output that mixes into a ring of two 256-sample blocks when
+// the read position it polls every millisecond has moved to the other block sees the position come
+// back to the same block and mixes one block in a dozen (Guitar Hero: noise instead of music), and
+// The Beatles: Rock Band's secure audio mixer, which polls the same way, plays its songs at 15 % of
+// their speed. Spacing the calls keeps the average rate, which the frames the device frees still
+// decide, and gives the game's poll every block. The interval runs from the previous call's start,
+// so the callback's own work counts toward it: a frame costs the longer of the two, not their sum
+// (counted from its return, 3 ms left a callback 2.3 ms of each 5.33 ms frame, which a slower CPU
+// passed in a song).
+void APU::PaceClientCallback(u32 index) {
+  const u32 interval_us = audio_ ? audio_->GetSettings().callback_min_interval_us.Get() : 0;
+  if (interval_us == 0) {
+    return;
+  }
+  const auto due = last_callback_[index] + std::chrono::microseconds(interval_us);
+  const auto now = std::chrono::steady_clock::now();
+  if (now < due) {
+    platform::SleepOnTimer(std::chrono::duration_cast<std::chrono::microseconds>(due - now));
+  }
 }
 
 void APU::StopWorker() {

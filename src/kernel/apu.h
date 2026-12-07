@@ -12,6 +12,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 
@@ -131,6 +132,7 @@ class APU : public NonCopyable {
   };
 
   void WorkerMain();
+  void PaceClientCallback(u32 index);
 
   TitleRuntime& runtime_;
   rex::apu::IAudioSystem* audio_;
@@ -140,6 +142,10 @@ class APU : public NonCopyable {
   X_HANDLE worker_thread_ = 0;
   platform::RankedMutex mutex_{rex::platform::lock_rank::kObjectState};
   std::array<Client, kMaxClients> clients_{};
+  /**
+   * When each client's callback was last called (apu.callback_min_interval_us). Worker thread only.
+   */
+  std::array<std::chrono::steady_clock::time_point, kMaxClients> last_callback_{};
   std::array<std::unique_ptr<platform::Semaphore>, kMaxClients> semaphores_;
   std::unique_ptr<platform::Event> shutdown_event_;
   std::array<platform::WaitHandle*, kMaxClients + 1> wait_handles_{};

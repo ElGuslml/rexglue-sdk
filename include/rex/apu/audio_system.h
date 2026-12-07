@@ -53,6 +53,11 @@ class REX_APU_API AudioSettings final : public SettingOwner {
   REX_SETTING(f64, peak_limit, 0.0, "Silence a stream that stays above this peak, 0 is off",
               Range{0.0, 8.0});
   REX_SETTING(u32, max_queued_frames, 8, "Frames a stream may queue", Range{4, 64}, kLockedInGame);
+  REX_SETTING(u32, callback_min_interval_us, 0,
+              "Least time from the start of a title's render callback to the start of its next "
+              "call, in microseconds, 0 to call it as soon as a frame is free. The console calls "
+              "it every 5333 us; the device frees frames in bursts",
+              Range{0, 5000});
 };
 
 /**
