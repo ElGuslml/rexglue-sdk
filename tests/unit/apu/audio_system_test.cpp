@@ -781,3 +781,46 @@ REX_TEST_CASE("without keep_time a late stream owes nothing", "[apu]") {
     audio.CloseStream(*stream);
   });
 }
+
+REX_TEST_CASE("mono plays the mean of both sides on both, volume scales the gain", "[apu]") {
+  Run({{"apu.driver", "fake"}, {"apu.channels", "mono"}, {"apu.volume", "50"}},
+      [](rex::apu::IAudioSystem& audio) {
+        CHECK(g_device.wanted == 2);
+        CHECK(audio.GetOutputChannels() == 2);
+        auto stream = audio.OpenStream([] {});
+        REQUIRE(stream);
+        Frame frame{};
+        std::fill_n(frame.begin(), rex::apu::kAudioChannelSamples, 0.4f);
+        Feeder feeder(audio, *stream, frame);
+        REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 30; }));
+        const auto blocks = g_device.Take();
+        bool found = false;
+        for (size_t i = blocks.size() / 2; i < blocks.size(); ++i) {
+          if (Peak(blocks[i], 2, 0) < 0.01f) {
+            continue;
+          }
+          // The front left alone, folded to stereo, halved by the volume, its mean on both sides.
+          const rex::f32 expected = 0.4f * 0.58578644f * 0.5f * 0.5f;
+          CHECK(Near(At(blocks[i], 2, 0, 100), expected, 1e-3f));
+          CHECK(Near(At(blocks[i], 2, 1, 100), expected, 1e-3f));
+          found = true;
+          break;
+        }
+        CHECK(found);
+        audio.CloseStream(*stream);
+      });
+}
+
+REX_TEST_CASE("the flat names of the player's output settings reach the apu settings", "[apu]") {
+  Run({{"apu.driver", "none"},
+       {"audio_volume", "30"},
+       {"audio_channels", "stereo"},
+       {"audio_mute_unfocused", "true"},
+       {"audio_output_device", "Speakers"}},
+      [](rex::apu::IAudioSystem& audio) {
+        CHECK(audio.GetSettings().volume.Get() == 30);
+        CHECK(audio.GetSettings().channels.Get() == "stereo");
+        CHECK(audio.GetSettings().mute_unfocused.Get());
+        CHECK(audio.GetSettings().output_device.Get() == "Speakers");
+      });
+}

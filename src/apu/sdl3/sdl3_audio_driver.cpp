@@ -15,6 +15,8 @@
 #include <rex/driver.h>
 #include <rex/driver_context.h>
 #include <rex/driver_registration.h>
+#include <rex/setting.h>
+#include <rex/settings_registry.h>
 
 namespace rex::apu::sdl3 {
 
@@ -26,6 +28,29 @@ std::unique_ptr<IDriver> CreateDriver() {
 
 void SDLCALL OnPull(void* userdata, SDL_AudioStream* stream, int additional_amount, int) {
   static_cast<SDL3AudioDriver*>(userdata)->Pull(stream, additional_amount);
+}
+
+/** The playback device a name gives, the default one for an empty name, "default" or none found. */
+SDL_AudioDeviceID FindPlaybackDevice(const std::string& device) {
+  if (device.empty() || device == "default") {
+    return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+  }
+  int count = 0;
+  SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
+  SDL_AudioDeviceID found = 0;
+  for (int i = 0; ids && i < count; ++i) {
+    const char* name = SDL_GetAudioDeviceName(ids[i]);
+    if (name && device == name) {
+      found = ids[i];
+      break;
+    }
+  }
+  SDL_free(ids);
+  if (!found) {
+    REXAPU_WARN("apu.output_device '{}' is not found, the default output plays", device);
+    return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+  }
+  return found;
 }
 
 /** The recording device a name gives, 0 when the system has none of that name. */
@@ -179,12 +204,19 @@ void SDL3AudioDriver::Shutdown() {
 Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
   CloseDevice();
   fill_ = std::move(fill);
+  std::string device_name;
+  if (context_) {
+    if (auto setting = context_->GetSettingsRegistry().Find("apu.output_device")) {
+      device_name = (*setting)->GetText();
+    }
+  }
+  const SDL_AudioDeviceID output = FindPlaybackDevice(device_name);
   SDL_AudioSpec spec = {};
   spec.freq = static_cast<int>(kAudioSampleRate);
   spec.format = SDL_AUDIO_F32;
   spec.channels = static_cast<int>(channels);
   channels_ = channels;
-  stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &OnPull, this);
+  stream_ = SDL_OpenAudioDeviceStream(output, &spec, &OnPull, this);
   if (!stream_) {
     channels_ = 0;
     return Err<u32>(ErrorCategory::kPlatform,
@@ -196,7 +228,7 @@ Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
     SDL_DestroyAudioStream(stream_);
     spec.channels = 2;
     channels_ = 2;
-    stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &OnPull, this);
+    stream_ = SDL_OpenAudioDeviceStream(output, &spec, &OnPull, this);
     if (!stream_) {
       channels_ = 0;
       return Err<u32>(ErrorCategory::kPlatform,
@@ -209,6 +241,8 @@ Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
     return Err<u32>(ErrorCategory::kPlatform,
                     std::format("SDL_ResumeAudioStreamDevice() failed: {}", why));
   }
+  const char* name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(stream_));
+  REXAPU_INFO("Playing on {} ({} channels)", name ? name : "the default output", channels_);
   return channels_;
 }
 

@@ -41,6 +41,14 @@ void MixStereo(f32* output, const f32* planar, size_t count, const StereoWeights
   }
 }
 
+void FoldToMono(f32* stereo, size_t count) {
+  for (size_t n = 0; n < count; ++n) {
+    const f32 mean = (stereo[n * 2] + stereo[n * 2 + 1]) * 0.5f;
+    stereo[n * 2] = mean;
+    stereo[n * 2 + 1] = mean;
+  }
+}
+
 void RampGain(f32* planar, size_t count, f32 from, f32 to) {
   const f32 step = (to - from) / static_cast<f32>(count);
   for (size_t channel = 0; channel < 6; ++channel) {

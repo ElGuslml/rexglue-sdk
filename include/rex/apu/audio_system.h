@@ -50,6 +50,18 @@ class REX_APU_API AudioSettings final : public SettingOwner {
   REX_SETTING(f64, center, 1.0, "Center level on a surround device", Range{0.0, 2.0});
   REX_SETTING(f64, surround, 1.0, "Surround level on a surround device", Range{0.0, 2.0});
   REX_SETTING(f64, lfe, 1.0, "LFE level on a surround device", Range{0.0, 2.0});
+  REX_SETTING(std::string, output_device, "",
+              "Output device by its name as the system lists it (\"Speakers (Realtek(R) Audio)\"); "
+              "empty or \"default\": the system's default output, followed when it changes. A name "
+              "not found plays on the default one",
+              kInitOnly);
+  REX_SETTING(
+      std::string, channels, "auto",
+      "auto: a title's 5.1 to a device of more than two channels, folded to stereo for the "
+      "others; stereo: always folded to stereo (as force_stereo); mono: folded, then the same "
+      "sound on both sides (one earphone, one speaker)",
+      kInitOnly);
+  REX_SETTING(i32, volume, 100, "The player's volume in percent, a factor of gain", Range{0, 100});
   REX_SETTING(bool, force_stereo, false,
               "Open the device with 2 channels and fold the mix to stereo", kInitOnly);
   REX_SETTING(f64, peak_limit, 0.0, "Silence a stream that stays above this peak, 0 is off",

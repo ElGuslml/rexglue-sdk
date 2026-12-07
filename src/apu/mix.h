@@ -63,6 +63,9 @@ void MixSurround(f32* output, const f32* planar, size_t count, const SurroundWei
  * @param weights The fold weights.
  * @param gain The output gain.
  */
+/** Plays the mean of both sides of interleaved stereo on both. */
+void FoldToMono(f32* stereo, size_t count);
+
 void MixStereo(f32* output, const f32* planar, size_t count, const StereoWeights& weights,
                f32 gain);
 

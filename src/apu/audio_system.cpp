@@ -11,6 +11,7 @@
 
 #include <rex/apu/audio_driver.h>
 #include <rex/logging/log_category.h>
+#include <rex/string/text.h>
 #include <rex/utility.h>
 
 #include "apu/mix.h"
@@ -123,6 +124,8 @@ struct AudioSystem::State {
   bool stop = false;
 
   std::atomic<u32> channels{2};
+  /** apu.channels = mono: both sides of the stereo mix their mean. */
+  bool mono = false;
   /** keep_time: the most periods mixed in one call of the device (2 on a 10 ms WASAPI period). */
   std::atomic<u32> burst_periods{1};
   std::atomic<u64> underruns{0};
@@ -346,7 +349,10 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
 
     const bool muted =
         settings_.mute.Get() || (settings_.mute_unfocused.Get() && !s.focused.load());
-    const f32 master_target = muted ? 0.0f : static_cast<f32>(settings_.gain.Get());
+    const f32 master_target =
+        muted ? 0.0f
+              : static_cast<f32>(settings_.gain.Get() * std::clamp(settings_.volume.Get(), 0, 100) /
+                                 100.0);
     f32 constant_gain = master_target;
     if (s.master_applied != master_target) {
       RampGain(s.planar.data(), rex::apu::kAudioChannelSamples, s.master_applied, master_target);
@@ -363,6 +369,9 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     } else {
       MixStereo(s.out.data(), s.planar.data(), rex::apu::kAudioChannelSamples, StereoWeights{},
                 constant_gain);
+      if (s.mono) {
+        FoldToMono(s.out.data(), rex::apu::kAudioChannelSamples);
+      }
     }
     s.out_channels = out_channels;
     s.out_samples = out_channels * rex::apu::kAudioChannelSamples;
@@ -398,7 +407,14 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
         });
   };
 
-  const u32 wanted_channels = settings_.force_stereo.Get() ? 2u : rex::apu::kAudioFrameChannels;
+  const std::string channels = rex::string::utf8_lower_ascii(settings_.channels.Get());
+  s.mono = channels == "mono";
+  if (channels != "auto" && channels != "stereo" && channels != "mono") {
+    REXAPU_WARN("apu.channels '{}' is not auto, stereo or mono: auto", settings_.channels.Get());
+  }
+  const u32 wanted_channels = settings_.force_stereo.Get() || channels == "stereo" || s.mono
+                                  ? 2u
+                                  : rex::apu::kAudioFrameChannels;
   if (s.driver) {
     if (auto opened = s.driver->OpenDevice(wanted_channels, make_fill())) {
       s.channels = *opened;
