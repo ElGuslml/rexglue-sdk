@@ -43,6 +43,12 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
       "west north lb rb lt rt ls rs start back guide dpup dpdown dpleft dpright misc1-6 "
       "paddle1-4 touchpad, alternatives joined by '|', none to take the control off. Empty: "
       "the standard layout. Example: 'ps5:a=east,b=south'");
+  REX_SETTING(
+      bool, guitar_whammy_rest, false,
+      "A guitar's whammy bar (the right stick's X axis) is at rest, -32768, until the "
+      "guitar reports a position: an Xbox 360 guitar reads 0 there, half pressed, until the "
+      "bar first moves. For a title that plays guitars; in another the bar at rest is the "
+      "stick held left");
 
   SDL3InputDriver();
 
@@ -62,6 +68,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   struct State;
   std::shared_ptr<State> state_;
   ScopeGuard remap_watch_;
+  ScopeGuard whammy_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {

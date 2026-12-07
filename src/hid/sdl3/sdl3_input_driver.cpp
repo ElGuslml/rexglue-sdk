@@ -356,10 +356,19 @@ struct SDL3InputDriver::State {
     u64 physical_buttons = 0;
     std::array<u8, 2> physical_triggers{};
     RemapSources sources = kDefaultSources;
+    /**
+     * A guitar whose whammy bar (the right stick's X axis, -32768 at rest) has not reported a
+     * position yet: an Xbox 360 guitar reads 0 there, half pressed, until the bar first moves, and
+     * SDL sends no motion while the value does not change. Until then the bar is at rest
+     * (hid.sdl.guitar_whammy_rest).
+     */
+    bool whammy_unknown = false;
   };
 
   IDriverContext* context = nullptr;
   std::atomic<u64> revision{1};
+  /** hid.sdl.guitar_whammy_rest, set by its watch on the writing thread. */
+  std::atomic<bool> guitar_whammy_rest{false};
   std::atomic<bool> running{false};
   std::atomic<size_t> unflushed{0};
 
@@ -553,6 +562,11 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
                SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad),
                SDL_GetGamepadProduct(gamepad), controller.xinput_slot);
   ResolveRemapLocked(controller);
+  if (guitar_whammy_rest.load(std::memory_order_relaxed) &&
+      SDL_GetJoystickType(SDL_GetGamepadJoystick(gamepad)) == SDL_JOYSTICK_TYPE_GUITAR) {
+    controller.whammy_unknown = true;
+    controller.state.thumb_rx = INT16_MIN;
+  }
   if (controller.xinput_slot < 0 && SDL_GetGamepadPlayerIndex(gamepad) < 0) {
     i32 free_index = 0;
     while (std::ranges::any_of(controllers, [free_index](const Controller& other) {
@@ -589,6 +603,14 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
       pad.thumb_ly = static_cast<i16>(~event.gaxis.value);
       break;
     case SDL_GAMEPAD_AXIS_RIGHTX:
+      if (controller->whammy_unknown) {
+        if (event.gaxis.value == 0) {
+          break;
+        }
+        controller->whammy_unknown = false;
+        REXHID_INFO("SDL: device {}'s whammy bar reported its first position, {}.",
+                    controller->id.value, event.gaxis.value);
+      }
       pad.thumb_rx = event.gaxis.value;
       break;
     case SDL_GAMEPAD_AXIS_RIGHTY:
@@ -668,6 +690,9 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     }
     state->remap_changed = true;
   });
+  whammy_watch_ = guitar_whammy_rest.Bind([state = state_](const bool& rest) {
+    state->guitar_whammy_rest.store(rest, std::memory_order_relaxed);
+  });
 
   std::filesystem::path mappings = mappings_file.Get();
   const Result<void> ran =
@@ -716,6 +741,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
   if (!ran) {
     state_->running = false;
     remap_watch_.Reset();
+    whammy_watch_.Reset();
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
@@ -729,6 +755,7 @@ void SDL3InputDriver::Shutdown() {
   }
   state_->running = false;
   remap_watch_.Reset();
+  whammy_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {

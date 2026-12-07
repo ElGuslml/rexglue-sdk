@@ -10,6 +10,9 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <string>
+
 #include <vector>
 
 #include <SDL3/SDL_gamepad.h>
@@ -200,26 +203,53 @@ namespace {
 
 /** A virtual SDL gamepad, opened and found by the driver. */
 struct VirtualPad {
-  VirtualPad(rex::hid::IInputDriver& driver, TrackingContext& context) {
+  VirtualPad(rex::hid::IInputDriver& driver, TrackingContext& context,
+             SDL_JoystickType type = SDL_JOYSTICK_TYPE_GAMEPAD) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
-    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.type = type;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     desc.button_mask = 0x7FFF;
     desc.axis_mask = 0x3F;
     desc.name = "virtual pad";
+    // The pads already there (a real controller connected to the machine) are not this one.
+    std::vector<rex::hid::PadDevice> before;
+    context.RunPosted();
+    driver.EnumerateDevices(before);
     instance = SDL_AttachVirtualJoystick(&desc);
     REQUIRE(instance != 0);
     joystick = SDL_OpenJoystick(instance);
     REQUIRE(joystick != nullptr);
-    std::vector<rex::hid::PadDevice> devices;
-    for (int attempt = 0; attempt < 10 && devices.empty(); ++attempt) {
-      context.RunPosted();
-      driver.EnumerateDevices(devices);
+    if (type != SDL_JOYSTICK_TYPE_GAMEPAD) {
+      // SDL maps only a virtual gamepad by itself: a guitar gets the gamepad buttons and axes in
+      // their own order.
+      char guid[33];
+      SDL_GUIDToString(SDL_GetJoystickGUIDForID(instance), guid, sizeof(guid));
+      const std::string mapping =
+          std::string(guid) +
+          ",virtual guitar,a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,leftstick:b7,"
+          "rightstick:b8,leftshoulder:b9,rightshoulder:b10,dpup:b11,dpdown:b12,dpleft:b13,"
+          "dpright:b14,leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,";
+      SDL_AddGamepadMapping(mapping.c_str());
     }
-    REQUIRE(devices.size() == 1);
-    id = devices[0].id;
+    for (int attempt = 0; attempt < 10 && id == rex::hid::kInvalidPadDeviceID; ++attempt) {
+      context.RunPosted();
+      std::vector<rex::hid::PadDevice> devices;
+      driver.EnumerateDevices(devices);
+      for (const rex::hid::PadDevice& device : devices) {
+        if (std::ranges::none_of(
+                before, [&](const rex::hid::PadDevice& old) { return old.id == device.id; })) {
+          id = device.id;
+        }
+      }
+    }
+    if (id == rex::hid::kInvalidPadDeviceID) {
+      // Not left attached for the next tests.
+      SDL_CloseJoystick(joystick);
+      SDL_DetachVirtualJoystick(instance);
+    }
+    REQUIRE(id != rex::hid::kInvalidPadDeviceID);
   }
 
   ~VirtualPad() {
@@ -229,7 +259,7 @@ struct VirtualPad {
 
   SDL_JoystickID instance = 0;
   SDL_Joystick* joystick = nullptr;
-  rex::hid::PadDeviceID id;
+  rex::hid::PadDeviceID id = rex::hid::kInvalidPadDeviceID;
 };
 
 void SetRemap(const char* text) {
@@ -322,6 +352,42 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_remap puts buttons and trigg
     CHECK(driver->TakeDevicePresses(pad.id) == rex::hid::kPadY);
   }
   SetRemap("");
+  driver->Shutdown();
+  context.RunPosted();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.guitar_whammy_rest keeps a guitar's bar at rest",
+                     "[hid][sdl3]") {
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.guitar_whammy_rest", "true"));
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  {
+    VirtualPad guitar(*driver, context, SDL_JOYSTICK_TYPE_GUITAR);
+    const auto bar = [&] {
+      auto state = driver->GetDeviceState(guitar.id);
+      REQUIRE(state.has_value());
+      return state->thumb_rx;
+    };
+    // At rest until the guitar reports a position other than 0 (half pressed).
+    CHECK(bar() == INT16_MIN);
+    REQUIRE(SDL_SetJoystickVirtualAxis(guitar.joystick, SDL_GAMEPAD_AXIS_RIGHTX, 0));
+    CHECK(bar() == INT16_MIN);
+    REQUIRE(SDL_SetJoystickVirtualAxis(guitar.joystick, SDL_GAMEPAD_AXIS_RIGHTX, 12000));
+    CHECK(bar() == 12000);
+    REQUIRE(SDL_SetJoystickVirtualAxis(guitar.joystick, SDL_GAMEPAD_AXIS_RIGHTX, 0));
+    CHECK(bar() == 0);
+  }
+  {
+    // A gamepad keeps its stick as it is.
+    VirtualPad pad(*driver, context);
+    auto state = driver->GetDeviceState(pad.id);
+    REQUIRE(state.has_value());
+    CHECK(state->thumb_rx == 0);
+  }
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.guitar_whammy_rest", "false"));
   driver->Shutdown();
   context.RunPosted();
 }
