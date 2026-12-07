@@ -34,6 +34,13 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
  public:
   REX_SETTING(std::filesystem::path, mappings_file, "{app.root}/gamecontrollerdb.txt",
               "SDL gamepad mappings file", kInitOnly);
+  REX_SETTING(std::string, gamepad_ignore, "",
+              "Controllers this program leaves alone, for another program or a second instance "
+              "of a game on this PC: entries separated by commas, each a serial number, an SDL "
+              "GUID (as the log's GamepadAdded lines give them) or xinputN, the controller in "
+              "XInput's slot N (0-3: an Xbox 360 controller's ring light N + 1), which tells "
+              "identical XInput controllers apart. Empty: every controller. A controller "
+              "connected before a change keeps its state");
   REX_SETTING(
       std::string, gamepad_remap, "",
       "Controller buttons moved to other Xbox 360 controls: sections "
@@ -107,6 +114,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   ScopeGuard song_binds_watch_;
   ScopeGuard ps3_watch_;
   ScopeGuard tilt_watch_;
+  ScopeGuard ignore_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {

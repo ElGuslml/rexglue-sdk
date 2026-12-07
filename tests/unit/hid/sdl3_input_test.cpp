@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 
 #include <vector>
@@ -267,6 +268,58 @@ void SetRemap(const char* text) {
 }
 
 }  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_ignore leaves a controller to another instance",
+                     "[hid][sdl3]") {
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  char guid[33] = {};
+  {
+    VirtualPad pad(*driver, context);
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad.instance), guid, sizeof(guid));
+  }
+  context.RunPosted();
+  std::vector<rex::hid::PadDevice> before;
+  driver->EnumerateDevices(before);
+
+  // Named by its GUID, among other entries and in another case: the same pad again is not added.
+  std::string list = std::string("xinput3, 0123456789, ") + guid;
+  std::ranges::transform(list, list.begin(), [](char c) { return char(std::toupper(c)); });
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_ignore", list)
+              .has_value());
+  SDL_VirtualJoystickDesc desc;
+  SDL_INIT_INTERFACE(&desc);
+  desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+  desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+  desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+  desc.button_mask = 0x7FFF;
+  desc.axis_mask = 0x3F;
+  desc.name = "virtual pad";
+  const SDL_JoystickID instance = SDL_AttachVirtualJoystick(&desc);
+  REQUIRE(instance != 0);
+  for (int i = 0; i < 10; ++i) {
+    context.RunPosted();
+    std::vector<rex::hid::PadDevice> devices;
+    driver->EnumerateDevices(devices);
+    CHECK(devices.size() == before.size());
+  }
+  SDL_DetachVirtualJoystick(instance);
+  context.RunPosted();
+
+  // Without the entry the pad plays again.
+  REQUIRE(
+      REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_ignore", "").has_value());
+  {
+    VirtualPad pad(*driver, context);
+    CHECK(pad.id != rex::hid::kInvalidPadDeviceID);
+  }
+  driver->Shutdown();
+  context.RunPosted();
+}
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_remap moves buttons to other controls",
                      "[hid][sdl3]") {

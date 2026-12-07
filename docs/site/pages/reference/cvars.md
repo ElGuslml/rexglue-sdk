@@ -153,6 +153,7 @@ These settings exist while the SDL3 input driver is selected. Declared by `SDL3I
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `hid.sdl.mappings_file` | `path` | `"{app.root}/gamecontrollerdb.txt"` | init only | SDL gamepad mappings file. |
+| `hid.sdl.gamepad_ignore` | `string` | `""` | | Controllers this program leaves alone, separated by commas: a serial number, an SDL GUID, or `xinputN` for the controller in XInput slot N. Two instances of a game on one PC can each take their own controllers. |
 
 ### gpu
 
@@ -491,6 +492,7 @@ Console commands run from the console overlay. They have dotted names like setti
 | `xenos.vulkan_cube_map_edge_filtering_off` | `gpu.vulkan.cube_map_edge_filtering_off` |
 | `hid.mappings_file` | `hid.sdl.mappings_file` |
 | `hid.sdl.background_events` | `hid.background_input` |
+| `input_background` | `hid.background_input` |
 | `ui.video_driver` | `ui.sdl.video_driver` |
 | `paths.game_data_root` | `title.game_root` |
 | `game_data_overlays` | `title.game_overlays` |

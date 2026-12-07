@@ -603,6 +603,33 @@ i32 GetXInputSlot([[maybe_unused]] SDL_Gamepad* gamepad) {
   return -1;
 }
 
+/**
+ * Reports whether hid.sdl.gamepad_ignore names a controller: its serial number, its GUID or its
+ * XInput slot (xinputN).
+ */
+bool IsIgnored(std::string_view list, std::string_view serial, std::string_view guid,
+               i32 xinput_slot) {
+  for (std::string_view entry : string::utf8_split(list, ",", true)) {
+    while (!entry.empty() && entry.front() == ' ') {
+      entry.remove_prefix(1);
+    }
+    while (!entry.empty() && entry.back() == ' ') {
+      entry.remove_suffix(1);
+    }
+    if (entry.empty()) {
+      continue;
+    }
+    if ((!serial.empty() && entry == serial) || string::utf8_equal_case(entry, guid)) {
+      return true;
+    }
+    if (xinput_slot >= 0 && entry.size() == 7 && entry.starts_with("xinput") &&
+        entry[6] == char('0' + xinput_slot)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 struct SDL3InputDriver::State {
@@ -678,6 +705,8 @@ struct SDL3InputDriver::State {
   std::string song_binds_text;
   /** hid.sdl.gamepad_tilt_calibration, set by its watch on the writing thread. */
   std::string tilt_text;
+  /** hid.sdl.gamepad_ignore, set by its watch on the writing thread. */
+  std::string ignore_text;
   std::atomic<bool> remap_changed{false};
 
   static bool EventWatch(void* userdata, SDL_Event* event);
@@ -942,6 +971,18 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
       "serial {}",
       SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad),
       controller.xinput_slot, guid, serial && *serial ? serial : "none");
+  // A controller another instance or program plays (hid.sdl.gamepad_ignore).
+  bool ignored = false;
+  {
+    std::lock_guard<std::mutex> remap_guard(remap_mutex);
+    ignored = IsIgnored(ignore_text, serial ? serial : "", guid, controller.xinput_slot);
+  }
+  if (ignored) {
+    REXHID_INFO("SDL GamepadAdded: \"{}\" left alone (hid.sdl.gamepad_ignore).",
+                SDL_GetGamepadName(gamepad));
+    SDL_CloseGamepad(gamepad);
+    return;
+  }
   ResolveRemapLocked(controller);
   // A PlayStation 2 guitar through a USB adapter: its D-pad's left already held as it connects (or
   // pressed within kDpadLeftStuckWindow, as the adapter's first reports arrive: OnButtonLocked).
@@ -1129,6 +1170,10 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     }
     state->remap_changed = true;
   });
+  ignore_watch_ = gamepad_ignore.Bind([state = state_](const std::string& text) {
+    std::lock_guard<std::mutex> guard(state->remap_mutex);
+    state->ignore_text = text;
+  });
   tilt_watch_ = gamepad_tilt_calibration.Bind([state = state_](const std::string& text) {
     {
       std::lock_guard<std::mutex> guard(state->remap_mutex);
@@ -1211,6 +1256,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     song_binds_watch_.Reset();
     ps3_watch_.Reset();
     tilt_watch_.Reset();
+    ignore_watch_.Reset();
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
@@ -1230,6 +1276,7 @@ void SDL3InputDriver::Shutdown() {
   song_binds_watch_.Reset();
   ps3_watch_.Reset();
   tilt_watch_.Reset();
+  ignore_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {
