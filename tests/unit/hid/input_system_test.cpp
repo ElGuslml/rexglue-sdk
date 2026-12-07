@@ -1035,3 +1035,22 @@ REX_TEST_CASE("a modifier key bound alone plays its control and leaves the other
   REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_back", "Backspace"));
   app.Shutdown();
 }
+
+REX_TEST_CASE("a key the keyboard's pad plays is reported to the host's binds", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_a", "F7"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_back", "LAlt"));
+  REQUIRE(input.GetState(0).has_value());
+  CHECK_FALSE(input.PlaysKey(rex::VirtualKey::kF7));
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(input.GetState(0).has_value());
+  CHECK(input.PlaysKey(rex::VirtualKey::kF7));
+  CHECK(input.PlaysKey(rex::VirtualKey::kMenu));
+  CHECK_FALSE(input.PlaysKey(rex::VirtualKey::kF3));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_a", "Semicolon,Space"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_back", "Backspace"));
+  app.Shutdown();
+}

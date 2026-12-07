@@ -250,6 +250,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"audio_callback_min_interval_us", "apu.callback_min_interval_us"},
     {"gamepad_subtype", "hid.gamepad_subtype"},
     {"quit_prompt", "ui.quit_prompt"},
+    {"debug_hotkeys", "ui.debug_hotkeys"},
     {"gamepad_remap", "hid.sdl.gamepad_remap"},
     {"gamepad_device_remap", "hid.sdl.gamepad_device_remap"},
     {"gamepad_whammy_calibration", "hid.sdl.gamepad_whammy_calibration"},

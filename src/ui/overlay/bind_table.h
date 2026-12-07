@@ -41,7 +41,13 @@ class BindTable : public NonCopyable {
   void Register(std::string_view name, KeyChord default_key, std::string_view description,
                 rex::MoveOnlyFunction<void()> callback);
   void Unregister(std::string_view name);
-  bool Process(const InputEvent& e);
+  /**
+   * Fires the bind of a key press. A key the keyboard's pad plays fires none.
+   *
+   * @param debug_hotkeys False: the developer overlays' binds (debug, settings, console) do
+   *        nothing (ui.debug_hotkeys).
+   */
+  bool Process(const InputEvent& e, bool debug_hotkeys = true);
 
  private:
   class BindOwner final : public SettingOwner {
@@ -61,6 +67,7 @@ class BindTable : public NonCopyable {
     KeyChord chord;
     std::shared_ptr<rex::MoveOnlyFunction<void()>> callback;
     bool added = false;
+    bool debug = false; /**< A developer overlay's (ui.debug_hotkeys). */
   };
 
   void AddToRegistry(Entry& entry);

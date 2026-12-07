@@ -90,6 +90,8 @@ void BindTable::Register(std::string_view name, KeyChord default_key, std::strin
     entry->description = std::string(description);
     entry->callback = std::make_shared<rex::MoveOnlyFunction<void()>>(std::move(callback));
     entry->chord = default_key;
+    // The developer overlays (ui.debug_hotkeys); the achievements' list is the player's.
+    entry->debug = name == "debug" || name == "settings" || name == "console";
     entry->owner = std::make_unique<BindOwner>(
         entry->setting_name, input_ ? input_->FormatKeyChord(default_key) : std::string(),
         entry->description);
@@ -112,11 +114,19 @@ void BindTable::Unregister(std::string_view name) {
   entries_.erase(std::ranges::find(entries_, name, &Entry::name));
 }
 
-bool BindTable::Process(const InputEvent& e) {
+bool BindTable::Process(const InputEvent& e, bool debug_hotkeys) {
   std::shared_ptr<rex::MoveOnlyFunction<void()>> callback;
   {
     std::lock_guard lock(mutex_);
+    // A key the keyboard's pad plays is the title's: a fret on F4 opened the settings overlay
+    // mid-song.
+    if (input_ && input_->PlaysKey(e.key)) {
+      return false;
+    }
     for (const Entry& entry : entries_) {
+      if (entry.debug && !debug_hotkeys) {
+        continue;
+      }
       if (entry.callback && entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
           entry.chord.modifiers == e.modifiers) {
         callback = entry.callback;

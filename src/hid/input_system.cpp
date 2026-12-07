@@ -974,6 +974,11 @@ ScopeGuard InputSystem::SetHostInputFilter(HostInputFilter filter) {
   });
 }
 
+bool InputSystem::PlaysKey(VirtualKey key) const {
+  const State& state = *state_;
+  return state.keyboard_mouse && state.keyboard_mouse->PlaysKey(key);
+}
+
 void InputSystem::SetTapGate(bool (*gate)()) {
   state_->tap_gate.store(gate, std::memory_order_release);
 }

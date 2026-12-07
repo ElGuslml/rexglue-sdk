@@ -539,6 +539,21 @@ void KeyboardMousePad::OnKey(const InputEvent& event, bool down) {
   }
 }
 
+bool KeyboardMousePad::PlaysKey(VirtualKey key) {
+  if (!settings_.mnk_mode.Get() || IsPassthrough()) {
+    return false;
+  }
+  RefreshBinds();
+  // A modifier by either side's key: "Alt" plays as LAlt or RAlt.
+  const u8 sides = SideBits(key);
+  std::lock_guard lock(mutex_);
+  return std::ranges::any_of(binds_, [&](const std::vector<KeyChord>& chords) {
+    return std::ranges::any_of(chords, [&](const KeyChord& chord) {
+      return chord.key == key || (sides != 0 && (SideBits(chord.key) & sides) != 0);
+    });
+  });
+}
+
 void KeyboardMousePad::SetKeyEventState(const InputEvent& event, bool down) {
   // Shift, Ctrl and Alt: the side's key, and kShift, kControl or kMenu while either side is down.
   // A window that cannot tell the side: the left one's.

@@ -257,6 +257,8 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
 
   /** Reports whether the keyboard feeds keystrokes and no pad. */
   bool IsPassthrough() const;
+  /** Reports whether a key plays a control while the pad is on (InputSystem::PlaysKey). */
+  bool PlaysKey(VirtualKey key);
 
   /**
    * Takes the next raw keystroke queued in passthrough.

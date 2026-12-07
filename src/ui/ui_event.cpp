@@ -114,7 +114,7 @@ void UISystem::State::OnInputEvent(InputEvent& event) {
     imgui->HandleEvent(event);
   }
   if (event.type == Type::kKeyDown && !event.handled) {
-    event.handled = binds.Process(event);
+    event.handled = binds.Process(event, owner.GetSettings().debug_hotkeys.Get());
   }
   if (!input) {
     return;

@@ -99,7 +99,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * reads neutral. Without focus the pads read neutral unless background_input is on.
  * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 12)
+REX_DECLARE_INTERFACE(IInputSystem, 13)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -245,6 +245,13 @@ REX_DECLARE_INTERFACE(IInputSystem, 12)
    * a title's hook makes it ask again where that is safe. True once per change. Any thread.
    */
   virtual bool TakeDeviceKindChange(u32 user) = 0;
+
+  /**
+   * Reports whether the keyboard's pad plays a key (a hid.keybind_* key, with or without
+   * modifiers) while it is on. A host bind on that key does not fire: a fret on F4 opened the
+   * settings overlay mid-song. Any thread.
+   */
+  virtual bool PlaysKey(VirtualKey key) const = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;
 

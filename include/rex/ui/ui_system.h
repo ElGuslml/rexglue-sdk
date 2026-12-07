@@ -144,6 +144,10 @@ class REX_UI_API UISettings final : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(f64, cursor_timeout, 0.0, "Seconds before an idle cursor hides, 0 never hides",
               Range{0.0, 3600.0});
+  REX_SETTING(
+      bool, debug_hotkeys, true,
+      "The developer keys: the debug overlay (F3), the settings overlay (F4) and the console "
+      "(`). Off, they do nothing; the achievements' key (F7) stays");
   REX_SETTING(bool, quit_prompt, true,
               "Ask before quitting where the title offers it: B on a screen such as its title "
               "screen opens a confirmation (A quits, B cancels)");
