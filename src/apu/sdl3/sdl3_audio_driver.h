@@ -12,9 +12,12 @@
 #pragma once
 
 #include <array>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include <rex/apu/audio_driver.h>
+#include <rex/platform.h>
 #include <rex/driver_context.h>
 #include <rex/driver_registration.h>
 #include <rex/driver_module.h>
@@ -23,9 +26,17 @@ struct SDL_AudioStream;
 
 namespace rex::apu::sdl3 {
 
-/** Plays through one SDL3 audio stream bound to the default playback device. */
+class WasapiExclusiveOutput;
+
+/**
+ * Plays through one SDL3 audio stream bound to a playback device (apu.output_device), or on
+ * Windows through the device held in exclusive mode (apu.wasapi_exclusive).
+ */
 class SDL3AudioDriver final : public IAudioDriver {
  public:
+  SDL3AudioDriver();
+  ~SDL3AudioDriver() override;
+
   std::string_view GetName() const override;
   [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
   void Shutdown() override;
@@ -33,6 +44,7 @@ class SDL3AudioDriver final : public IAudioDriver {
   [[nodiscard]] Result<u32> OpenDevice(u32 channels, AudioFill fill) override;
   void CloseDevice() override;
   bool IsDeviceLost() const override;
+  u32 GetQueuedFrames() const override;
   std::vector<std::string> ListRecordingDevices() override;
   [[nodiscard]] Result<std::unique_ptr<IAudioRecording>> OpenRecording(
       RecordingConfig config) override;
@@ -41,7 +53,15 @@ class SDL3AudioDriver final : public IAudioDriver {
   void Pull(SDL_AudioStream* stream, int additional_amount);
 
  private:
+  /** A setting's value as text, empty when it is not registered. */
+  std::string ReadSetting(std::string_view name) const;
+
   IDriverContext* context_ = nullptr;
+#if REX_PLATFORM_WIN32
+  /** apu.wasapi_exclusive: the device held in exclusive mode, in place of the SDL stream. */
+  std::unique_ptr<WasapiExclusiveOutput> exclusive_;
+  u32 exclusive_queue_ = 0;
+#endif
   SDL_AudioStream* stream_ = nullptr;
   u32 channels_ = 0;
   AudioFill fill_;

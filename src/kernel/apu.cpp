@@ -45,7 +45,7 @@ void FadeOut(std::array<f32, rex::apu::kAudioFrameSamples>& frame) {
 APU::APU(TitleRuntime& runtime, rex::apu::IAudioSystem* audio)
     : runtime_(runtime),
       audio_(audio),
-      queued_frames_(audio ? audio->GetSettings().max_queued_frames.Get() : kDefaultQueuedFrames) {
+      queued_frames_(audio ? audio->GetQueuedFrames() : kDefaultQueuedFrames) {
   for (u32 i = 0; i < kMaxClients; ++i) {
     semaphores_[i] = platform::Semaphore::Create(0, static_cast<i32>(queued_frames_));
     wait_handles_[i] = semaphores_[i].get();

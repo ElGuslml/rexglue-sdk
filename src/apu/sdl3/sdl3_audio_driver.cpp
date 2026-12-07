@@ -1,7 +1,13 @@
 #include "apu/sdl3/sdl3_audio_driver.h"
 
+#include <rex/platform.h>
+#if REX_PLATFORM_WIN32
+#include "apu/sdl3/wasapi_exclusive.h"
+#endif
+
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <format>
 #include <memory>
 #include <string>
@@ -170,6 +176,12 @@ constexpr std::array<DriverRegistration, 1> kDrivers = {
 
 }  // namespace
 
+SDL3AudioDriver::SDL3AudioDriver() = default;
+
+SDL3AudioDriver::~SDL3AudioDriver() {
+  CloseDevice();
+}
+
 std::string_view SDL3AudioDriver::GetName() const {
   return "sdl3";
 }
@@ -201,15 +213,37 @@ void SDL3AudioDriver::Shutdown() {
   }
 }
 
+std::string SDL3AudioDriver::ReadSetting(std::string_view name) const {
+  if (context_) {
+    if (auto setting = context_->GetSettingsRegistry().Find(name)) {
+      return (*setting)->GetText();
+    }
+  }
+  return {};
+}
+
 Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
   CloseDevice();
   fill_ = std::move(fill);
-  std::string device_name;
-  if (context_) {
-    if (auto setting = context_->GetSettingsRegistry().Find("apu.output_device")) {
-      device_name = (*setting)->GetText();
+  const std::string device_name = ReadSetting("apu.output_device");
+#if REX_PLATFORM_WIN32
+  if (ReadSetting("apu.wasapi_exclusive") == "true") {
+    u32 buffer_ms = 10;
+    u32 queue = 0;
+    const std::string buffer_text = ReadSetting("apu.wasapi_exclusive_buffer_ms");
+    const std::string queue_text = ReadSetting("apu.wasapi_exclusive_queue");
+    std::from_chars(buffer_text.data(), buffer_text.data() + buffer_text.size(), buffer_ms);
+    std::from_chars(queue_text.data(), queue_text.data() + queue_text.size(), queue);
+    if (auto opened = WasapiExclusiveOutput::Open(device_name, buffer_ms, fill_)) {
+      exclusive_ = std::move(*opened);
+      exclusive_queue_ = queue >= 2 ? queue : 0;
+      channels_ = 2;
+      return channels_;
+    } else {
+      REXAPU_WARN("apu.wasapi_exclusive: {}, the shared output plays", opened.error().message);
     }
   }
+#endif
   const SDL_AudioDeviceID output = FindPlaybackDevice(device_name);
   SDL_AudioSpec spec = {};
   spec.freq = static_cast<int>(kAudioSampleRate);
@@ -247,6 +281,10 @@ Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
 }
 
 void SDL3AudioDriver::CloseDevice() {
+#if REX_PLATFORM_WIN32
+  exclusive_.reset();
+  exclusive_queue_ = 0;
+#endif
   if (stream_) {
     SDL_DestroyAudioStream(stream_);
     stream_ = nullptr;
@@ -256,7 +294,22 @@ void SDL3AudioDriver::CloseDevice() {
 }
 
 bool SDL3AudioDriver::IsDeviceLost() const {
+#if REX_PLATFORM_WIN32
+  if (exclusive_) {
+    exclusive_->LogUnderruns();
+    return exclusive_->IsLost();
+  }
+#endif
   return stream_ && SDL_GetAudioStreamDevice(stream_) == 0;
+}
+
+u32 SDL3AudioDriver::GetQueuedFrames() const {
+#if REX_PLATFORM_WIN32
+  if (exclusive_) {
+    return exclusive_queue_;
+  }
+#endif
+  return 0;
 }
 
 std::vector<std::string> SDL3AudioDriver::ListRecordingDevices() {

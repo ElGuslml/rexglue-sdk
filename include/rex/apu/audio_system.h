@@ -62,6 +62,23 @@ class REX_APU_API AudioSettings final : public SettingOwner {
       "sound on both sides (one earphone, one speaker)",
       kInitOnly);
   REX_SETTING(i32, volume, 100, "The player's volume in percent, a factor of gain", Range{0, 100});
+  REX_SETTING(
+      bool, wasapi_exclusive, false,
+      "Windows: the sound through WASAPI in exclusive mode on the output device, a few "
+      "milliseconds ahead (wasapi_exclusive_buffer_ms), past the system's audio engine: much "
+      "less delay on most devices, and other programs cannot play on it meanwhile. 48 kHz "
+      "stereo. The shared output when the device refuses",
+      kInitOnly);
+  REX_SETTING(
+      u32, wasapi_exclusive_buffer_ms, 10,
+      "wasapi_exclusive: the sound kept in the device's buffer, in milliseconds: less is "
+      "less delay, too little and a device that takes its sound in larger blocks plays gaps",
+      Range{2, 50}, kInitOnly);
+  REX_SETTING(u32, wasapi_exclusive_queue, 0,
+              "wasapi_exclusive: a title's frames (5.3 ms each) a stream queues, in place of "
+              "max_queued_frames (0: the same): the exclusive output takes them steadily, so 2 is "
+              "about 10 ms less delay than 4",
+              Range{0, 64}, kInitOnly);
   REX_SETTING(bool, force_stereo, false,
               "Open the device with 2 channels and fold the mix to stereo", kInitOnly);
   REX_SETTING(f64, peak_limit, 0.0, "Silence a stream that stays above this peak, 0 is off",
@@ -128,7 +145,7 @@ class REX_APU_API AudioSettings final : public SettingOwner {
  * A sample that is not finite becomes silence. With apu.peak_limit above 0, a stream whose peak
  * stays above it for two periods ramps to silence until a frame comes back under it.
  */
-REX_DECLARE_INTERFACE(IAudioSystem, 6)
+REX_DECLARE_INTERFACE(IAudioSystem, 7)
   static constexpr u32 kMaxStreams = 8;
 
   virtual AudioSettings& GetSettings() = 0;
@@ -165,6 +182,12 @@ REX_DECLARE_INTERFACE(IAudioSystem, 6)
    * 6 or 2, and 2 with no driver.
    */
   virtual u32 GetOutputChannels() const = 0;
+
+  /**
+   * Returns the frames a stream may queue: max_queued_frames, or what the device's output asks for
+   * (wasapi_exclusive_queue). It is fixed before any title launches.
+   */
+  virtual u32 GetQueuedFrames() const = 0;
 
   /**
    * @return A snapshot of the audio counters.

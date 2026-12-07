@@ -190,13 +190,18 @@ function (rexglue_audit_host_service_links)
   if (APPLE)
     string(APPEND ui_sdl3_allowed "|-framework CoreFoundation")
   endif ()
+  # The SDL3 audio driver's WASAPI exclusive output (apu.wasapi_exclusive) creates its COM objects.
+  set(apu_sdl3_allowed "rexapu-sdl3=rexbase|SDL3::SDL3")
+  if (WIN32)
+    string(APPEND apu_sdl3_allowed "|ole32")
+  endif ()
   set(module_allowed
       "rexfilesystem=rexbase|excrypt|mspack"
       "rexapu=rexbase"
       "rexhid=rexbase"
       "rexui=rexbase"
       "rexxbdm=rexbase|rexppc|simde"
-      "rexapu-sdl3=rexbase|SDL3::SDL3"
+      "${apu_sdl3_allowed}"
       "rexhid-sdl3=rexbase|SDL3::SDL3"
       "rexhid-xinput=rexbase"
       "${ui_sdl3_allowed}"

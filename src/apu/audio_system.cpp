@@ -124,6 +124,8 @@ struct AudioSystem::State {
   bool stop = false;
 
   std::atomic<u32> channels{2};
+  /** The frames a stream may queue, fixed when the system starts (GetQueuedFrames). */
+  std::atomic<u32> queued_frames{8};
   /** apu.channels = mono: both sides of the stereo mix their mean. */
   bool mono = false;
   /** keep_time: the most periods mixed in one call of the device (2 on a 10 ms WASAPI period). */
@@ -227,7 +229,7 @@ Result<void> AudioSystem::Submit(rex::apu::AudioStreamID stream, rex::apu::Audio
       return Ok();
     }
   }
-  if (slot.queue.size() >= settings_.max_queued_frames.Get()) {
+  if (slot.queue.size() >= state_->queued_frames.load(std::memory_order_relaxed)) {
     return Err(ErrorCategory::kRuntime, "audio stream queue is full");
   }
   QueuedFrame queued;
@@ -248,6 +250,10 @@ bool AudioSystem::IsCatchingUp(rex::apu::AudioStreamID stream) const {
 
 u32 AudioSystem::GetOutputChannels() const {
   return state_->channels.load();
+}
+
+u32 AudioSystem::GetQueuedFrames() const {
+  return state_->queued_frames.load();
 }
 
 rex::apu::AudioStats AudioSystem::GetStats() const {
@@ -415,10 +421,15 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   const u32 wanted_channels = settings_.force_stereo.Get() || channels == "stereo" || s.mono
                                   ? 2u
                                   : rex::apu::kAudioFrameChannels;
+  s.queued_frames = settings_.max_queued_frames.Get();
   if (s.driver) {
     if (auto opened = s.driver->OpenDevice(wanted_channels, make_fill())) {
       s.channels = *opened;
       s.device_open = true;
+      if (const u32 queued = s.driver->GetQueuedFrames(); queued != 0) {
+        s.queued_frames = queued;
+        REXAPU_INFO("Audio streams queue {} frames for the device's output", queued);
+      }
     } else {
       REXAPU_WARN("the audio device did not open, {}", opened.error().message);
       s.reopen_failed = true;

@@ -35,6 +35,7 @@ class AudioSystem final : public rex::apu::IAudioSystem {
                                     rex::apu::AudioFrame frame) override;
   bool IsCatchingUp(rex::apu::AudioStreamID stream) const override;
   u32 GetOutputChannels() const override;
+  u32 GetQueuedFrames() const override;
   rex::apu::AudioStats GetStats() const override;
   void SetFocused(bool focused) override;
   std::vector<std::string> ListRecordingDevices() override;

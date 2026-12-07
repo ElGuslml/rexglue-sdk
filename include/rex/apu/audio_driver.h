@@ -95,6 +95,12 @@ class IAudioDriver : public IDriver {
 
   virtual bool IsDeviceLost() const = 0;
 
+  /**
+   * Returns the frames a stream should queue for the device opened, 0 for apu.max_queued_frames.
+   * An output that takes its frames steadily needs fewer than one that takes them in bursts.
+   */
+  virtual u32 GetQueuedFrames() const { return 0; }
+
   /** Returns the names of the host's recording devices, empty without recording. */
   virtual std::vector<std::string> ListRecordingDevices() { return {}; }
 
