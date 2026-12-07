@@ -182,6 +182,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 136 | `78169ba3` | upstream | Kernel: object references and APCs as a game's completion routines need them |
 | 137 | `ecaea82a` | pending | input: leave out a D-pad left held since a controller connected (PS2 guitars) |
 | 138 | new | ported | platform: SleepOnTimer, a sleep on the high resolution timer without SleepFor's spin |
+| 139 | new | ported | input: ReleaseUIBlock without the input lock (the UI thread and a pad read waited for each other) |
 
 ## Working on this branch
 

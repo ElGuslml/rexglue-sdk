@@ -142,6 +142,11 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    */
   virtual void AcquireUIBlock() = 0;
 
+  /**
+   * Ends a block. The buttons held at each user's next read, once no block is left, stay hidden
+   * from the title until released. Never waits for the input lock, so the UI thread may call it
+   * while a reading thread holds that lock and waits for the UI thread (the SDL driver's pump).
+   */
   virtual void ReleaseUIBlock() = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;

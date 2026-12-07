@@ -81,6 +81,11 @@ struct InputSystem::State {
   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
   std::array<u64, detail::kMaxUsers> last_signature{};
   std::atomic<i32> ui_blocks{0};
+  /**
+   * Users whose next read without a block ends a block (ReleaseUIBlock): the presses since are
+   * dropped and the buttons held hidden from the title until released.
+   */
+  std::atomic<u32> release_pending{0};
 
   std::atomic<bool> focused{true};
   std::atomic<bool> captured{true};
@@ -116,7 +121,7 @@ struct InputSystem::State {
   void RefreshDevicesLocked(std::vector<ConnectionEvent>& events);
   const detail::Device* FindDeviceLocked(const detail::DeviceKey& key) const;
   bool ChooseDeviceLocked(u32 user, detail::DeviceKey& out) const;
-  Result<rex::hid::PadState> ReadRawLocked(u32 user);
+  Result<rex::hid::PadState> ReadRawLocked(u32 user, bool* blocked_out = nullptr);
   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
   void UpdateConnectionsLocked(std::vector<ConnectionEvent>& events);
   void Fire(const std::vector<ConnectionEvent>& events) const;
@@ -222,10 +227,16 @@ bool InputSystem::State::ChooseDeviceLocked(u32 user, detail::DeviceKey& out) co
   return true;
 }
 
-Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
+Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blocked_out) {
   if (user >= detail::kMaxUsers || users[user].empty()) {
     return std::unexpected(NotFound("no pad is assigned to the user"));
   }
+  const u32 user_bit = u32{1} << user;
+  const bool blocked = ui_blocks.load() > 0;
+  if (blocked_out) {
+    *blocked_out = blocked;
+  }
+  const bool releasing = !blocked && (release_pending.load() & user_bit) != 0;
   rex::hid::PadState merged;
   bool any = false;
   for (const detail::DeviceKey& key : users[user]) {
@@ -249,7 +260,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
         break;
       }
     }
-    if (ui_blocks.load() == 0 && !neutral) {
+    if (!blocked && !releasing && !neutral) {
       presses[user] |= pressed;
     }
     if (!any) {
@@ -267,16 +278,21 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   }
   detail::ApplyDeadzones(merged, owner.GetSettings().left_stick_deadzone.Get(),
                          owner.GetSettings().right_stick_deadzone.Get());
+  if (releasing) {
+    release_pending.fetch_and(~user_bit);
+    consumed[user] |= merged.buttons;
+  }
   return merged;
 }
 
 Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
-  auto raw = ReadRawLocked(user);
+  bool blocked = false;
+  auto raw = ReadRawLocked(user, &blocked);
   if (!raw) {
     return std::unexpected(raw.error());
   }
   rex::hid::PadState state = *raw;
-  if (ui_blocks.load() > 0) {
+  if (blocked) {
     state = {};
   } else if (consumed[user] != 0) {
     consumed[user] &= state.buttons;
@@ -613,20 +629,13 @@ void InputSystem::AcquireUIBlock() {
 
 void InputSystem::ReleaseUIBlock() {
   State& state = *state_;
-  std::vector<ConnectionEvent> events;
-  {
-    std::lock_guard lock(state.mutex);
-    if (state.started) {
-      state.RefreshDevicesLocked(events);
-      for (u32 user = 0; user < detail::kMaxUsers; ++user) {
-        if (auto raw = state.ReadRawLocked(user)) {
-          state.consumed[user] |= raw->buttons;
-        }
-      }
-    }
-    state.ui_blocks.fetch_sub(1);
-  }
-  state.Fire(events);
+  // The UI thread releases the block of its dialogs (UISystem's SyncOverlayBlock) while a title
+  // thread may hold the input lock in GetState, waiting for the UI thread to pump the SDL events:
+  // reading the pads here, under that lock, would wait forever. Each user's next read does what
+  // this read did (ReadRawLocked). Marked before the block ends, so a read that sees no block sees
+  // the mark.
+  state.release_pending.fetch_or((u32{1} << detail::kMaxUsers) - 1);
+  state.ui_blocks.fetch_sub(1);
   state.NotifyPointerListener();
 }
 
