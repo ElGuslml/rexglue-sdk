@@ -370,7 +370,21 @@ class SPIRVShaderTranslator : public ShaderTranslator {
         native_2x_msaa_no_attachments_(native_2x_msaa_no_attachments),
         edram_fragment_shader_interlock_(edram_fragment_shader_interlock),
         draw_resolution_scale_x_(draw_resolution_scale_x ? draw_resolution_scale_x : 1),
-        draw_resolution_scale_y_(draw_resolution_scale_y ? draw_resolution_scale_y : 1) {}
+        draw_resolution_scale_y_(draw_resolution_scale_y ? draw_resolution_scale_y : 1),
+        shader_resolution_scale_x_(static_cast<f32>(draw_resolution_scale_x_)),
+        shader_resolution_scale_y_(static_cast<f32>(draw_resolution_scale_y_)) {}
+
+  /**
+   * Sets a resolution scale that need not be a whole number, for a host renderer without EDRAM
+   * emulation (no fragment shader interlock, no memory export at a scale). It replaces the whole
+   * scale where the translated shaders revert it: the pixel position of parameter generation and
+   * the texel offsets and weights of resolution-scaled textures. 1 or more on each axis; call
+   * before translating.
+   */
+  void SetFractionalResolutionScale(f32 scale_x, f32 scale_y) {
+    shader_resolution_scale_x_ = scale_x > 1.0f ? scale_x : 1.0f;
+    shader_resolution_scale_y_ = scale_y > 1.0f ? scale_y : 1.0f;
+  }
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
@@ -984,6 +998,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool edram_fragment_shader_interlock_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
+  // The scale the shaders revert (SetFractionalResolutionScale), the whole scale otherwise.
+  f32 shader_resolution_scale_x_;
+  f32 shader_resolution_scale_y_;
 
   bool is_depth_only_fragment_shader_ = false;
 

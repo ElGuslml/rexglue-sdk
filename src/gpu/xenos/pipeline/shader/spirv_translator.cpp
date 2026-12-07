@@ -2926,10 +2926,10 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
             builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                         id_vector_temp_),
             spv::NoPrecision));
-    if (draw_resolution_scale_x_ > 1) {
+    if (shader_resolution_scale_x_ > 1.0f) {
       param_gen_x = builder_->CreateNoContractionBinOp(
           spv::OpFMul, type_float, param_gen_x,
-          builder_->makeFloatConstant(1.0f / static_cast<f32>(draw_resolution_scale_x_)));
+          builder_->makeFloatConstant(1.0f / shader_resolution_scale_x_));
     }
     param_gen_x = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
                                                    GLSLstd450FAbs, param_gen_x);
@@ -2960,10 +2960,10 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
             builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                         id_vector_temp_),
             spv::NoPrecision));
-    if (draw_resolution_scale_y_ > 1) {
+    if (shader_resolution_scale_y_ > 1.0f) {
       param_gen_y = builder_->CreateNoContractionBinOp(
           spv::OpFMul, type_float, param_gen_y,
-          builder_->makeFloatConstant(1.0f / static_cast<f32>(draw_resolution_scale_y_)));
+          builder_->makeFloatConstant(1.0f / shader_resolution_scale_y_));
     }
     param_gen_y = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
                                                    GLSLstd450FAbs, param_gen_y);
