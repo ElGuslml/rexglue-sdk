@@ -13,6 +13,7 @@
 
 #include "xam/app/xam_apps.h"
 #include "xam/categories.h"
+#include "xam/online/virtual_net.h"
 #include "xam/xam_module.h"
 
 namespace rex::xam {
@@ -91,6 +92,7 @@ XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
 }
 
 XAMState::~XAMState() {
+  StopOnline();
   XAMState* self = this;
   g_current.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
   std::lock_guard lock(heap_mutex_);
@@ -110,6 +112,78 @@ std::unique_ptr<rex::filesystem::IXDBFTitleData> XAMState::OpenTitleXDBF() const
 
 void XAMState::ReleaseApps() {
   app_manager_.reset();
+}
+
+void XAMState::KeepNetBlock(u32 address, std::shared_ptr<void> state) {
+  std::lock_guard lock(net_blocks_mutex_);
+  net_blocks_.insert_or_assign(address, std::move(state));
+}
+
+std::shared_ptr<void> XAMState::TakeNetBlock(u32 address) {
+  std::lock_guard lock(net_blocks_mutex_);
+  const auto it = net_blocks_.find(address);
+  if (it == net_blocks_.end()) {
+    return nullptr;
+  }
+  std::shared_ptr<void> state = std::move(it->second);
+  net_blocks_.erase(it);
+  return state;
+}
+
+online::VirtualNet* XAMState::GetOnlineNet() {
+  std::lock_guard lock(online_mutex_);
+  if (online_started_) {
+    return online_net_.get();
+  }
+  online_started_ = true;
+  if (!user_profile_->IsOnline()) {
+    return nullptr;
+  }
+  const XAMSettings& settings = GetXAMSettings();
+  const u32 port = settings.online_port ? settings.online_port->Get() : 3074;
+  const std::string host = settings.online_host ? settings.online_host->Get() : std::string();
+  online::Endpoint hub;
+  if (!host.empty()) {
+    hub = online::Endpoint::Parse(host);
+    if (!hub.IsValid()) {
+      REXXAM_ERROR("Online play: kernel.online_host \"{}\" is not address:port, this title hosts",
+                   host);
+    }
+  }
+  u16 bound_port = 0;
+  auto transport = online::CreateUdpTransport(static_cast<u16>(port), &bound_port);
+  if (!transport) {
+    REXXAM_ERROR("Online play: UDP port {} is taken (another title?), online play is off", port);
+    return nullptr;
+  }
+  online_net_ = std::make_unique<online::VirtualNet>(user_profile_->GetOnlineXUID(), GetTitleID(),
+                                                     std::move(transport));
+  online_net_->Start(hub);
+  REXXAM_INFO("Online play: UDP port {}, {}; this title is {}.{}.{}.{} to its friends", bound_port,
+              hub.IsValid() ? "joining " + hub.ToString() : std::string("hosting"),
+              online_net_->GetSelfInAddr() >> 24, (online_net_->GetSelfInAddr() >> 16) & 0xFF,
+              (online_net_->GetSelfInAddr() >> 8) & 0xFF, online_net_->GetSelfInAddr() & 0xFF);
+  return online_net_.get();
+}
+
+void XAMState::SetOnlineNet(std::unique_ptr<online::VirtualNet> net) {
+  std::lock_guard lock(online_mutex_);
+  online_started_ = true;
+  online_net_ = std::move(net);
+}
+
+void XAMState::StopOnline() {
+  online::VirtualNet* net = nullptr;
+  {
+    // None made after the title ends.
+    std::lock_guard lock(online_mutex_);
+    online_started_ = true;
+    net = online_net_.get();
+  }
+  // Outside the lock: the network's thread is joined, and the network lives until the state.
+  if (net) {
+    net->Stop();
+  }
 }
 
 u32 XAMState::AllocHeap(u32 size) {

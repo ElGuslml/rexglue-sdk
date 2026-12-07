@@ -42,6 +42,10 @@ class IUISystem;
 
 namespace rex::xam {
 
+namespace online {
+class VirtualNet;
+}  // namespace online
+
 /** The launch request state that the XAM loader exports keep. */
 struct XAMLoaderState {
   bool launch_data_present = false; /**< True once the title stored launch data. */
@@ -98,6 +102,28 @@ class XAMState : public rex::NonCopyable {
   void ReleaseApps();
 
   /**
+   * Returns the virtual network of online play (kernel.online_play), made on first use from
+   * kernel.online_port and kernel.online_host. Any thread.
+   *
+   * @return The network, null while the profile is offline or when its port cannot be opened.
+   */
+  online::VirtualNet* GetOnlineNet();
+
+  /**
+   * Gives the title a network of its caller's making instead of the one GetOnlineNet makes (a
+   * test's, on the loopback). Before the first GetOnlineNet.
+   *
+   * @param net The network, started.
+   */
+  void SetOnlineNet(std::unique_ptr<online::VirtualNet> net);
+
+  /**
+   * Stops the virtual network: the title ends, and nothing it reaches (the title's objects, the
+   * notifications) is touched from the network's thread afterwards.
+   */
+  void StopOnline();
+
+  /**
    * Allocates a block from the XAM heap, which XamAlloc hands out for the system heap flag.
    *
    * @param size The size in bytes.
@@ -129,6 +155,15 @@ class XAMState : public rex::NonCopyable {
 
   /** Returns the XNetStartup parameter bytes, all 0 until the title sets them. */
   std::array<u8, 13>& GetNetStartupParams() { return net_startup_params_; }
+
+  /**
+   * Keeps a host object for a guest block of the XNet exports until TakeNetBlock (XNetQosLookup's
+   * results, which the virtual network's thread fills). Any thread.
+   */
+  void KeepNetBlock(u32 address, std::shared_ptr<void> state);
+
+  /** Takes the host object kept for a guest block, null when none is. Any thread. */
+  std::shared_ptr<void> TakeNetBlock(u32 address);
 
   void IncrementShownPrompts() { ++shown_prompts_; }
 
@@ -216,6 +251,11 @@ class XAMState : public rex::NonCopyable {
   bool disc_swap_in_progress_ = false;
   u32 disc_swap_event_ = 0;
   ScopeGuard pad_watch_;
+  std::mutex net_blocks_mutex_;
+  std::unordered_map<u32, std::shared_ptr<void>> net_blocks_;
+  std::mutex online_mutex_;
+  bool online_started_ = false;
+  std::unique_ptr<online::VirtualNet> online_net_;
 };
 
 }  // namespace rex::xam

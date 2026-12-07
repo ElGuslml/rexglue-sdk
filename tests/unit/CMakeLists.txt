@@ -224,6 +224,8 @@ add_executable(
   xam/language_test.cpp
   xam/xam_info_test.cpp
   xam/online_profile_test.cpp
+  xam/virtual_net_test.cpp
+  xam/virtual_socket_test.cpp
   kernel/thread_wait_test.cpp
   kernel/runtime_error_test.cpp
   kernel/runtime_interfaces_test.cpp

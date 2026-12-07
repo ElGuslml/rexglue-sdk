@@ -56,6 +56,14 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               "0009), for two instances of a title on one PC with copies of one profile. Empty: "
               "the profile's",
               kLockedInGame);
+  REX_SETTING(u32, online_port, 3074,
+              "Online play: the UDP port this PC's title takes for its friends (one port for "
+              "every player; a second instance on one PC needs another). 0 takes a free one",
+              Range{0, 65535}, kLockedInGame);
+  REX_SETTING(std::string, online_host, "",
+              "Online play: the friend whose title to join, as address:port (a direct "
+              "connection). Empty: this PC's title is the host its friends join",
+              kLockedInGame);
 
   KernelSettings();
 };

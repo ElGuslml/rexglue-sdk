@@ -37,6 +37,9 @@ set(REXXAM_SOURCES
     app/xgi_app.cpp
     app/xlivebase_app.cpp
     app/xmp_app.cpp
+    online/udp_transport.cpp
+    online/virtual_net.cpp
+    online/virtual_socket.cpp
 )
 
 list(TRANSFORM REXXAM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")

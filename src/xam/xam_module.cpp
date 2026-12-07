@@ -117,6 +117,16 @@ Result<void> XAMModule::Init() {
     return Err(online_xuid.error());
   }
   found.online_xuid = *online_xuid;
+  auto online_port = FindSetting<u32>(*settings_, "kernel.online_port");
+  if (!online_port) {
+    return Err(online_port.error());
+  }
+  found.online_port = *online_port;
+  auto online_host = FindSetting<std::string>(*settings_, "kernel.online_host");
+  if (!online_host) {
+    return Err(online_host.error());
+  }
+  found.online_host = *online_host;
   g_settings = found;
   return {};
 }

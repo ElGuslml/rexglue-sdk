@@ -39,6 +39,9 @@ void XAMTitleLifecycle::DetachSystems() {
 void XAMTitleLifecycle::ShutdownSockets() {
   if (state_) {
     ::rex::xam::ShutdownSockets(state_->GetTitle().objects);
+    // Online play's network stops with the title's sockets: its thread reaches the title's
+    // objects (a QoS lookup's event), which go away next.
+    state_->StopOnline();
   }
 }
 

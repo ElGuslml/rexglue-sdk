@@ -10,9 +10,16 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
+#include <cstddef>
 #include <cstring>
+#include <format>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <span>
 #include <utility>
@@ -40,6 +47,9 @@
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/heap.h>
 #include "xam/argument_check.h"
+#include "xam/online/virtual_net.h"
+#include "xam/online/virtual_socket.h"
+#include "xam/online/xnet_types.h"
 #include "xam/stub_log.h"
 #include "xam/xam_bodies.h"
 #include "xam/xam_state.h"
@@ -142,6 +152,11 @@ kernel::X_STATUS SetGuestEvent(kernel::X_HANDLE handle) {
   return kernel::X_STATUS_SUCCESS;
 }
 
+/** Online play: the virtual network (kernel.online_play), null when it is off. */
+online::VirtualNet* OnlineNet() {
+  return CurrentXAM().GetOnlineNet();
+}
+
 }  // namespace
 
 enum : u8 {
@@ -153,38 +168,14 @@ enum : u8 {
   kNumXNCallerTypes = 0x4,
 };
 
-struct XNADDR {
-  // IN_ADDR fields are in network byte order.
-  in_addr ina;       /**< IP address, zero unless static or DHCP. */
-  in_addr inaOnline; /**< Online IP address, zero when not online. */
-  be_u16 wPortOnline;
-  u8 abEnet[6];
-  u8 abOnline[20];
-};
+using online::XNADDR;
+using online::XNQOS;
+using online::XNQOSINFO;
 
 struct XNDNS {
   be_i32 status;
   be_u32 cina;
   in_addr aina[8];
-};
-
-struct XNQOSINFO {
-  u8 flags;
-  u8 reserved;
-  be_u16 xmit_count;
-  be_u16 recv_count;
-  be_u16 data_len;
-  be_u32 data_ptr;
-  be_u16 rtt_min_in_msecs;
-  be_u16 rtt_med_in_msecs;
-  be_u32 up_bits_per_sec;
-  be_u32 down_bits_per_sec;
-};
-
-struct XNQOS {
-  be_u32 count;
-  be_u32 count_pending;
-  XNQOSINFO info[1];
 };
 
 struct Xsockaddr_t {
@@ -633,8 +624,14 @@ struct XnAddrStatus {
 };
 
 u32 NetDll_XNetGetTitleXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> addr_ptr) {
-  addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
-  addr_ptr->inaOnline.s_addr = 0;
+  if (auto* net = OnlineNet()) {
+    // Signed in to Xbox Live: an address of the virtual network, online.
+    net->GetTitleXnAddr(addr_ptr.GetHostPtr());
+    return XnAddrStatus::kXNetGetXNAddrDHCP | XnAddrStatus::kXNetGetXNAddrGateway |
+           XnAddrStatus::kXNetGetXNAddrDNS | XnAddrStatus::kXNetGetXNAddrOnline;
+  }
+  addr_ptr->ina = INADDR_LOOPBACK;
+  addr_ptr->inaOnline = 0;
   addr_ptr->wPortOnline = 0;
 
   // A zero abEnet makes titles that derive random numbers from it fail.
@@ -658,8 +655,15 @@ u32 NetDll_XNetXnAddrToMachineId_entry([[maybe_unused]] u32 caller,
   return 1;
 }
 
-void NetDll_XNetInAddrToString_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 in_addr,
+void NetDll_XNetInAddrToString_entry([[maybe_unused]] u32 caller, u32 in_addr,
                                      MappedString string_out, u32 string_size) {
+  if (OnlineNet()) {
+    rex::string::CopyTruncating(string_out,
+                                std::format("{}.{}.{}.{}", in_addr >> 24, (in_addr >> 16) & 0xFF,
+                                            (in_addr >> 8) & 0xFF, in_addr & 0xFF),
+                                string_size);
+    return;
+  }
   rex::string::CopyTruncating(string_out, "666.666.666.666", string_size);
 }
 
@@ -667,6 +671,15 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
                                     [[maybe_unused]] MappedVoid xid, MappedVoid in_addr) {
   if (!xn_addr || !in_addr) {
     return 1;
+  }
+  if (auto* net = OnlineNet()) {
+    // A peer's XNADDR (or the title's own) becomes its virtual IN_ADDR here.
+    u32 ina = 0;
+    const u32 result = net->XnAddrToInAddr(*xn_addr.GetHostPtr(), &ina);
+    if (result == 0) {
+      memory::store<be_u32>(in_addr.GetHostPtr(), ina);
+    }
+    return result;
   }
   u32 addr = 0;
   std::memcpy(&addr, &xn_addr->inaOnline, sizeof(addr));
@@ -677,11 +690,80 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
   return addr ? 0 : 1;
 }
 
-u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller,
-                                    [[maybe_unused]] MappedVoid in_addr,
-                                    [[maybe_unused]] GuestPtrT<XNADDR> xn_addr,
-                                    [[maybe_unused]] MappedVoid xid) {
+/** The reverse of XNetXnAddrToInAddr. The IN_ADDR comes by value. */
+u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller, u32 in_addr,
+                                    GuestPtrT<XNADDR> xn_addr, MappedVoid xid) {
+  if (auto* net = OnlineNet(); net && xn_addr) {
+    const u32 result = net->InAddrToXnAddr(in_addr, xn_addr.GetHostPtr());
+    if (xid) {
+      std::memset(xid.GetHostPtr(), 0, online::kXnKidSize);
+    }
+    return result;
+  }
   return 1;
+}
+
+// Online play's XNet calls below were stubs, which leave r3 as the caller's first argument:
+// without online play they still do.
+
+u32 NetDll_XNetUnregisterInAddr_entry(u32 caller, u32 in_addr) {
+  if (auto* net = OnlineNet()) {
+    return net->UnregisterInAddr(in_addr);
+  }
+  REX_XAM_STUB("NetDll_XNetUnregisterInAddr");
+  return caller;
+}
+
+u32 NetDll_XNetConnect_entry(u32 caller, u32 in_addr) {
+  if (auto* net = OnlineNet()) {
+    return net->Connect(in_addr);
+  }
+  REX_XAM_STUB("NetDll_XNetConnect");
+  return caller;
+}
+
+u32 NetDll_XNetGetConnectStatus_entry(u32 caller, u32 in_addr) {
+  if (auto* net = OnlineNet()) {
+    return net->GetConnectStatus(in_addr);
+  }
+  REX_XAM_STUB("NetDll_XNetGetConnectStatus");
+  return caller;
+}
+
+u32 NetDll_XNetCreateKey_entry(u32 caller, MappedVoid xnkid, MappedVoid xnkey) {
+  if (OnlineNet() && xnkid && xnkey) {
+    // A peer session's key ID (XNET_XNKID_ONLINE_PEER in its first byte's high nibble) and key.
+    std::random_device random;
+    auto* kid = static_cast<u8*>(xnkid.GetHostPtr());
+    auto* key = static_cast<u8*>(xnkey.GetHostPtr());
+    for (size_t i = 0; i < online::kXnKidSize; ++i) {
+      kid[i] = static_cast<u8>(random());
+    }
+    kid[0] = static_cast<u8>((kid[0] & 0x0F) | 0x80);
+    for (size_t i = 0; i < online::kXnKeySize; ++i) {
+      key[i] = static_cast<u8>(random());
+    }
+    return 0;
+  }
+  REX_XAM_STUB("NetDll_XNetCreateKey");
+  return caller;
+}
+
+u32 NetDll_XNetRegisterKey_entry(u32 caller, MappedVoid xnkid, MappedVoid xnkey) {
+  if (auto* net = OnlineNet(); net && xnkid) {
+    return net->RegisterKey(static_cast<const u8*>(xnkid.GetHostPtr()),
+                            xnkey ? static_cast<const u8*>(xnkey.GetHostPtr()) : nullptr);
+  }
+  REX_XAM_STUB("NetDll_XNetRegisterKey");
+  return caller;
+}
+
+u32 NetDll_XNetUnregisterKey_entry(u32 caller, MappedVoid xnkid) {
+  if (auto* net = OnlineNet(); net && xnkid) {
+    return net->UnregisterKey(static_cast<const u8*>(xnkid.GetHostPtr()));
+  }
+  REX_XAM_STUB("NetDll_XNetUnregisterKey");
+  return caller;
 }
 
 u32 NetDll_XNetSetSystemLinkPort_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 port) {
@@ -750,15 +832,167 @@ u32 NetDll_XNetQosServiceLookup_entry([[maybe_unused]] u32 caller, [[maybe_unuse
   return 0;
 }
 
+namespace {
+
+/**
+ * An XNQOS of XNetQosLookup (online play) that the virtual network's thread fills: freed by
+ * XNetQosRelease, or when its last target is done if it was released before.
+ */
+struct QosLookupMemory {
+  std::mutex mutex;
+  const XAMTitle* title = nullptr;
+  u32 qos = 0;
+  u32 event_handle = 0;
+  std::vector<u32> data_blocks;
+  size_t pending = 0;
+  bool released = false;
+};
+
+void FreeQosLookupMemory(QosLookupMemory& lookup) {
+  for (const u32 block : lookup.data_blocks) {
+    lookup.title->heap.SystemHeapFree(block);
+  }
+  lookup.data_blocks.clear();
+  lookup.title->heap.SystemHeapFree(lookup.qos);
+}
+
+void SetTitleEvent(const XAMTitle& title, u32 event_handle) {
+  if (event_handle) {
+    if (auto event = title.objects.Get<kernel::IGuestEvent>(event_handle)) {
+      event->Set();
+    }
+  }
+}
+
+/** Writes a QoS target's result into the XNQOS and reports it done. Network thread. */
+void CompleteQosTarget(QosLookupMemory& lookup, size_t index, const online::QosResult& result) {
+  std::lock_guard lock(lookup.mutex);
+  const XAMTitle& title = *lookup.title;
+  if (!lookup.released) {
+    auto* qos = title.membase.TranslateVirtual<XNQOS*>(lookup.qos);
+    XNQOSINFO& info = qos->info[index];
+    info.xmit_count = result.probes_xmit;
+    info.recv_count = result.probes_recv;
+    info.rtt_min_in_msecs = result.rtt_min_ms;
+    info.rtt_med_in_msecs = result.rtt_med_ms;
+    info.up_bits_per_sec = result.up_bits_per_sec;
+    info.down_bits_per_sec = result.down_bits_per_sec;
+    if (!result.data.empty()) {
+      const u32 block = title.heap.SystemHeapAlloc(static_cast<u32>(result.data.size()));
+      if (block) {
+        std::memcpy(title.membase.TranslateVirtual(block), result.data.data(), result.data.size());
+        lookup.data_blocks.push_back(block);
+        info.data_ptr = block;
+        info.data_len = static_cast<u16>(result.data.size());
+      }
+    }
+    // The flags last: the title reads a target as done when they say so.
+    std::atomic_thread_fence(std::memory_order_release);
+    info.flags = result.flags;
+    qos->count_pending = static_cast<u32>(qos->count_pending) - 1;
+  }
+  if (--lookup.pending == 0) {
+    if (lookup.released) {
+      FreeQosLookupMemory(lookup);
+    } else {
+      SetTitleEvent(title, lookup.event_handle);
+    }
+  }
+}
+
+}  // namespace
+
+/**
+ * Probes peers' addresses for a QoS lookup (online play): the virtual network fills the XNQOS on
+ * its thread as each target answers or times out, and sets the event when all are done. Title
+ * servers (IN_ADDRs with service IDs) are not online: complete, never contacted.
+ */
+u32 NetDll_XNetQosLookup_entry(u32 caller, u32 count, MappedU32 xnaddrs, MappedU32 xnkids,
+                               [[maybe_unused]] MappedU32 xnkeys, u32 ina_count,
+                               [[maybe_unused]] MappedU32 inas,
+                               [[maybe_unused]] MappedU32 service_ids, u32 probes,
+                               [[maybe_unused]] u32 bits_per_sec, [[maybe_unused]] u32 flags,
+                               u32 event_handle, MappedU32 qos_out) {
+  auto* net = OnlineNet();
+  if (!net) {
+    REX_XAM_STUB("NetDll_XNetQosLookup");
+    return caller;
+  }
+  if (!qos_out) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+  const XAMTitle& title = CurrentTitle();
+  const u32 total = count + ina_count;
+  const u32 size =
+      static_cast<u32>(offsetof(XNQOS, info) + sizeof(XNQOSINFO) * std::max<u32>(total, 1));
+  const u32 qos_guest = title.heap.SystemHeapAlloc(size);
+  if (!qos_guest) {
+    return kernel::X_ERROR_NOT_ENOUGH_MEMORY;
+  }
+  auto* qos = title.membase.TranslateVirtual<XNQOS*>(qos_guest);
+  std::memset(qos, 0, size);
+  qos->count = total;
+  qos->count_pending = count;
+  for (u32 i = count; i < total; ++i) {
+    qos->info[i].flags = online::kQosComplete;
+  }
+  *qos_out = qos_guest;
+
+  auto lookup = std::make_shared<QosLookupMemory>();
+  lookup->title = &title;
+  lookup->qos = qos_guest;
+  lookup->event_handle = event_handle;
+  lookup->pending = count;
+  CurrentXAM().KeepNetBlock(qos_guest, lookup);
+  if (!count) {
+    SetTitleEvent(title, event_handle);
+    return 0;
+  }
+  std::vector<std::pair<XNADDR, std::array<u8, online::kXnKidSize>>> targets(count);
+  for (u32 i = 0; i < count; ++i) {
+    const u32 addr = xnaddrs ? static_cast<u32>(xnaddrs.GetHostPtr()[i]) : 0;
+    const u32 kid = xnkids ? static_cast<u32>(xnkids.GetHostPtr()[i]) : 0;
+    if (addr) {
+      targets[i].first = *title.membase.TranslateVirtual<const XNADDR*>(addr);
+    } else {
+      std::memset(&targets[i].first, 0, sizeof(XNADDR));
+    }
+    if (kid) {
+      std::memcpy(targets[i].second.data(), title.membase.TranslateVirtual<const u8*>(kid),
+                  online::kXnKidSize);
+    }
+  }
+  REXXAM_DEBUG("XNetQosLookup({} targets, {} probes) -> {:08X}", count, probes, qos_guest);
+  net->QosLookup(targets, probes, [lookup](size_t index, const online::QosResult& result) {
+    CompleteQosTarget(*lookup, index, result);
+  });
+  return 0;
+}
+
 u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qos) {
   REX_XAM_REQUIRE_NONNULL(qos);
+  // A lookup's results (online play): freed now, or by the network's thread once it is done.
+  if (auto kept = CurrentXAM().TakeNetBlock(qos.GetGuestAddress())) {
+    auto lookup = std::static_pointer_cast<QosLookupMemory>(kept);
+    std::lock_guard lock(lookup->mutex);
+    lookup->released = true;
+    if (lookup->pending == 0) {
+      FreeQosLookupMemory(*lookup);
+    }
+    return 0;
+  }
   CurrentTitle().heap.SystemHeapFree(qos.GetGuestAddress());
   return 0;
 }
 
-u32 NetDll_XNetQosListen_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid id,
-                               [[maybe_unused]] MappedVoid data, [[maybe_unused]] u32 data_size,
-                               [[maybe_unused]] u32 r7, [[maybe_unused]] u32 flags) {
+u32 NetDll_XNetQosListen_entry([[maybe_unused]] u32 caller, MappedVoid id, MappedVoid data,
+                               u32 data_size, [[maybe_unused]] u32 r7, u32 flags) {
+  if (auto* net = OnlineNet(); net && id) {
+    // Online play: a peer's probes for the session get the data given.
+    return net->QosListen(static_cast<const u8*>(id.GetHostPtr()),
+                          data ? static_cast<const u8*>(data.GetHostPtr()) : nullptr, data_size,
+                          flags);
+  }
   return kernel::X_ERROR_FUNCTION_FAILED;
 }
 
@@ -799,7 +1033,15 @@ u32 NetDll_socket_entry([[maybe_unused]] u32 caller, u32 af, u32 type, u32 proto
     CurrentThread().SetLastError(kernel::xboxkrnl::RtlNtStatusToDosError(kernel::ToXStatus(added)));
     return -1;
   }
-  if (kernel::XFAILED((*table.Get<SocketObject>(*added)).Initialize())) {
+  // Online play: a datagram socket (VDP or UDP) is a virtual one, its datagrams carried between
+  // the players' titles; no real port is taken.
+  online::VirtualNet* net = SocketType(type) == kXSockDgram ? OnlineNet() : nullptr;
+  kernel::X_STATUS initialized = kernel::X_STATUS_SUCCESS;
+  {
+    auto created = table.Get<SocketObject>(*added);
+    initialized = net ? created->InitializeVirtual(*net) : created->Initialize();
+  }
+  if (kernel::XFAILED(initialized)) {
     const u32 error = rex::platform::GetSocketError();
     kernel::CloseOwned(table, *added);
     CurrentThread().SetLastError(error);
@@ -1030,9 +1272,10 @@ struct HostSet {
   }
 
   void Watch(std::vector<rex::platform::SocketWait>& waits,
-             rex::platform::SocketReady ready) const {
+             std::vector<const SocketObject*>& owners, rex::platform::SocketReady ready) const {
     for (const kernel::Pinned<SocketObject>& socket : sockets) {
-      waits.push_back({socket->socket.GetHandle(), socket->event.get(), ready});
+      waits.push_back(socket->GetWait(ready));
+      owners.push_back(&*socket);
     }
   }
 
@@ -1052,6 +1295,41 @@ struct HostSet {
   }
 };
 
+/**
+ * Reports the readiness of each socket of a select without waiting: native sockets through the
+ * host, virtual ones (online play) from their own state.
+ *
+ * @return The count of ready sockets, or -1 with GetSocketError set.
+ */
+int PollSocketSet(std::span<const SocketObject* const> owners,
+                  std::span<const rex::platform::SocketWait> waits,
+                  std::span<rex::platform::SocketReady> ready) {
+  std::vector<rex::platform::SocketWait> native;
+  std::vector<size_t> native_index;
+  int count = 0;
+  for (size_t i = 0; i < waits.size(); ++i) {
+    if (owners[i]->IsVirtual()) {
+      ready[i] = owners[i]->PollVirtual(waits[i].ready);
+      count += ready[i] != rex::platform::SocketReady::kNone ? 1 : 0;
+    } else {
+      native.push_back(waits[i]);
+      native_index.push_back(i);
+    }
+  }
+  if (native.empty()) {
+    return count;
+  }
+  std::vector<rex::platform::SocketReady> native_ready(native.size());
+  const int polled = rex::platform::PollSockets(native, native_ready);
+  if (polled == -1) {
+    return -1;
+  }
+  for (size_t k = 0; k < native.size(); ++k) {
+    ready[native_index[k]] = native_ready[k];
+  }
+  return count + polled;
+}
+
 i32 NetDll_select_entry([[maybe_unused]] i32 caller, [[maybe_unused]] i32 nfds,
                         GuestPtrT<x_fd_set> readfds, GuestPtrT<x_fd_set> writefds,
                         GuestPtrT<x_fd_set> exceptfds, MappedVoid timeout_ptr) {
@@ -1064,9 +1342,10 @@ i32 NetDll_select_entry([[maybe_unused]] i32 caller, [[maybe_unused]] i32 nfds,
     return -1;
   }
   std::vector<rex::platform::SocketWait> waits;
-  host_readfds.Watch(waits, rex::platform::SocketReady::kRead);
-  host_writefds.Watch(waits, rex::platform::SocketReady::kWrite);
-  host_exceptfds.Watch(waits, rex::platform::SocketReady::kExcept);
+  std::vector<const SocketObject*> owners;
+  host_readfds.Watch(waits, owners, rex::platform::SocketReady::kRead);
+  host_writefds.Watch(waits, owners, rex::platform::SocketReady::kWrite);
+  host_exceptfds.Watch(waits, owners, rex::platform::SocketReady::kExcept);
   if (waits.empty()) {
     CurrentThread().SetLastError(kWSAEINVAL);
     return -1;
@@ -1105,7 +1384,7 @@ i32 NetDll_select_entry([[maybe_unused]] i32 caller, [[maybe_unused]] i32 nfds,
   const auto deadline = infinite ? clock::time_point::max() : clock::now() + wait_time;
   int ret = 0;
   while (true) {
-    ret = rex::platform::PollSockets(waits, ready);
+    ret = PollSocketSet(owners, waits, ready);
     if (ret == -1) {
       CurrentThread().SetLastError(rex::platform::GetSocketError());
       return -1;
@@ -1279,6 +1558,13 @@ REX_XAM_BODY(__imp__NetDll_XNetDnsRelease, rex::xam::NetDll_XNetDnsRelease_entry
 REX_XAM_BODY(__imp__NetDll_XNetQosServiceLookup, rex::xam::NetDll_XNetQosServiceLookup_entry)
 REX_XAM_BODY(__imp__NetDll_XNetQosRelease, rex::xam::NetDll_XNetQosRelease_entry)
 REX_XAM_BODY(__imp__NetDll_XNetQosListen, rex::xam::NetDll_XNetQosListen_entry)
+REX_XAM_BODY(__imp__NetDll_XNetQosLookup, rex::xam::NetDll_XNetQosLookup_entry)
+REX_XAM_BODY(__imp__NetDll_XNetUnregisterInAddr, rex::xam::NetDll_XNetUnregisterInAddr_entry)
+REX_XAM_BODY(__imp__NetDll_XNetConnect, rex::xam::NetDll_XNetConnect_entry)
+REX_XAM_BODY(__imp__NetDll_XNetGetConnectStatus, rex::xam::NetDll_XNetGetConnectStatus_entry)
+REX_XAM_BODY(__imp__NetDll_XNetCreateKey, rex::xam::NetDll_XNetCreateKey_entry)
+REX_XAM_BODY(__imp__NetDll_XNetRegisterKey, rex::xam::NetDll_XNetRegisterKey_entry)
+REX_XAM_BODY(__imp__NetDll_XNetUnregisterKey, rex::xam::NetDll_XNetUnregisterKey_entry)
 REX_XAM_BODY(__imp__NetDll_inet_addr, rex::xam::NetDll_inet_addr_entry)
 REX_XAM_BODY(__imp__NetDll_socket, rex::xam::NetDll_socket_entry)
 REX_XAM_BODY(__imp__NetDll_closesocket, rex::xam::NetDll_closesocket_entry)

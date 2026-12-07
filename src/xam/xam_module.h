@@ -46,6 +46,10 @@ struct XAMSettings {
   Setting<bool>* online_play = nullptr;
   /** Online play: the online XUID in place of the profile's, empty for the profile's. */
   Setting<std::string>* online_xuid = nullptr;
+  /** Online play: the UDP port of the virtual network, 0 for a free one. */
+  Setting<u32>* online_port = nullptr;
+  /** Online play: the friend to join as address:port, empty to be the host. */
+  Setting<std::string>* online_host = nullptr;
 };
 
 /** Returns the settings the XAM exports read. */

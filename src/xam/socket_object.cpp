@@ -25,6 +25,7 @@
 #include <rex/memory/endian.h>
 #include <rex/platform/socket.h>
 #include <rex/platform.h>
+#include "xam/online/virtual_socket.h"
 #include "xam/socket_object.h"
 
 #include <rex/kernel/title_runtime.h>
@@ -65,6 +66,8 @@ using rex::platform::SocketReady;
 
 constexpr u32 kFIONBIO = 0x8004667E;
 constexpr u32 kFIONREAD = 0x4004667F;
+/** The WSA error of a call a datagram socket does not support (listen, accept). */
+constexpr u32 kWSAEOPNOTSUPP = 10045;
 
 int GetHostError() {
 #if REX_PLATFORM_WIN32
@@ -88,6 +91,29 @@ constexpr int kNoSocketsLeft = WSAEMFILE;
 constexpr int kNoSocketsLeft = EMFILE;
 #endif
 
+/**
+ * Sets the calling thread's socket error to the WSA error of a virtual socket's call, as a native
+ * call sets it, so GetSocketError and IsSocketWouldBlock read it.
+ */
+void SetVirtualError(u32 wsa_error) {
+#if REX_PLATFORM_WIN32
+  SetHostError(static_cast<int>(wsa_error));
+#else
+  constexpr std::pair<u32, int> kErrors[] = {
+      {online::VirtualSocket::kWSAEINVAL, EINVAL},
+      {online::VirtualSocket::kWSAEWOULDBLOCK, EWOULDBLOCK},
+      {online::VirtualSocket::kWSAEMSGSIZE, EMSGSIZE},
+      {online::VirtualSocket::kWSAEADDRINUSE, EADDRINUSE},
+      {online::VirtualSocket::kWSAENOTCONN, ENOTCONN},
+      {online::VirtualSocket::kWSAESHUTDOWN, ESHUTDOWN},
+      {online::VirtualSocket::kWSAEHOSTUNREACH, EHOSTUNREACH},
+      {kWSAEOPNOTSUPP, EOPNOTSUPP},
+  };
+  const auto* error = std::ranges::find(kErrors, wsa_error, &std::pair<u32, int>::first);
+  SetHostError(error == std::ranges::end(kErrors) ? EINVAL : error->second);
+#endif
+}
+
 #if REX_PLATFORM_WIN32
 void SetSendError(const SocketObject& /*sock*/) {}
 #else
@@ -102,7 +128,7 @@ void SetSendError(const SocketObject& sock) {
 #endif
 
 rex::platform::SocketWait WaitOf(const SocketObject& sock, SocketReady ready) {
-  return {sock.socket.GetHandle(), sock.event.get(), ready};
+  return sock.GetWait(ready);
 }
 
 kernel::IObjectWaiter& HostWait() {
@@ -122,6 +148,14 @@ bool IsClosed(const SocketObject& sock) {
 bool UnboundDatagram(const SocketObject& sock) {
   if (sock.type != kXSockDgram || sock.bound_seen.load(std::memory_order_relaxed)) {
     return false;
+  }
+  if (sock.IsVirtual()) {
+    if (sock.virtual_socket->IsBound()) {
+      sock.bound_seen.store(true, std::memory_order_relaxed);
+      return false;
+    }
+    SetVirtualError(online::VirtualSocket::kWSAEINVAL);
+    return true;
   }
   sockaddr_in host{};
   i32 host_len = sizeof(host);
@@ -273,9 +307,42 @@ kernel::X_STATUS SocketObject::Initialize() {
   return Prepare(*this);
 }
 
+kernel::X_STATUS SocketObject::InitializeVirtual(online::VirtualNet& net) {
+  event = rex::platform::Event::CreateManualResetEvent(false);
+  if (!event) {
+    return kernel::X_STATUS_UNSUCCESSFUL;
+  }
+  virtual_socket = std::make_unique<online::VirtualSocket>(net, *event);
+  return kernel::X_STATUS_SUCCESS;
+}
+
+rex::platform::SocketWait SocketObject::GetWait(rex::platform::SocketReady ready) const {
+  if (virtual_socket) {
+    // Writable at once and never an exception: those wait only for the close.
+    return {rex::platform::kInvalidSocket,
+            ready == SocketReady::kRead ? event.get() : &virtual_socket->GetClosedEvent(), ready};
+  }
+  return {socket.GetHandle(), event.get(), ready};
+}
+
+rex::platform::SocketReady SocketObject::PollVirtual(rex::platform::SocketReady ready) const {
+  SocketReady found = SocketReady::kNone;
+  if ((ready & SocketReady::kRead) != SocketReady::kNone && virtual_socket->IsReadable()) {
+    found |= SocketReady::kRead;
+  }
+  if ((ready & SocketReady::kWrite) != SocketReady::kNone) {
+    found |= SocketReady::kWrite;
+  }
+  return found;
+}
+
 bool SocketObject::Cancel() {
   if (closed.exchange(true)) {
     return false;
+  }
+  if (virtual_socket) {
+    // Its port free at once for a new socket of the title; every wait on it returns.
+    virtual_socket->Close();
   }
   if (event) {
     event->Set();
@@ -386,6 +453,11 @@ kernel::X_STATUS SocketObject::SetOption(u32 level, u32 optname, void* optval_pt
   }
 
   const u32 word = memory::load<be_u32>(static_cast<const u8*>(optval_ptr));
+  if (virtual_socket) {
+    // Kept for getsockopt; the virtual network has no options.
+    virtual_socket->SetOption(level, optname, word);
+    return kernel::X_STATUS_SUCCESS;
+  }
   int ret = 0;
   switch (rule->type) {
     case OptionType::kInt: {
@@ -448,6 +520,17 @@ kernel::X_STATUS SocketObject::GetOption(u32 level, u32 optname, void* optval_pt
 
   u32 word = 0;
   int ret = 0;
+  if (virtual_socket) {
+    // The value set, else the socket's type for SO_TYPE, else 0 (TCP_NODELAY: 1).
+    const std::optional<u32> kept = virtual_socket->GetOption(level, optname);
+    word = kept                                                     ? *kept
+           : rule->name == 0x1008 && rule->level == kGuestSolSocket ? static_cast<u32>(type)
+           : rule->type == OptionType::kNoDelay                     ? 1u
+                                                                    : 0u;
+    memory::store<be_u32>(static_cast<u8*>(optval_ptr), word);
+    *optlen = kGuestOptionSize;
+    return kernel::X_STATUS_SUCCESS;
+  }
   switch (rule->type) {
     case OptionType::kNoDelay:
       word = 1;
@@ -506,6 +589,13 @@ kernel::X_STATUS SocketObject::IOControl(u32 cmd, u8* arg_ptr) {
     nonblocking = value != 0;
     return kernel::X_STATUS_SUCCESS;
   }
+  if (virtual_socket) {
+    // FIONREAD: the size of the next datagram, as a console reports it.
+    if (cmd == kFIONREAD && arg_ptr) {
+      memory::store<be_u32>(arg_ptr, virtual_socket->GetNextSize());
+    }
+    return kernel::X_STATUS_SUCCESS;
+  }
   if (cmd == kFIONREAD && arg_ptr) {
     // The title reads a big endian u_long, and Linux numbers the request differently.
 #if REX_PLATFORM_WIN32
@@ -533,6 +623,11 @@ kernel::X_STATUS SocketObject::Connect(N_XSOCKADDR* name, u32 name_len) const {
     return kernel::X_STATUS_UNSUCCESSFUL;
   }
   const sockaddr_in host = ToHost(*name);
+  if (virtual_socket) {
+    // A datagram socket's connect: the destination of send.
+    virtual_socket->SetPeer(ntohl(host.sin_addr.s_addr), ntohs(host.sin_port));
+    return kernel::X_STATUS_SUCCESS;
+  }
   int ret = socket.Connect(reinterpret_cast<const sockaddr*>(&host), sizeof(host));
   if (ret < 0 && (nonblocking || !rex::platform::IsSocketWouldBlock() || !WaitConnected(*this))) {
     return kernel::X_STATUS_UNSUCCESSFUL;
@@ -545,6 +640,14 @@ kernel::X_STATUS SocketObject::Bind(N_XSOCKADDR_IN* name, u32 name_len) const {
   if (name_len < sizeof(XSOCKADDR_IN) || name_len > kMaxSocketLength) {
     return kernel::X_STATUS_UNSUCCESSFUL;
   }
+  if (virtual_socket) {
+    // Any address: the virtual network's port.
+    if (const u32 error = virtual_socket->Bind(name->sin_port); error != 0) {
+      SetVirtualError(error);
+      return kernel::X_STATUS_UNSUCCESSFUL;
+    }
+    return kernel::X_STATUS_SUCCESS;
+  }
   const sockaddr_in host = ToHost(*name);
   int ret = socket.Bind(reinterpret_cast<const sockaddr*>(&host), sizeof(host));
   if (ret < 0) {
@@ -556,6 +659,15 @@ kernel::X_STATUS SocketObject::Bind(N_XSOCKADDR_IN* name, u32 name_len) const {
 
 kernel::X_STATUS SocketObject::GetName(N_XSOCKADDR* name) const {
   sockaddr_in host{};
+  if (virtual_socket) {
+    if (!virtual_socket->IsBound()) {
+      return kernel::X_STATUS_INVALID_PARAMETER_1;
+    }
+    host.sin_family = AF_INET;
+    host.sin_port = htons(virtual_socket->GetPort());
+    FromHost(host, *name);
+    return kernel::X_STATUS_SUCCESS;
+  }
   i32 host_len = sizeof(host);
   if (socket.GetLocalName(reinterpret_cast<sockaddr*>(&host), &host_len) < 0) {
     return kernel::X_STATUS_UNSUCCESSFUL;
@@ -569,6 +681,10 @@ kernel::X_STATUS SocketObject::GetName(N_XSOCKADDR* name) const {
 }
 
 kernel::X_STATUS SocketObject::Listen(int backlog) const {
+  if (virtual_socket) {
+    SetVirtualError(kWSAEOPNOTSUPP);
+    return kernel::X_STATUS_UNSUCCESSFUL;
+  }
   int ret = socket.Listen(backlog);
   if (ret < 0) {
     return kernel::X_STATUS_UNSUCCESSFUL;
@@ -578,6 +694,12 @@ kernel::X_STATUS SocketObject::Listen(int backlog) const {
 }
 
 kernel::X_HANDLE SocketObject::Accept(N_XSOCKADDR* name, int* name_len) {
+  if (virtual_socket) {
+    std::memset(name, 0, *name_len);
+    *name_len = 0;
+    SetVirtualError(kWSAEOPNOTSUPP);
+    return kernel::kXInvalidHandleValue;
+  }
   sockaddr_in n_sockaddr{};
   rex::platform::Socket connection;
   do {
@@ -618,6 +740,10 @@ kernel::X_HANDLE SocketObject::Accept(N_XSOCKADDR* name, int* name_len) {
 }
 
 int SocketObject::Shutdown(int how) const {
+  if (virtual_socket) {
+    virtual_socket->Shutdown(how);
+    return 0;
+  }
   return socket.Shutdown(how);
 }
 
@@ -627,6 +753,9 @@ int SocketObject::Recv(u8* buf, u32 buf_len, u32 flags) const {
   }
   if (UnboundDatagram(*this)) {
     return -1;
+  }
+  if (virtual_socket) {
+    return RecvFrom(buf, buf_len, flags, nullptr, nullptr);
   }
   int ret;
   do {
@@ -642,6 +771,25 @@ int SocketObject::RecvFrom(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* from
   }
   if (UnboundDatagram(*this)) {
     return -1;
+  }
+  if (virtual_socket) {
+    ReceiveResult result;
+    do {
+      result = TryRecvFrom(buf, buf_len, flags);
+      if (result.received == -1) {
+        SetVirtualError(result.error);
+      }
+    } while (result.received == -1 && WaitToRetry(*this, SocketReady::kRead));
+    // The sender only for a datagram taken, as Winsock writes it.
+    if (result.from_len != 0) {
+      if (from) {
+        *from = result.from;
+      }
+      if (from_len) {
+        *from_len = result.from_len;
+      }
+    }
+    return result.received;
   }
   sockaddr_in nfrom{};
   i32 nfromlen = sizeof(sockaddr_in);
@@ -671,6 +819,24 @@ ReceiveResult SocketObject::TryRecvFrom(u8* buf, u32 buf_len, u32 flags) const {
     result.received = -1;
     result.would_block = false;
     result.error = rex::platform::GetSocketError();
+    return result;
+  }
+  if (virtual_socket) {
+    u32 src_in_addr = 0;
+    u16 src_port = 0;
+    result.received = virtual_socket->Receive(buf, std::min(buf_len, kMaxSocketLength),
+                                              &src_in_addr, &src_port, &result.error);
+    if (result.received == -1) {
+      result.would_block = result.error == online::VirtualSocket::kWSAEWOULDBLOCK;
+      if (result.error != online::VirtualSocket::kWSAEMSGSIZE) {
+        return result;
+      }
+    }
+    result.from.sin_family = AF_INET;
+    result.from.sin_addr = src_in_addr;
+    result.from.sin_port = src_port;
+    std::memset(result.from.x_sin_zero, 0, sizeof(result.from.x_sin_zero));
+    result.from_len = sizeof(sockaddr_in);
     return result;
   }
   sockaddr_in nfrom{};
@@ -729,6 +895,20 @@ int SocketObject::Send(const u8* buf, u32 buf_len, u32 flags) const {
   if (buf_len > kMaxSocketLength) {
     return -1;
   }
+  if (virtual_socket) {
+    // To the address connect gave.
+    const auto peer = virtual_socket->GetPeer();
+    if (!peer) {
+      SetVirtualError(online::VirtualSocket::kWSAENOTCONN);
+      return -1;
+    }
+    u32 error = 0;
+    const int sent = virtual_socket->SendTo(peer->first, peer->second, buf, buf_len, &error);
+    if (sent == -1) {
+      SetVirtualError(error);
+    }
+    return sent;
+  }
   u32 sent = 0;
   while (true) {
     const int ret =
@@ -750,6 +930,17 @@ int SocketObject::Send(const u8* buf, u32 buf_len, u32 flags) const {
 int SocketObject::SendTo(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* to, u32 to_len) const {
   if ((to && to_len < sizeof(XSOCKADDR_IN)) || buf_len > kMaxSocketLength) {
     return -1;
+  }
+  if (virtual_socket) {
+    if (!to) {
+      return Send(buf, buf_len, flags);
+    }
+    u32 error = 0;
+    const int sent = virtual_socket->SendTo(to->sin_addr, to->sin_port, buf, buf_len, &error);
+    if (sent == -1) {
+      SetVirtualError(error);
+    }
+    return sent;
   }
   const sockaddr_in nto = to ? ToHost(*to) : sockaddr_in{};
 

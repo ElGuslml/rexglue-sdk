@@ -312,6 +312,8 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 | `kernel.debug_text_encoding` | `string` | `"utf8"` |  | Encoding of the narrow [debug text of the title](../runtime/kernel.md#debug-text-of-the-title), `utf8` or `shift_jis`. |
 | `kernel.online_play` | `bool` | `false` | locked in game | Online play between friends, experimental. The profile is signed in to Xbox Live with an online XUID of its own, kept in its folder in `online_xuid.txt`, or in the user data folder without a profile. It has the multiplayer privileges but voice chat and buying content, and the console reports a network cable. The offline XUID, and so the saves, stay the same. |
 | `kernel.online_xuid` | `string` | `""` | locked in game | Online play: the online XUID to use instead of the profile's, as 16 hexadecimal digits beginning `0009`, for two instances of a game on one PC with copies of one profile. Empty uses the profile's. |
+| `kernel.online_port` | `u32` | `3074` | locked in game | Online play: the UDP port that the game takes for its friends, one port for every player. A second instance on one PC needs another. 0 takes a free one. 0 to 65535. |
+| `kernel.online_host` | `string` | `""` | locked in game | Online play: the friend whose game to join, as `address:port`, a direct connection. Empty makes this game the host that its friends join. |
 
 ### title
 
@@ -569,6 +571,8 @@ Console commands run from the console overlay. They have dotted names like setti
 | `video_mode_refresh_rate` | `ui.video_mode_refresh_rate` |
 | `online_play` | `kernel.online_play` |
 | `online_xuid` | `kernel.online_xuid` |
+| `online_port` | `kernel.online_port` |
+| `online_host` | `kernel.online_host` |
 
 ### Removed Names
 

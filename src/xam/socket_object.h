@@ -34,6 +34,11 @@
 
 namespace rex::xam {
 
+namespace online {
+class VirtualNet;
+class VirtualSocket;
+}  // namespace online
+
 inline constexpr u32 kXInvalidSocket = ~u32{0};
 inline constexpr u32 kXSocketError = static_cast<u32>(-1);
 
@@ -160,6 +165,11 @@ struct SocketObject final : kernel::IXAMObject {
   std::mutex receive_mutex;
   /** The overlapped receive that has not been joined, empty when there is none. */
   std::unique_ptr<PendingReceive> pending_receive;
+  /**
+   * Online play: the datagram socket of the virtual network that stands for the native one, null
+   * for a native socket. `socket` stays empty, and `event` is set while a receive would not wait.
+   */
+  std::unique_ptr<online::VirtualSocket> virtual_socket;
 
   /**
    * Creates the native socket for the address family, type and protocol of the object.
@@ -167,6 +177,30 @@ struct SocketObject final : kernel::IXAMObject {
    * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
    */
   kernel::X_STATUS Initialize();
+
+  /**
+   * Makes the datagram socket a virtual one, on the virtual network of online play: bound to a
+   * virtual port, its datagrams carried to and from the peers, no native socket.
+   *
+   * @param net The network, which outlives the object.
+   * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
+   */
+  kernel::X_STATUS InitializeVirtual(online::VirtualNet& net);
+
+  /** Reports whether the socket is a virtual one (InitializeVirtual). */
+  bool IsVirtual() const { return virtual_socket != nullptr; }
+
+  /**
+   * Returns what a wait for the socket's readiness waits on: the native socket and its event, or
+   * for a virtual socket its readable event (read) or its closed event (write, except).
+   */
+  rex::platform::SocketWait GetWait(rex::platform::SocketReady ready) const;
+
+  /**
+   * Reports the readiness of a virtual socket without waiting: readable with a datagram waiting
+   * or a receive shut down, always writable, never an exception.
+   */
+  rex::platform::SocketReady PollVirtual(rex::platform::SocketReady ready) const;
 
   /**
    * Marks the socket closed and wakes every call waiting on it. The native socket stays open until
