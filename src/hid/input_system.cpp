@@ -489,7 +489,9 @@ bool InputSystem::State::PlayAsGuitarLocked(detail::Device& device, rex::hid::Pa
   // Hero: Metallica takes its scripts' resting position, -0.76 of the axis, as the bar at rest), so
   // a centred stick, 0, was the bar held about half way on every sustain. The stick's distance from
   // the centre, on either side, is the bar's travel, past a tenth of it, where a stick may drift.
-  if (whammy_rest) {
+  // A bar already (calibrated, or a guitar that reports itself as a gamepad, found resting at
+  // -32768: folded, its rest would be the bar all the way) is left as it is.
+  if (whammy_rest && !device.pad.whammy_bar) {
     constexpr i32 kDeadZone = 3277;
     const i32 stick = state.thumb_rx;
     const i32 travel = std::max(0, std::min(32767, stick < 0 ? -stick : stick) - kDeadZone);

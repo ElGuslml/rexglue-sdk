@@ -12,6 +12,10 @@
 #include "hid/sdl3/sdl3_input_driver.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cmath>
+#include <chrono>
+#include <charconv>
 #include <optional>
 #include <array>
 #include <atomic>
@@ -262,6 +266,77 @@ RemapSources RemapFor(SDL_GamepadType type, std::string_view text, std::string_v
   return sources;
 }
 
+/** A whammy bar a launcher calibrated (hid.sdl.gamepad_whammy_calibration). */
+struct WhammyCalibration {
+  i32 axis = -1; /**< SDL_GamepadAxis, -1 for none. */
+  i32 rest = 0;  /**< The axis's value with the bar at rest. */
+  i32 full = 0;  /**< And pressed all the way. */
+};
+
+/** gamepad_whammy_calibration's entry for a controller: its serial number's, else its GUID's. */
+WhammyCalibration WhammyCalibrationFor(std::string_view text, std::string_view serial,
+                                       std::string_view guid) {
+  constexpr std::array<std::string_view, 6> kAxes = {"lx", "ly", "rx", "ry", "lt", "rt"};
+  std::optional<WhammyCalibration> by_serial;
+  std::optional<WhammyCalibration> by_guid;
+  ForEachPiece(text, ',', [&](std::string_view entry) {
+    const size_t equals = entry.rfind('=');
+    if (equals == std::string_view::npos) {
+      return;
+    }
+    const std::string_view controller = Trim(entry.substr(0, equals));
+    const std::string_view value = Trim(entry.substr(equals + 1));
+    const size_t first = value.find(':');
+    const size_t second = first == std::string_view::npos ? first : value.find(':', first + 1);
+    if (second == std::string_view::npos) {
+      return;
+    }
+    WhammyCalibration calibration;
+    const std::string_view axis = Trim(value.substr(0, first));
+    for (size_t i = 0; i < kAxes.size(); ++i) {
+      if (EqualsCI(axis, kAxes[i])) {
+        calibration.axis = static_cast<i32>(i);
+      }
+    }
+    const std::string_view rest = Trim(value.substr(first + 1, second - first - 1));
+    const std::string_view full = Trim(value.substr(second + 1));
+    if (calibration.axis < 0 ||
+        std::from_chars(rest.data(), rest.data() + rest.size(), calibration.rest).ec !=
+            std::errc() ||
+        std::from_chars(full.data(), full.data() + full.size(), calibration.full).ec !=
+            std::errc() ||
+        calibration.rest == calibration.full) {
+      REXHID_WARN("hid.sdl.gamepad_whammy_calibration: '{}' is not axis:rest:full", value);
+      return;
+    }
+    if (!serial.empty() && EqualsCI(controller, serial)) {
+      by_serial = calibration;
+    } else if (!guid.empty() && EqualsCI(controller, guid)) {
+      by_guid = calibration;
+    }
+  });
+  return by_serial ? *by_serial : by_guid ? *by_guid : WhammyCalibration{};
+}
+
+/** A calibrated bar's position as the right stick's X: from -32768 at rest to 32767 all the way. */
+i16 CalibratedWhammy(const WhammyCalibration& calibration, i32 value) {
+  const f64 t = std::clamp(static_cast<f64>(value - calibration.rest) /
+                               static_cast<f64>(calibration.full - calibration.rest),
+                           0.0, 1.0);
+  return static_cast<i16>(std::lround(-32768.0 + t * 65535.0));
+}
+
+/**
+ * A gamepad's right stick's X has stayed within kStillReach of where it was for kStillTime: it
+ * rests there, a whammy bar's rest when that is within kRestReach of -32768, a stick's when within
+ * kRestReach of the middle.
+ */
+constexpr i32 kStillReach = 1024;
+constexpr auto kStillTime = std::chrono::seconds(1);
+constexpr i32 kRestReach = 3277;
+
+enum class RightXRest : u8 { kUnknown, kStick, kBar };
+
 Error NotConnected() {
   return Error(ErrorCategory::kNotFound, "the pad disconnected");
 }
@@ -389,6 +464,15 @@ struct SDL3InputDriver::State {
      * (hid.sdl.guitar_whammy_rest).
      */
     bool whammy_unknown = false;
+    /** The calibrated bar (hid.sdl.gamepad_whammy_calibration), axis -1 for none. */
+    WhammyCalibration whammy;
+    /**
+     * Where the right stick's X rests, judged once it stays still a second: a guitar that reports
+     * itself as a gamepad (a CRKD guitar in its Xbox 360 mode may) has its bar there, at -32768.
+     */
+    RightXRest right_x_rest = RightXRest::kUnknown;
+    i32 right_x_still_value = 0;
+    std::chrono::steady_clock::time_point right_x_still_since{};
   };
 
   IDriverContext* context = nullptr;
@@ -413,6 +497,8 @@ struct SDL3InputDriver::State {
   std::string remap_text;
   /** hid.sdl.gamepad_device_remap, set by its watch on the writing thread. */
   std::string device_remap_text;
+  /** hid.sdl.gamepad_whammy_calibration, set by its watch on the writing thread. */
+  std::string calibration_text;
   std::atomic<bool> remap_changed{false};
 
   static bool EventWatch(void* userdata, SDL_Event* event);
@@ -486,6 +572,25 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
   const char* serial = SDL_GetGamepadSerial(controller.sdl);
   char guid[33] = {};
   SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(controller.sdl)), guid, sizeof(guid));
+  std::string calibration_text_copy;
+  {
+    std::lock_guard<std::mutex> remap_guard(remap_mutex);
+    calibration_text_copy = calibration_text;
+  }
+  const WhammyCalibration whammy =
+      WhammyCalibrationFor(calibration_text_copy, serial ? serial : "", guid);
+  if (whammy.axis != controller.whammy.axis || whammy.rest != controller.whammy.rest ||
+      whammy.full != controller.whammy.full) {
+    controller.whammy = whammy;
+    ++revision;
+    if (whammy.axis >= 0) {
+      controller.state.thumb_rx = INT16_MIN;
+      REXHID_INFO(
+          "SDL: \"{}\"'s whammy bar calibrated (hid.sdl.gamepad_whammy_calibration): SDL axis {}, "
+          "{} at rest, {} all the way.",
+          SDL_GetGamepadName(controller.sdl), whammy.axis, whammy.rest, whammy.full);
+    }
+  }
   std::string changes;
   const RemapSources sources =
       RemapFor(type, text, serial ? serial : "", guid, device_text, changes);
@@ -636,6 +741,9 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
     return;
   }
   PadState& pad = controller->state;
+  if (controller->whammy.axis == event.gaxis.axis) {
+    pad.thumb_rx = CalibratedWhammy(controller->whammy, event.gaxis.value);
+  }
   switch (event.gaxis.axis) {
     case SDL_GAMEPAD_AXIS_LEFTX:
       pad.thumb_lx = event.gaxis.value;
@@ -644,6 +752,15 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
       pad.thumb_ly = static_cast<i16>(~event.gaxis.value);
       break;
     case SDL_GAMEPAD_AXIS_RIGHTX:
+      if (controller->whammy.axis >= 0) {
+        break;  // The calibrated bar's, above.
+      }
+      if (controller->right_x_rest == RightXRest::kUnknown &&
+          (controller->right_x_still_since == std::chrono::steady_clock::time_point{} ||
+           std::abs(event.gaxis.value - controller->right_x_still_value) > kStillReach)) {
+        controller->right_x_still_value = event.gaxis.value;
+        controller->right_x_still_since = std::chrono::steady_clock::now();
+      }
       if (controller->whammy_unknown) {
         if (event.gaxis.value == 0) {
           break;
@@ -738,6 +855,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     }
     state->remap_changed = true;
   });
+  calibration_watch_ = gamepad_whammy_calibration.Bind([state = state_](const std::string& text) {
+    {
+      std::lock_guard<std::mutex> guard(state->remap_mutex);
+      state->calibration_text = text;
+    }
+    state->remap_changed = true;
+  });
   whammy_watch_ = guitar_whammy_rest.Bind([state = state_](const bool& rest) {
     state->guitar_whammy_rest.store(rest, std::memory_order_relaxed);
   });
@@ -791,6 +915,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     remap_watch_.Reset();
     whammy_watch_.Reset();
     device_remap_watch_.Reset();
+    calibration_watch_.Reset();
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
@@ -806,6 +931,7 @@ void SDL3InputDriver::Shutdown() {
   remap_watch_.Reset();
   whammy_watch_.Reset();
   device_remap_watch_.Reset();
+  calibration_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {
@@ -863,6 +989,7 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
     char guid[33] = {};
     SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(sdl)), guid, sizeof(guid));
     device.identity.guid = guid;
+    device.whammy_bar = controller.whammy.axis >= 0 || controller.right_x_rest == RightXRest::kBar;
     out.push_back(std::move(device));
   }
 }
@@ -873,9 +1000,25 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   }
   state_->Pump();
   auto guard = state_->DrainAndLock();
-  const State::Controller* controller = state_->FindByID(id);
+  State::Controller* controller = state_->FindByID(id);
   if (!controller) {
     return std::unexpected(NotConnected());
+  }
+  // A right stick found resting at -32768 is a whammy bar already: the device list says so.
+  if (controller->right_x_rest == RightXRest::kUnknown &&
+      controller->right_x_still_since != std::chrono::steady_clock::time_point{} &&
+      std::chrono::steady_clock::now() - controller->right_x_still_since >= kStillTime) {
+    const i32 still = controller->right_x_still_value;
+    if (still <= -32768 + kRestReach || std::abs(still) <= kRestReach) {
+      controller->right_x_rest =
+          still <= -32768 + kRestReach ? RightXRest::kBar : RightXRest::kStick;
+      REXHID_INFO("SDL: \"{}\"'s right stick's X rests at {}: {}.",
+                  SDL_GetGamepadName(controller->sdl), still,
+                  controller->right_x_rest == RightXRest::kBar ? "a whammy bar" : "a stick");
+      if (controller->right_x_rest == RightXRest::kBar) {
+        ++state_->revision;
+      }
+    }
   }
   return controller->state;
 }

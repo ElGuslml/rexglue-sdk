@@ -102,7 +102,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 57 | `2b0e3196` | ported | a gamepad or the keyboard played as a guitar: frets strumming, whammy at rest |
 | 58 | `0ba73268` | upstream | the controllers read on several threads at once |
 | 59 | `78f84376` | ported | gamepad_device_remap, the layout of particular controllers |
-| 60 | `95a42ba7` | pending | whammy bars that rest elsewhere: calibration, a guitar reporting itself as a gamepad |
+| 60 | `95a42ba7` | ported | whammy bars that rest elsewhere: calibration, a guitar reporting itself as a gamepad |
 | 61 | `c57fadb3` | pending | vblank_follows_display, the emulated vertical blank on the display's own |
 | 62 | `29a81d06` | pending | audio_keep_time, the silence played for a late frame made up |
 | 62b | `fa21e394` | pending | audio_keep_time's log line outside the frames' lock |

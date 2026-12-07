@@ -49,6 +49,12 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
               "number or else its GUID (as the log's GamepadAdded lines give them). A launcher "
               "writes it");
   REX_SETTING(
+      std::string, gamepad_whammy_calibration, "",
+      "Whammy bars a launcher calibrated: controller=axis:rest:full entries separated by "
+      "commas, a controller named as in gamepad_device_remap, axis one of lx ly rx ry lt rt, "
+      "rest and full the axis's SDL values with the bar at rest and pressed all the way. The "
+      "right stick's X is then that axis, from -32768 at rest to 32767");
+  REX_SETTING(
       bool, guitar_whammy_rest, false,
       "A guitar's whammy bar (the right stick's X axis) is at rest, -32768, until the "
       "guitar reports a position: an Xbox 360 guitar reads 0 there, half pressed, until the "
@@ -75,6 +81,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   ScopeGuard remap_watch_;
   ScopeGuard whammy_watch_;
   ScopeGuard device_remap_watch_;
+  ScopeGuard calibration_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {

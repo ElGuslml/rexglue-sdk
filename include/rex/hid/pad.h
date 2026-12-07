@@ -138,6 +138,11 @@ struct PadDevice {
   std::string name;
   PadInfo info;
   PadIdentity identity;
+  /**
+   * The right stick's X is a whammy bar already, from -32768 at rest: calibrated, or found resting
+   * at -32768 (a guitar that reports itself as a gamepad). A gamepad played as a guitar keeps it.
+   */
+  bool whammy_bar = false;
 };
 
 }  // namespace rex::hid

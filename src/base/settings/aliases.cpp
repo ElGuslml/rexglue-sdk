@@ -252,6 +252,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"quit_prompt", "ui.quit_prompt"},
     {"gamepad_remap", "hid.sdl.gamepad_remap"},
     {"gamepad_device_remap", "hid.sdl.gamepad_device_remap"},
+    {"gamepad_whammy_calibration", "hid.sdl.gamepad_whammy_calibration"},
     {"signin_ui_cancel", "kernel.signin_ui_cancel"},
     {"mnk_tap_target", "hid.mnk_tap_target"},
     {"mnk_tap_sources", "hid.mnk_tap_sources"},

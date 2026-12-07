@@ -425,3 +425,39 @@ REX_TEST_CASE_METHOD(Fixture,
   driver->Shutdown();
   context.RunPosted();
 }
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_whammy_calibration makes an axis the bar",
+                     "[hid][sdl3]") {
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  {
+    VirtualPad pad(*driver, context);
+    char guid[33];
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad.instance), guid, sizeof(guid));
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_whammy_calibration",
+                                   std::string(guid) + "=lx:0:32767"));
+    const auto bar = [&] {
+      auto state = driver->GetDeviceState(pad.id);
+      REQUIRE(state.has_value());
+      return state->thumb_rx;
+    };
+    CHECK(bar() == INT16_MIN);
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTX, 32767));
+    CHECK(bar() == INT16_MAX);
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTX, -20000));
+    CHECK(bar() == INT16_MIN);
+    std::vector<rex::hid::PadDevice> devices;
+    driver->EnumerateDevices(devices);
+    const auto found = std::ranges::find_if(
+        devices, [&](const rex::hid::PadDevice& device) { return device.id == pad.id; });
+    REQUIRE(found != devices.end());
+    CHECK(found->whammy_bar);
+  }
+  REQUIRE(
+      REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_whammy_calibration", ""));
+  driver->Shutdown();
+  context.RunPosted();
+}
