@@ -18,7 +18,11 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
+#include <rex/xam/user_profile.h>
+
 #include "xam/socket_object.h"
+#include "xam/xam_state.h"
 
 #if REX_PLATFORM_WIN32
 #include <WinSock2.h>
@@ -547,7 +551,9 @@ REX_TEST_CASE("net: a bind to a privileged port the host allows keeps the port",
   bool host_allows = true;
   fixture.RunOnGuestThread([&host_allows](Caller& c) {
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
-    host_allows = HostAllowsBind(0, 987);
+    // Without online play the title's bind to every address takes the loopback
+    // (kernel.net_loopback_without_online), so the loopback is what the host must allow.
+    host_allows = HostAllowsBind(kLoopback, 987);
     if (!host_allows) {
       CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
       return;
@@ -562,7 +568,7 @@ REX_TEST_CASE("net: a bind to a privileged port the host allows keeps the port",
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
   if (!host_allows) {
-    SKIP("the host refuses this process a privileged port on any address");
+    SKIP("the host refuses this process a privileged loopback port");
   }
 }
 
@@ -1669,6 +1675,58 @@ REX_TEST_CASE("net: a socket's number is small and positive, and names its socke
     CHECK(c.XAM("NetDll_closesocket", {0, peer}) == 0);
     CHECK(c.XAM("NetDll_closesocket", {0, client}) == 0);
     CHECK(c.XAM("NetDll_closesocket", {0, listener}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+REX_TEST_CASE("net: without online play a socket bound to every address takes the loopback",
+              "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    // Only through the rewrite: offline, with kernel.net_loopback_without_online on. Otherwise
+    // the binds below would take every address, so they are not made.
+    REQUIRE_FALSE(rex::xam::CurrentXAM().GetUserProfile().IsOnline());
+    auto setting = REX_SETTINGS().Find("kernel.net_loopback_without_online");
+    REQUIRE(setting.has_value());
+    REQUIRE((*setting)->GetText() == "true");
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    for (const u32 type : {2u, 1u}) {
+      INFO("socket type " << type);
+      const u32 socket = c.XAM("NetDll_socket", {0, 2, type, type == 2 ? 17u : 6u});
+      REQUIRE(socket != kSocketError);
+      const u32 any = c.Alloc(16);
+      c.Store32(any, 0x00020000);
+      c.Store32(any + 4, 0);
+      REQUIRE(c.XAM("NetDll_bind", {0, socket, any, 16}) == 0);
+      // The title's own address is untouched.
+      CHECK(c.Load32(any + 4) == 0);
+      auto object = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(
+          rex::xam::SocketObject::HandleFor(socket));
+      REQUIRE(object);
+      sockaddr_in local{};
+      rex::i32 length = sizeof(local);
+      REQUIRE(object->socket.GetLocalName(reinterpret_cast<sockaddr*>(&local), &length) == 0);
+      CHECK(ntohl(local.sin_addr.s_addr) == kLoopback);
+      CHECK(ntohs(local.sin_port) != 0);
+      object = {};
+      CHECK(PortOf(c, socket) != 0);
+      CHECK(c.XAM("NetDll_closesocket", {0, socket}) == 0);
+    }
+    // The title's own traffic still reaches it: a datagram to the loopback port arrives.
+    const u32 receiver = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    const u32 any = c.Alloc(16);
+    c.Store32(any, 0x00020000);
+    c.Store32(any + 4, 0);
+    REQUIRE(c.XAM("NetDll_bind", {0, receiver, any, 16}) == 0);
+    const u32 port = PortOf(c, receiver);
+    const u32 sender = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(c.XAM("NetDll_bind", {0, sender, LoopbackAddress(c, 0), 16}) == 0);
+    REQUIRE(c.XAM("NetDll_sendto", {0, sender, c.Alloc(8), 8, 0, LoopbackAddress(c, port), 16}) ==
+            8);
+    REQUIRE(c.XAM("NetDll_select", {0, 0, SocketSet(c, {receiver}), 0, 0, Timeval(c, 5, 0)}) == 1);
+    CHECK(c.XAM("NetDll_recvfrom", {0, receiver, c.Alloc(16), 16, 0, 0, 0}) == 8);
+    CHECK(c.XAM("NetDll_closesocket", {0, sender}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, receiver}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
 }

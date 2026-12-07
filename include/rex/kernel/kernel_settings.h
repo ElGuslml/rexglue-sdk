@@ -76,6 +76,12 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               "asked when the router's own internet address is private (carrier-grade NAT), which "
               "the log says. Off: the port is forwarded by hand, or not at all",
               kLockedInGame);
+  REX_SETTING(bool, net_loopback_without_online, true,
+              "Without online play (the profile not signed in to Xbox Live), a socket the title "
+              "binds to every network (0.0.0.0) is bound to this PC's loopback (127.0.0.1) "
+              "instead: the title's own network code still works on the PC, nothing outside it "
+              "can reach the socket, and Windows' firewall does not ask for access",
+              kLockedInGame);
 
   KernelSettings();
 };

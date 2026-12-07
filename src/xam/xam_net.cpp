@@ -49,6 +49,7 @@
 #include "xam/argument_check.h"
 #include "xam/online/virtual_net.h"
 #include "xam/online/virtual_socket.h"
+#include "xam/xam_module.h"
 #include "xam/online/xnet_types.h"
 #include "xam/stub_log.h"
 #include "xam/xam_bodies.h"
@@ -118,6 +119,9 @@ u32 OptionError(const SocketObject& socket, kernel::X_STATUS status) {
 void SetCallError(const SocketObject& socket) {
   CurrentThread().SetLastError(CallError(socket));
 }
+
+/** 127.0.0.1, in host order. */
+constexpr u32 kLoopbackAddress = 0x7F000001;
 
 bool IsValidNameLength(u32 name_len) {
   return name_len >= sizeof(XSOCKADDR_IN) && name_len <= kMaxSocketLength;
@@ -1145,6 +1149,21 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
   }
 
   N_XSOCKADDR_IN native_name(name);
+  // Without online play a title's network code (Rock Band's binds a UDP socket at the song list)
+  // has nobody to reach but itself, and the title's address is the loopback
+  // (XNetGetTitleXnAddr): a native socket bound to every network would be a port open on the PC,
+  // and Windows' firewall asks the player for each new executable. Bound to the loopback it
+  // answers the title as before. Online play is told by the profile, without making the network.
+  const XAMSettings& settings = GetXAMSettings();
+  if (!socket->IsVirtual() && native_name.sin_family == kXAFInet && native_name.sin_addr == 0 &&
+      IsValidNameLength(namelen) && !CurrentXAM().GetUserProfile().IsOnline() &&
+      settings.net_loopback_without_online && settings.net_loopback_without_online->Get()) {
+    native_name.sin_addr = kLoopbackAddress;
+    REXXAM_INFO(
+        "NetDll_bind: bound to the loopback, port {} (no online play, "
+        "kernel.net_loopback_without_online)",
+        static_cast<u16>(native_name.sin_port));
+  }
 
   kernel::X_STATUS status = socket->Bind(&native_name, namelen);
   // A host can refuse a port below 1024 to a process without privileges: Linux does for every

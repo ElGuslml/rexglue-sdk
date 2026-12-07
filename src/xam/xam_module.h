@@ -55,6 +55,8 @@ struct XAMSettings {
   Setting<bool>* online_steam = nullptr;
   /** Online play, hosting: the router asked to forward the port (UPnP). */
   Setting<bool>* online_upnp = nullptr;
+  /** Without online play, a native socket bound to every address takes the loopback. */
+  Setting<bool>* net_loopback_without_online = nullptr;
 };
 
 /** Returns the settings the XAM exports read. */

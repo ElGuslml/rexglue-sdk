@@ -176,7 +176,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 130 | `da8ab544` | ported | XAM: XNetRandom returns random bytes |
 | 131 | `411cbe3a` | ported (with 55) | Audio: a USB microphone's backlog kept at least 40 ms |
 | 132 | `3d9fa372` | ported (with 55) | Audio: USB microphones recorded as a raw stream |
-| 133 | `31d39939` | pending | Net: without online play, a socket bound to every network takes the loopback |
+| 133 | `31d39939` | ported | Net: without online play, a socket bound to every network takes the loopback |
 | 134 | `5aa58df0` | upstream | Graphics: the "invalid" texture fetch constant line is a debug line |
 | 135 | `c84e35c7` | upstream | Core: config files and the log in a folder whose name is not ASCII |
 | 136 | `78169ba3` | upstream | Kernel: object references and APCs as a game's completion routines need them |

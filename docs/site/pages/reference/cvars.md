@@ -316,6 +316,7 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 | `kernel.online_host` | `string` | `""` | locked in game | Online play: the friend whose game to join, as `address:port`, a direct connection. Empty makes this game the host that its friends join. |
 | `kernel.online_steam` | `bool` | `false` | locked in game | Online play through Steam, with Steam running and signed in: the Steam friends running this game join its friends list, invites go through Steam, and frames go over Valve's relays, so no port is opened. Steam runs in the helper `rexsteam.exe` next to the game, as app 480 (Spacewar), which Steam shows to the friends. Without Steam or its `steam_api64.dll`, a warning and online play as before. |
 | `kernel.online_upnp` | `bool` | `true` | locked in game | Online play, hosting: the router is asked by UPnP to forward the UDP port of `kernel.online_port` to this PC while the game runs, so friends over the internet can join, and the forwarding is removed when the game ends. Nothing is asked when the router's own internet address is private, behind the internet provider's carrier-grade NAT or a second router, which the log says. Off leaves the port to be forwarded by hand, or not at all. |
+| `kernel.net_loopback_without_online` | `bool` | `true` | locked in game | Without online play, with the profile not signed in to Xbox Live, a socket that the game binds to every network (`0.0.0.0`) is bound to this PC's loopback (`127.0.0.1`) instead, and the log says so. The game's own network code still works on the PC, where the game's address is the loopback, nothing outside the PC can reach the socket, and Windows' firewall does not ask for access. Virtual sockets of online play are not touched. |
 
 ### title
 
@@ -577,6 +578,7 @@ Console commands run from the console overlay. They have dotted names like setti
 | `online_host` | `kernel.online_host` |
 | `online_steam` | `kernel.online_steam` |
 | `online_upnp` | `kernel.online_upnp` |
+| `net_loopback_without_online` | `kernel.net_loopback_without_online` |
 
 ### Removed Names
 

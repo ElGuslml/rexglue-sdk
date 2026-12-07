@@ -320,6 +320,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"online_host", "kernel.online_host"},
     {"online_steam", "kernel.online_steam"},
     {"online_upnp", "kernel.online_upnp"},
+    {"net_loopback_without_online", "kernel.net_loopback_without_online"},
 };
 
 }  // namespace

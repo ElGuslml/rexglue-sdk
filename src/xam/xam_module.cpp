@@ -137,6 +137,12 @@ Result<void> XAMModule::Init() {
     return Err(online_upnp.error());
   }
   found.online_upnp = *online_upnp;
+  auto net_loopback_without_online =
+      FindSetting<bool>(*settings_, "kernel.net_loopback_without_online");
+  if (!net_loopback_without_online) {
+    return Err(net_loopback_without_online.error());
+  }
+  found.net_loopback_without_online = *net_loopback_without_online;
   g_settings = found;
   return {};
 }
