@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <utility>
@@ -365,6 +366,18 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     return true;
   }
 
+  // Every page of every range valid (the common case: a draw's vertex and index data, unchanged
+  // since it was uploaded): nothing to upload, and the lock is not taken, the ranges not sorted.
+  // The valid bits are read without the lock: a page invalidated right after this check is as
+  // stale as one invalidated right after the lock is released, the GPU reading it later either
+  // way. With the lock, two requests per draw on the renderer's thread competed for it with the
+  // guest's kernel and the memory's write watches (NativeXRenderer in Kameo: 5.7 % of that
+  // thread). Not with sparse host memory, whose allocation the usual path ensures.
+  if (host_gpu_memory_sparse_granularity_log2_ == UINT32_MAX &&
+      RangesValid(merged_ranges.data(), merged_ranges.size())) {
+    return true;
+  }
+
   REX_PROFILE_SCOPE("gpu");
 
   std::sort(
@@ -396,6 +409,32 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
   }
 
   return UploadMergedRanges(merged_ranges.data(), merged_ranges.size(), count);
+}
+
+bool SharedMemory::RangesValid(const std::pair<u32, u32>* ranges, size_t count) const {
+  for (size_t i = 0; i < count; ++i) {
+    const u32 start = ranges[i].first;
+    const u32 length = ranges[i].second;
+    if (!length) {
+      continue;
+    }
+    const u32 page_first = start >> page_size_log2_;
+    const u32 page_last = (start + length - 1) >> page_size_log2_;
+    for (u32 block = page_first >> 6; block <= page_last >> 6; ++block) {
+      u64 valid = std::atomic_ref<u64>(const_cast<u64&>(system_page_flags_valid_[block]))
+                      .load(std::memory_order_relaxed);
+      if (block == page_first >> 6) {
+        valid |= (u64(1) << (page_first & 63)) - 1;
+      }
+      if (block == page_last >> 6 && (page_last & 63) != 63) {
+        valid |= ~((u64(2) << (page_last & 63)) - 1);
+      }
+      if (~valid) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,

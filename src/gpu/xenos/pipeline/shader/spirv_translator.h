@@ -294,6 +294,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
+
+    /**
+     * Only with SetDynamicResolutionScale (declared in the shaders only then): the scale the
+     * shaders revert, as constants of the draw. xy: the scale of the resolution-scaled textures
+     * (textures_resolution_scaled), zw: its reciprocal.
+     */
+    alignas(16) f32 texture_resolution_scale[4];
+    /** The reciprocal of the scale of the draw's own target, which parameter generation reverts. */
+    f32 pixel_position_scale_reciprocal[2];
   };
 
   enum ConstantBuffer : u8 {
@@ -385,6 +394,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     shader_resolution_scale_x_ = scale_x > 1.0f ? scale_x : 1.0f;
     shader_resolution_scale_y_ = scale_y > 1.0f ? scale_y : 1.0f;
   }
+
+  /**
+   * For the same host renderer: the scale the shaders revert is read from the system constants at
+   * draw time (texture_resolution_scale, pixel_position_scale_reciprocal) instead of being written
+   * into each translation, so one translation serves every scale (a host pipeline cache stays valid
+   * when the output's size changes), and each draw can give the scale of its own target. Replaces
+   * SetFractionalResolutionScale; at a scale of 1 the shaders compute what they compute without it.
+   * Call before translating.
+   */
+  void SetDynamicResolutionScale(bool enabled) { dynamic_resolution_scale_ = enabled; }
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
@@ -1001,6 +1020,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   // The scale the shaders revert (SetFractionalResolutionScale), the whole scale otherwise.
   f32 shader_resolution_scale_x_;
   f32 shader_resolution_scale_y_;
+  /** SetDynamicResolutionScale: the scale read from the system constants instead. */
+  bool dynamic_resolution_scale_ = false;
 
   bool is_depth_only_fragment_shader_ = false;
 
@@ -1115,6 +1136,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
+    // Declared only with SetDynamicResolutionScale: keep these two last.
+    kSystemConstantTextureResolutionScale,
+    kSystemConstantPixelPositionScaleReciprocal,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

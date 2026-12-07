@@ -92,6 +92,12 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    * @param ranges The ranges as start and length pairs.
    */
   bool RequestRanges(const std::pair<u32, u32>* ranges, size_t count);
+
+  /**
+   * Reports whether every page of the ranges is valid, read without the lock (RequestRanges' fast
+   * path). The ranges must be within the buffer.
+   */
+  bool RangesValid(const std::pair<u32, u32>* ranges, size_t count) const;
   bool RequestRange(u32 start, u32 length);
 
   /**

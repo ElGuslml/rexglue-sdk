@@ -134,6 +134,13 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   bool Process(ProcessingResult& result_out);
 
   /**
+   * Makes the next Process skip the request of its guest index range from the shared memory, the
+   * caller having requested it already (NativeXRenderer's uploads ahead request the queued draws'
+   * vertex and index ranges at once). For that one call only: the flag is taken at Process's entry.
+   */
+  void SkipNextIndexRequest() { skip_next_index_request_ = true; }
+
+  /**
    * Invalidates the cache within the range.
    *
    * @param exact_range True to invalidate only the range, false to invalidate whole buckets.
@@ -235,6 +242,8 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
                                                                size_t& driver_handle_out) = 0;
 
  private:
+  /** SkipNextIndexRequest: the next Process skips its index range request. */
+  bool skip_next_index_request_ = false;
   struct PassthroughIndexTransform {
     u16 operator()(u16 index) const { return index; }
     u32 operator()(u32 index) const { return index; }

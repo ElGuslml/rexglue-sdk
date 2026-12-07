@@ -127,7 +127,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 81 | `20d6f96b` | upstream | exclusive output shared by every audio client, frames mixed |
 | 82 | `b42c495d` | ported (with 39) | callback spacing counted from the previous call's start |
 | 83 | `28cef617` | upstream | the Xbox Live Vision camera's exports built |
-| 84 (its message says 82) | `9982a899` | pending | shared memory requests of valid pages without the global lock |
+| 84 (its message says 82) | `9982a899` | ported | shared memory requests of valid pages without the global lock |
 | 85 | `5fcc8462` | ported | the player's output settings: device, channels, volume, silence in the background |
 | 86 | `1e394fc4` | ported | gpu_adapter, the GPU to draw with by PCI vendor and device IDs |
 | 87 | `fd94ce3c` | ported (with 56) | gamepad_device_subtypes takes capability flags after the subtype |
