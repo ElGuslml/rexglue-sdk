@@ -79,10 +79,12 @@ class REX_APP_API TitleApp : public App {
   CreateGameSource();
 
   /**
-   * Returns TitleApp's actions: --achievements_cache_only writes the title's achievements for a
-   * launcher (TitleRuntime::WriteAchievementCache) and quits, with no window, sound, controller or
-   * GPU. An override that adds its own returns TitleApp's too and passes them to
-   * TitleApp::OnAction.
+   * Returns TitleApp's actions, each run without starting the title, with no window, sound,
+   * controller or GPU, then the app quits: --achievements_cache_only writes the title's
+   * achievements for a launcher (TitleRuntime::WriteAchievementCache); --install_content=<package>
+   * installs an Xbox 360 content package (STFS: LIVE, PIRS or CON) as the title's downloadable
+   * content, extracted into the user data's content folder under the title's ID. An override that
+   * adds its own returns TitleApp's too and passes them to TitleApp::OnAction.
    */
   std::span<const CLIAction> GetActions() const override;
 

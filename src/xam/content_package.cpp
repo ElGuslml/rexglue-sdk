@@ -230,10 +230,22 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
                     package_name)));
   }
 
+  u32 title_id = info.title_id;
+  if (options.as_running_title) {
+    const std::optional<u32> running = FindRunningTitleID();
+    if (!running) {
+      return Err<kernel::XCONTENT_AGGREGATE_DATA>(
+          ErrorCategory::kValidation,
+          std::format("'{}' cannot be installed as the running title's, no title is running",
+                      package_name));
+    }
+    title_id = *running;
+  }
+
   kernel::XCONTENT_AGGREGATE_DATA content_data;
   content_data.device_id = std::to_underlying(rex::xam::DummyDeviceID::kHDD);
   content_data.content_type = info.content_type;
-  content_data.title_id = info.title_id;
+  content_data.title_id = title_id;
   content_data.xuid = 0;
   content_data.SetFileName(package_name);
   const auto english = info.display_names.find(kernel::XLanguage::kEnglish);

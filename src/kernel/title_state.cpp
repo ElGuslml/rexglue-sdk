@@ -850,7 +850,11 @@ void TitleState::LoadAchievements() {
     xam_managers_->GetAchievementManager().LoadUnlockStateFrom(user_root,
                                                                xam_managers_->GetTitleID());
   }
-  WriteAchievementsForLaunchers();
+  // Not in tool mode: the rexglue tools load a title with the user data in its game folder.
+  // TitleApp's --achievements_cache_only asks for the cache itself (WriteAchievementCache).
+  if (!tool_mode_) {
+    WriteAchievementsForLaunchers();
+  }
 }
 
 Result<void> TitleState::WriteAchievementCache() {

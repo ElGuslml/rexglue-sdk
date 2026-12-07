@@ -60,6 +60,12 @@ struct InstallOptions {
   bool require_running_title = true;
   /** Extracts the package. False keeps it at its path and mounts it in place when opened. */
   bool extract = true;
+  /**
+   * Installs the package as the running title's content, under its title ID rather than the
+   * package's: for a title that reads another title's content (Guitar Hero: Metallica reads Guitar
+   * Hero III's "Death Magnetic").
+   */
+  bool as_running_title = false;
 };
 
 /** An installed package as a host menu lists it. */

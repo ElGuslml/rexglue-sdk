@@ -21,6 +21,7 @@
 #include <rex/hid/input_system.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/image.h>
+#include <rex/xam/content_manager.h>
 #include <rex/setting.h>
 #include <rex/ui/ui_system.h>
 
@@ -62,6 +63,10 @@ constexpr CLIAction kTitleActions[] = {
     {"achievements_cache_only",
      "Write the title's achievements for a launcher (the user data's achievements folder: "
      "<TITLEID>.info.toml and the icons) and quit without starting the title"},
+    {"install_content",
+     "Install an Xbox 360 content package (an STFS file: LIVE, PIRS or CON) as this title's "
+     "downloadable content, extracted into the user data's content folder, and quit without "
+     "starting the title"},
 };
 
 std::string ExitMessage(rex::kernel::TitleExitReason reason) {
@@ -88,7 +93,10 @@ struct TitleApp::State {
   bool com_initialized = false;
   bool unloading = false;
   bool stopped = false;
-  bool achievements_cache_only = false;
+  /** A command line action that runs instead of the title (GetActions). */
+  enum class ToolAction : u8 { kNone, kAchievementsCache, kInstallContent };
+  ToolAction tool_action = ToolAction::kNone;
+  std::filesystem::path install_package; /**< --install_content's package. */
 };
 
 TitleApp::TitleApp(std::string_view app_name, const ppc::PPCImage& image)
@@ -108,7 +116,7 @@ rex::kernel::TitleRuntime& TitleApp::GetTitleRuntime() {
 
 AppSysRequirements TitleApp::GetRequirements() const {
   AppSysRequirements needs;
-  if (state_->achievements_cache_only) {
+  if (state_->tool_action != State::ToolAction::kNone) {
     return needs;
   }
   needs.graphics_family = GraphicsFamily::kXenos;
@@ -123,15 +131,23 @@ std::span<const CLIAction> TitleApp::GetActions() const {
 }
 
 Result<void> TitleApp::OnAction(const CLIActionHit& hit) {
-  if (hit.action.name != kTitleActions[0].name) {
+  const std::optional<std::string>& value = hit.option.value;
+  if (hit.action.name == kTitleActions[0].name) {
+    // --achievements_cache_only, or =true as a launcher passes it.
+    if (value && (*value == "false" || *value == "0")) {
+      return Ok();
+    }
+    state_->tool_action = State::ToolAction::kAchievementsCache;
+  } else if (hit.action.name == kTitleActions[1].name) {
+    if (!value || value->empty()) {
+      return Err(ErrorCategory::kConfig,
+                 "--install_content needs a package: --install_content=<file>");
+    }
+    state_->tool_action = State::ToolAction::kInstallContent;
+    state_->install_package = rex::string::to_path(*value);
+  } else {
     return App::OnAction(hit);
   }
-  // --achievements_cache_only, or =true as a launcher passes it.
-  if (const std::optional<std::string>& value = hit.option.value;
-      value && (*value == "false" || *value == "0")) {
-    return Ok();
-  }
-  state_->achievements_cache_only = true;
   // No window, sound, controller or GPU, whatever the config file says: locked.
   REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kLock, "none"));
   REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(SettingLayer::kLock, "none"));
@@ -155,19 +171,34 @@ Result<void> TitleApp::LaunchTitle() {
     return Fail("title", Error(ErrorCategory::kRuntime, std::string(message)));
   };
   rex::kernel::TitleRuntime& title = state_->runtime;
-  if (state_->achievements_cache_only) {
+  if (state_->tool_action != State::ToolAction::kNone) {
     // The executable loaded by a runtime in tool mode (no guest code, no guest thread), as the
-    // rexglue tools do, then the achievements written, then the app quits.
+    // rexglue tools do, then the action, then the app quits.
+    const bool cache = state_->tool_action == State::ToolAction::kAchievementsCache;
+    const std::string_view action = cache ? "achievements_cache_only" : "install_content";
     rex::kernel::TitleRuntime tool{ppc::PPCImage{}};
-    Result<void> written = tool.Load();
-    if (written) {
-      written = tool.WriteAchievementCache();
+    Result<void> done = tool.Load();
+    if (done && cache) {
+      done = tool.WriteAchievementCache();
+    } else if (done) {
+      // As the title's own content, whichever title the package names: a title may read another
+      // title's content.
+      const std::string package = rex::string::PathToUTF8(state_->install_package);
+      auto installed = tool.GetContentManager().InstallContent(
+          state_->install_package, {.require_running_title = false, .as_running_title = true});
+      if (installed) {
+        REXLOG_INFO("install_content: {} installed for title {:08X}", package, tool.GetTitleID());
+      } else {
+        done = Err(installed.error());
+      }
+    }
+    if (tool.IsLoaded()) {
       tool.Unload();
     }
-    if (!written) {
-      REXLOG_ERROR("achievements_cache_only: {}", written.error().message);
+    if (!done) {
+      REXLOG_ERROR("{}: {}", action, done.error().GetDescription());
     }
-    ::rex::app::RequestShutdown(written ? 0 : 1);
+    ::rex::app::RequestShutdown(done ? 0 : 1);
     return Ok();
   }
   auto source = CreateGameSource();
