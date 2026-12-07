@@ -93,7 +93,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 48 | `d3acf886` | ported (with 46) | guitar_whammy_rest, 46's whammy rest only where a game asks |
 | 49 | `704a9bd8` | upstream | profile_root in UTF-8, the achievement files through wide paths |
 | 50 | `3e4ada31` | ported | the profile follows the controller that starts the game; the others are its guests |
-| 51 | `19052996` | pending | guitar_subtype, the XInput subtype reported for a guitar |
+| 51 | `19052996` | ported | guitar_subtype, the XInput subtype reported for a guitar |
 | 52 | `c0f5645a` | ported (with 38) | the achievement cache also writes the title's own icon |
 | 53 | `0706d3e9` | ported (with 40) | xma: an output buffer whose offsets meet is full only if the decoder wrote into it |
 | 54 | `a7540642` | ported (with 40) | xma: a frame whose length straddles an XMA1 packet's end is decoded |

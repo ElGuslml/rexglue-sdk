@@ -40,6 +40,7 @@ inline constexpr u32 kRepeatDelayMs = 400;
 inline constexpr u32 kRepeatRateMs = 100;
 inline constexpr u8 kSubtypeUSBKeyboard = 0x00;
 inline constexpr u8 kSubtypeGamepad = 0x01;
+inline constexpr u8 kSubtypeGuitar = 0x06;
 
 inline constexpr u16 kKeystrokeKeyDown = 0x0001;
 inline constexpr u16 kKeystrokeKeyUp = 0x0002;

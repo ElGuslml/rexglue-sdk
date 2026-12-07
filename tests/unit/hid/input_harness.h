@@ -45,6 +45,8 @@ struct FakeState {
   std::vector<rex::hid::PadDevice> devices;
   std::map<u64, rex::hid::PadState> states;
   std::map<u64, u16> presses;
+  /** Each pad's device subtype, a gamepad (1) when absent. */
+  std::map<u64, u8> subtypes;
   u64 revision = 1;
   std::vector<rex::hid::PadVibration> vibrations;
 };
@@ -77,9 +79,12 @@ class FakeDriver final : public rex::hid::IInputDriver {
   u16 TakeDevicePresses(rex::hid::PadDeviceID id) override {
     return std::exchange(g_fake[N].presses[id.value], u16{0});
   }
-  rex::Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID) override {
+  rex::Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID id) override {
     rex::hid::PadCapabilities caps;
     caps.supported.buttons = 0xFFFF;
+    if (auto found = g_fake[N].subtypes.find(id.value); found != g_fake[N].subtypes.end()) {
+      caps.subtype = found->second;
+    }
     return caps;
   }
   rex::Result<void> SetDeviceVibration(rex::hid::PadDeviceID,

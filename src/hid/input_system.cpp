@@ -583,8 +583,14 @@ Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
         // those instruments use (frets on A, B, Y, X and LB, strumming on the D-pad, the whammy bar
         // on the right stick).
         const i32 subtype = settings_.gamepad_subtype.Get();
+        // SDL gives every guitar one joystick type, so the SDL driver reports them all as a
+        // guitar (6), Rock Band's subtype; Guitar Hero's guitars are the alternate guitar (7) on
+        // the console, and Guitar Hero III's engine takes only that one as a guitar.
+        const i32 guitar = settings_.guitar_subtype.Get();
         if (result && subtype != 0 && result->subtype == detail::kSubtypeGamepad) {
           result->subtype = static_cast<u8>(subtype);
+        } else if (result && guitar != 0 && result->subtype == detail::kSubtypeGuitar) {
+          result->subtype = static_cast<u8>(guitar);
         }
       }
     }

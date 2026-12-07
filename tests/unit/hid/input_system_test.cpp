@@ -890,3 +890,23 @@ REX_TEST_CASE("a button held when the primary press window opens is not a press"
     input.SetPrimaryPressWindow(false);
   });
 }
+
+REX_TEST_CASE("hid.guitar_subtype changes a guitar's subtype and leaves a gamepad's", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+    g_fake[0].states[1] = Buttons(0);
+    g_fake[0].states[2] = Buttons(0);
+    g_fake[0].subtypes[2] = 0x06;
+    rex::hid::InputSettings& settings = input.GetSettings();
+    CHECK(input.GetCapabilities(1)->subtype == 0x06);
+    REQUIRE(settings.guitar_subtype.Set(7));
+    CHECK(input.GetCapabilities(1)->subtype == 0x07);
+    CHECK(input.GetCapabilities(0)->subtype == 0x01);
+    // A gamepad made a guitar by gamepad_subtype is not changed again.
+    REQUIRE(settings.gamepad_subtype.Set(6));
+    CHECK(input.GetCapabilities(0)->subtype == 0x06);
+    REQUIRE(settings.gamepad_subtype.Set(0));
+    REQUIRE(settings.guitar_subtype.Set(0));
+    g_fake[0].subtypes.clear();
+  });
+}

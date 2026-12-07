@@ -50,6 +50,12 @@ class REX_HID_API InputSettings final : public SettingOwner {
               "6 = guitar, 7 = alternate guitar, 8 = drum kit, 11 = bass guitar. A device of "
               "another kind (a real guitar) keeps its own",
               Range{0, 0x13});
+  REX_SETTING(
+      i32, guitar_subtype, 0,
+      "Device subtype reported for a guitar: 0 = the driver's (SDL reports every guitar as 6, "
+      "guitar), 7 = alternate guitar (Guitar Hero's guitars, which Guitar Hero III's engine "
+      "requires). A gamepad changed by gamepad_subtype is not changed again",
+      Range{0, 0x13});
   REX_SETTING(std::string, mnk_tap_target, "",
               "A control the keyboard's pad also presses, briefly, when one of mnk_tap_sources is "
               "pressed: a music game's strum on each fret (dpad_down; a, b, x, y, lb, rb, back, "
