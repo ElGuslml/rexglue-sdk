@@ -48,6 +48,19 @@ class DrawExtentEstimator {
    */
   u32 EstimateMaxY(bool try_to_estimate_vertex_max_y, const Shader& vertex_shader);
 
+  /**
+   * Returns how many rows from the top of the render target the draw certainly covers.
+   *
+   * If the draw is a single convex primitive (a triangle or a rectangle with 3 indices, or a convex
+   * quad as a strip, fan or quad list with 4), the largest height (up to max_height) such that
+   * every sample of the pixels [0, width) x [0, height) of the render target is covered,
+   * considering the scissor, the viewport, clipping and vertex killing: only the geometry, not the
+   * pixel shader or the output state. Conservative: 0 whenever coverage cannot be proven.
+   *
+   * @param vertex_shader Vertex shader with analyzed ucode.
+   */
+  u32 GetFullCoverageHeight(const Shader& vertex_shader, u32 width, u32 max_height);
+
  private:
   class PositionYExportSink : public ShaderInterpreter::ExportSink {
    public:
@@ -70,6 +83,27 @@ class DrawExtentEstimator {
     std::optional<f32> position_y_;
     std::optional<f32> position_w_;
     std::optional<f32> point_size_;
+    std::optional<u32> vertex_kill_;
+  };
+
+  class PositionExportSink : public ShaderInterpreter::ExportSink {
+   public:
+    void Export(xenos::ucode::ExportRegister export_register, const f32* value,
+                u32 value_mask) override;
+
+    void Reset() {
+      position_mask_ = 0;
+      vertex_kill_.reset();
+    }
+
+    /** Bits of the x, y, z and w components written. */
+    u32 GetPositionMask() const { return position_mask_; }
+    const f32* GetPosition() const { return position_; }
+    const std::optional<u32>& GetVertexKill() const { return vertex_kill_; }
+
+   private:
+    f32 position_[4] = {};
+    u32 position_mask_ = 0;
     std::optional<u32> vertex_kill_;
   };
 

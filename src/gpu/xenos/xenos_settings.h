@@ -102,6 +102,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
+  REX_SETTING(bool, render_target_skip_transfers_on_overwrite, true,
+              "Don't copy the previous contents of an EDRAM range into a render target when the "
+              "draw replaces every sample of it (clears done with a full-screen triangle or "
+              "rectangle, often with another MSAA / pitch than the scene)");
   REX_SETTING(bool, depth_clamp, false,
               "Never clip primitives against the near and far planes; clamp depth to the viewport "
               "range instead. Xenos appears to behave this way: Ghost Recon Advanced Warfighter "

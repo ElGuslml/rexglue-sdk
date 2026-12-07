@@ -131,11 +131,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param normalized_depth_control Depth control with the register normalization applied.
    * @param normalized_color_mask Color write mask, 4 bits per render target.
    * @param vertex_shader Vertex shader of the draw, used to estimate the extent.
+   * @param pixel_shader Pixel shader of the draw, null without one; only used to find out whether
+   * the draw replaces every sample of the render targets it covers.
    * @return False when a required render target could not be created or the surface is unsupported.
    */
   virtual bool Update(bool is_rasterization_done,
                       xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                      u32 normalized_color_mask, const Shader& vertex_shader);
+                      u32 normalized_color_mask, const Shader& vertex_shader,
+                      const Shader* pixel_shader);
 
   /**
    * Returns a mask where bit 0 is set when a depth render target is bound on the host and bits 1
@@ -565,6 +568,13 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   bool WouldOwnershipChangeRequireTransfers(RenderTargetKey dest, u32 start_tiles_base_relative,
                                             u32 length_tiles) const;
+  /**
+   * Returns the bits of the used render targets (0 is depth, 1 and up are color) whose every
+   * covered sample the draw's output state replaces without reading it.
+   */
+  u32 GetFullyOverwrittenRenderTargets(u32 depth_and_color_rts_used_bits,
+                                       xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                       u32 normalized_color_mask, const Shader* pixel_shader) const;
   /**
    * Updates ownership_ranges_ and adds the transfers needed for the change to transfers_append_out
    * when it is not null.

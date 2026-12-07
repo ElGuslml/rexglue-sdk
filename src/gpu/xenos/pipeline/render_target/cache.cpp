@@ -341,7 +341,8 @@ void RenderTargetCache::BeginFrame() {
 
 bool RenderTargetCache::Update(bool is_rasterization_done,
                                xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                               u32 normalized_color_mask, const Shader& vertex_shader) {
+                               u32 normalized_color_mask, const Shader& vertex_shader,
+                               const Shader* pixel_shader) {
   const xenos::RegisterFile& regs = GetRegisterFile();
   bool interlock_barrier_only = GetPath() == Path::kPixelShaderInterlock;
 
@@ -551,13 +552,45 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     }
   }
 
+  // An ownership transfer into a render target copies what the previous owner left in the EDRAM
+  // range so the draw can read it or keep it. When one triangle or rectangle covers the top of the
+  // range at its full width and replaces every sample (all components written without blending,
+  // depth and stencil always written), nothing of that survives the draw in the covered rows, and
+  // the copy of those rows is skipped with a cutout, as for resolve clears. Games clear EDRAM this
+  // way, often with another MSAA / pitch than the scene (4x MSAA at half the pitch has the same
+  // tile layout as 2x MSAA at the full pitch): each such clear would otherwise copy the whole frame
+  // into the alias and back.
+  Transfer::Rectangle full_overwrite_cutout = {};
+  u32 full_overwrite_rts_bits = 0;
+  if (!interlock_barrier_only && settings_.render_target_skip_transfers_on_overwrite.Get()) {
+    full_overwrite_rts_bits =
+        GetFullyOverwrittenRenderTargets(depth_and_color_rts_used_bits, normalized_depth_control,
+                                         normalized_color_mask, pixel_shader);
+    if (full_overwrite_rts_bits) {
+      // The range is EDRAM tile-aligned, the draw must cover the padding too.
+      full_overwrite_cutout.width_pixels =
+          pitch_tiles_at_32bpp * (xenos::kEDRAMTileWidthSamples >> msaa_samples_x_log2);
+      u32 range_height_pixels = (length_used_tiles_at_32bpp / pitch_tiles_at_32bpp) *
+                                (xenos::kEDRAMTileHeightSamples >>
+                                 static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X));
+      full_overwrite_cutout.height_pixels = draw_extent_estimator_.GetFullCoverageHeight(
+          vertex_shader, full_overwrite_cutout.width_pixels, range_height_pixels);
+      if (!full_overwrite_cutout.height_pixels) {
+        full_overwrite_rts_bits = 0;
+      }
+    }
+  }
+
   // Transfers are assumed to succeed from here on, even if the implementation fails them.
 
   for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
     const std::pair<u32, u32>& rt_base_index = edram_bases_sorted[i];
     u32 rt_bit_index = rt_base_index.second;
     ChangeOwnership(rt_keys[rt_bit_index], 0, rt_lengths_tiles[i],
-                    interlock_barrier_only ? nullptr : &last_update_transfers_[rt_bit_index]);
+                    interlock_barrier_only ? nullptr : &last_update_transfers_[rt_bit_index],
+                    (full_overwrite_rts_bits & (static_cast<u32>(1) << rt_bit_index))
+                        ? &full_overwrite_cutout
+                        : nullptr);
   }
 
   if (interlock_barrier_only) {
@@ -994,6 +1027,69 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
     render_targets_.emplace(key, std::move(created));
   }
   return render_target;
+}
+
+u32 RenderTargetCache::GetFullyOverwrittenRenderTargets(
+    u32 depth_and_color_rts_used_bits, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask, const Shader* pixel_shader) const {
+  const xenos::RegisterFile& regs = GetRegisterFile();
+  // Discarded pixels and alpha-dependent coverage leave samples unwritten.
+  if (pixel_shader && pixel_shader->DoesKillPixels()) {
+    return 0;
+  }
+  if (draw_state::IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>())) {
+    return 0;
+  }
+  u32 full_overwrite_rts_bits = 0;
+  if (depth_and_color_rts_used_bits & 1) {
+    // Every sample must pass the depth and stencil tests and be written with a value that doesn't
+    // depend on the previous one. Stencil disabled keeps the stencil, so that's not a full
+    // overwrite of the depth / stencil buffer.
+    if (normalized_depth_control.z_enable && normalized_depth_control.z_write_enable &&
+        normalized_depth_control.zfunc == xenos::CompareFunction::kAlways &&
+        normalized_depth_control.stencil_enable) {
+      auto is_stencil_overwritten = [](xenos::CompareFunction func, xenos::StencilOp zpass,
+                                       u32 write_mask) {
+        return func == xenos::CompareFunction::kAlways &&
+               (zpass == xenos::StencilOp::kReplace || zpass == xenos::StencilOp::kZero) &&
+               write_mask == 0xFF;
+      };
+      bool stencil_overwritten = is_stencil_overwritten(
+          normalized_depth_control.stencilfunc, normalized_depth_control.stencilzpass,
+          regs.Get<xenos::reg::RB_STENCILREFMASK>().stencilwritemask);
+      if (normalized_depth_control.backface_enable) {
+        stencil_overwritten &= is_stencil_overwritten(
+            normalized_depth_control.stencilfunc_bf, normalized_depth_control.stencilzpass_bf,
+            regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF)
+                .stencilwritemask);
+      }
+      if (stencil_overwritten) {
+        full_overwrite_rts_bits |= 1;
+      }
+    }
+  }
+  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    u32 rt_bit = static_cast<u32>(1) << (1 + i);
+    if (!(depth_and_color_rts_used_bits & rt_bit)) {
+      continue;
+    }
+    // All components written, and blending that doesn't read the destination.
+    if (((normalized_color_mask >> (4 * i)) & 0b1111) != 0b1111) {
+      continue;
+    }
+    auto blend_control =
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
+    if (blend_control.color_srcblend != xenos::BlendFactor::kOne ||
+        blend_control.color_destblend != xenos::BlendFactor::kZero ||
+        blend_control.color_comb_fcn != xenos::BlendOp::kAdd ||
+        blend_control.alpha_srcblend != xenos::BlendFactor::kOne ||
+        blend_control.alpha_destblend != xenos::BlendFactor::kZero ||
+        blend_control.alpha_comb_fcn != xenos::BlendOp::kAdd) {
+      continue;
+    }
+    full_overwrite_rts_bits |= rt_bit;
+  }
+  return full_overwrite_rts_bits;
 }
 
 bool RenderTargetCache::WouldOwnershipChangeRequireTransfers(RenderTargetKey dest,

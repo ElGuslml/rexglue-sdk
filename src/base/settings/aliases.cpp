@@ -244,6 +244,8 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     // their launcher wrote before SDK 0.13.
     {"invalidate_physical_on_alloc", "runtime.invalidate_physical_on_alloc"},
     {"gpu_depth_clamp", "gpu.xenos.depth_clamp"},
+    {"render_target_skip_transfers_on_overwrite",
+     "gpu.xenos.render_target_skip_transfers_on_overwrite"},
     {"audio_callback_min_interval_us", "apu.callback_min_interval_us"},
     {"gamepad_subtype", "hid.gamepad_subtype"},
 };

@@ -57,7 +57,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 14 | `cd5e9b8e` | ported | memory: log guest context on unhandled guest access violations |
 | 15 | `5c8a347a` | dropped: no project uses it | gpu: gpu_guest_fps_limit to cap the guest frame rate |
 | 16 | `922c804c` | ported | xam: no overrun of the title's buffer in XamUserReadProfileSettings |
-| 17 | `7024f9c1` | pending | gpu: skip ownership transfers into render targets a draw fully overwrites |
+| 17 | `7024f9c1` | ported | gpu: skip ownership transfers into render targets a draw fully overwrites |
 | 18 | `9f572feb` | pending | gpu: constant full-coverage draws as clears of the owning render targets |
 | 19 | `21744e65` | dropped: no project uses it | gpu: d3d12: keep color resolves as host render target copies (lazy resolves) |
 | 20 | `8a616de8` | pending | gpu: pair occlusion query ends with the active begin |
