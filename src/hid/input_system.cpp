@@ -1,6 +1,9 @@
 #include "hid/input_system.h"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <string_view>
 #include <iterator>
 #include <cmath>
 #include <utility>
@@ -46,6 +49,85 @@ struct ConnectionEvent {
   u32 user;
   bool connected;
 };
+
+std::string_view Trim(std::string_view text) {
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+    text.remove_suffix(1);
+  }
+  return text;
+}
+
+bool EqualsIgnoringCase(std::string_view a, std::string_view b) {
+  return std::ranges::equal(a, b, [](char x, char y) {
+    return std::tolower(static_cast<unsigned char>(x)) ==
+           std::tolower(static_cast<unsigned char>(y));
+  });
+}
+
+/**
+ * What hid.gamepad_device_subtypes gives a pad: a subtype (-1 when it does not name it) and, after
+ * a colon, capability flags added to the driver's ("pad=8:1": a drum kit with flag 0x0001, which
+ * Guitar Hero: World Tour's engine takes as a Rock Band kit, four lanes). A serial number tells two
+ * pads of one model apart, which share a GUID; a pad without one (XInput's) goes by its GUID.
+ */
+struct DeviceKind {
+  i32 subtype = -1;
+  u16 flags = 0;
+};
+
+DeviceKind DeviceKindFor(std::string_view text, const rex::hid::PadIdentity& identity,
+                         bool keyboard) {
+  DeviceKind by_guid;
+  while (!text.empty()) {
+    const size_t comma = text.find(',');
+    const std::string_view entry = text.substr(0, comma);
+    text = comma == std::string_view::npos ? std::string_view{} : text.substr(comma + 1);
+    const size_t equals = entry.find('=');
+    if (equals == std::string_view::npos) {
+      continue;
+    }
+    const std::string_view key = Trim(entry.substr(0, equals));
+    std::string_view value = Trim(entry.substr(equals + 1));
+    DeviceKind kind;
+    if (const size_t colon = value.find(':'); colon != std::string_view::npos) {
+      std::string_view flags = Trim(value.substr(colon + 1));
+      value = Trim(value.substr(0, colon));
+      int base = 10;
+      if (flags.size() > 2 && flags[0] == '0' && (flags[1] == 'x' || flags[1] == 'X')) {
+        flags.remove_prefix(2);
+        base = 16;
+      }
+      u32 parsed = 0;
+      if (std::from_chars(flags.data(), flags.data() + flags.size(), parsed, base).ec !=
+              std::errc() ||
+          parsed > 0xFFFF) {
+        continue;
+      }
+      kind.flags = static_cast<u16>(parsed);
+    }
+    if (std::from_chars(value.data(), value.data() + value.size(), kind.subtype).ec !=
+            std::errc() ||
+        kind.subtype < 0 || kind.subtype > 0x13) {
+      continue;
+    }
+    if (keyboard) {
+      if (EqualsIgnoringCase(key, "keyboard")) {
+        return kind;
+      }
+      continue;
+    }
+    if (!identity.serial.empty() && EqualsIgnoringCase(key, identity.serial)) {
+      return kind;
+    }
+    if (!identity.guid.empty() && EqualsIgnoringCase(key, identity.guid)) {
+      by_guid = kind;
+    }
+  }
+  return by_guid;
+}
 
 }  // namespace
 
@@ -581,8 +663,24 @@ Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
         // (Guitar Hero's and Rock Band's band games make it the singer, who needs a microphone).
         // Reported as a guitar or a drum kit, the pad plays that part with the XInput controls
         // those instruments use (frets on A, B, Y, X and LB, strumming on the D-pad, the whammy bar
-        // on the right stick).
-        const i32 subtype = settings_.gamepad_subtype.Get();
+        // on the right stick); a pad named in hid.gamepad_device_subtypes plays its own (the singer
+        // stays a gamepad while the others play guitars), with the capability flags it adds.
+        bool named = false;
+        if (result) {
+          if (const detail::Device* device = state.FindDeviceLocked(chosen)) {
+            const DeviceKind kind =
+                DeviceKindFor(settings_.gamepad_device_subtypes.Get(), device->pad.identity,
+                              chosen.source == state.keyboard_mouse_source);
+            result->flags = static_cast<u16>(result->flags | kind.flags);
+            if (kind.subtype >= 0 && result->subtype == detail::kSubtypeGamepad) {
+              named = true;
+              if (kind.subtype > detail::kSubtypeGamepad) {
+                result->subtype = static_cast<u8>(kind.subtype);
+              }
+            }
+          }
+        }
+        const i32 subtype = named ? 0 : settings_.gamepad_subtype.Get();
         // SDL gives every guitar one joystick type, so the SDL driver reports them all as a
         // guitar (6), Rock Band's subtype; Guitar Hero's guitars are the alternate guitar (7) on
         // the console, and Guitar Hero III's engine takes only that one as a guitar.

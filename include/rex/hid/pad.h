@@ -126,6 +126,11 @@ struct PadIdentity {
   u16 vendor = 0;       /**< USB vendor, 0 when unknown. */
   u16 product = 0;      /**< USB product, 0 when unknown. */
   std::string serial;   /**< Serial number, empty when unknown. */
+  /**
+   * The driver's identifier of the model (SDL's GUID), the same for two pads of one model, empty
+   * when unknown. Settings name a pad by its serial number, else by this.
+   */
+  std::string guid;
 };
 
 struct PadDevice {

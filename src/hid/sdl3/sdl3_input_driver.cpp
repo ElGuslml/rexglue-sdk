@@ -558,9 +558,16 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
   controller.sdl = gamepad;
   controller.id = PadDeviceID{next_id++};
   controller.xinput_slot = GetXInputSlot(gamepad);
-  REXHID_DEBUG("SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}",
-               SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad),
-               SDL_GetGamepadProduct(gamepad), controller.xinput_slot);
+  // The names settings give a pad by (hid.gamepad_device_subtypes): its serial number, else its
+  // GUID.
+  char guid[33] = {};
+  SDL_GUIDToString(SDL_GetGamepadGUIDForID(event.gdevice.which), guid, sizeof(guid));
+  const char* serial = SDL_GetGamepadSerial(gamepad);
+  REXHID_INFO(
+      "SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}, GUID {}, "
+      "serial {}",
+      SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad),
+      controller.xinput_slot, guid, serial && *serial ? serial : "none");
   ResolveRemapLocked(controller);
   if (guitar_whammy_rest.load(std::memory_order_relaxed) &&
       SDL_GetJoystickType(SDL_GetGamepadJoystick(gamepad)) == SDL_JOYSTICK_TYPE_GUITAR) {
@@ -810,6 +817,9 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
     device.identity.product = device.info.product;
     const char* serial = SDL_GetGamepadSerial(sdl);
     device.identity.serial = serial ? serial : "";
+    char guid[33] = {};
+    SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(sdl)), guid, sizeof(guid));
+    device.identity.guid = guid;
     out.push_back(std::move(device));
   }
 }

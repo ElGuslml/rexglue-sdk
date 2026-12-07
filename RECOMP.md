@@ -98,7 +98,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 53 | `0706d3e9` | ported (with 40) | xma: an output buffer whose offsets meet is full only if the decoder wrote into it |
 | 54 | `a7540642` | ported (with 40) | xma: a frame whose length straddles an XMA1 packet's end is decoded |
 | 55 | `a2fa06a8` | ported | USB microphones answered with the host's recording devices |
-| 56 | `d1eb73df` | pending | gamepad_device_subtypes, the XInput subtype of particular gamepads |
+| 56 | `d1eb73df` | ported | gamepad_device_subtypes, the XInput subtype of particular gamepads |
 | 57 | `2b0e3196` | pending | a gamepad or the keyboard played as a guitar: frets strumming, whammy at rest |
 | 58 | `0ba73268` | upstream | the controllers read on several threads at once |
 | 59 | `78f84376` | pending | gamepad_device_remap, the layout of particular controllers |
@@ -130,7 +130,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 84 (its message says 82) | `9982a899` | pending | shared memory requests of valid pages without the global lock |
 | 85 | `5fcc8462` | pending | the player's output settings: device, channels, volume, silence in the background |
 | 86 | `1e394fc4` | pending | gpu_adapter, the GPU to draw with by PCI vendor and device IDs |
-| 87 | `fd94ce3c` | pending | gamepad_device_subtypes takes capability flags after the subtype |
+| 87 | `fd94ce3c` | ported (with 56) | gamepad_device_subtypes takes capability flags after the subtype |
 | 88 | `899b78c1` | pending | the signal gate told which submission each signal came in |
 | 89 | `1ab42651` | pending | the profile signed in to Xbox Live with an online XUID |
 | 90 | `52966c5c` | pending | the virtual network under XNet |

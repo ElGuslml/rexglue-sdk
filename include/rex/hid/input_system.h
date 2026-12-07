@@ -51,6 +51,13 @@ class REX_HID_API InputSettings final : public SettingOwner {
               "another kind (a real guitar) keeps its own",
               Range{0, 0x13});
   REX_SETTING(
+      std::string, gamepad_device_subtypes, "",
+      "Device subtype reported for particular pads, in place of gamepad_subtype: "
+      "pad=subtype entries separated by commas, a pad named by its serial number or else its "
+      "GUID (as the log's GamepadAdded lines give them; keyboard = the keyboard's pad), 1 = "
+      "gamepad; subtype:flags adds capability flags (8:1 = a drum kit Guitar Hero's engine "
+      "plays as a Rock Band kit, four lanes). A launcher writes it");
+  REX_SETTING(
       i32, guitar_subtype, 0,
       "Device subtype reported for a guitar: 0 = the driver's (SDL reports every guitar as 6, "
       "guitar), 7 = alternate guitar (Guitar Hero's guitars, which Guitar Hero III's engine "

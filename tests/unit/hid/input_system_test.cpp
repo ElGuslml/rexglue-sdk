@@ -910,3 +910,31 @@ REX_TEST_CASE("hid.guitar_subtype changes a guitar's subtype and leaves a gamepa
     g_fake[0].subtypes.clear();
   });
 }
+
+REX_TEST_CASE("hid.gamepad_device_subtypes gives particular pads their own kind", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};
+    g_fake[0].devices[0].identity.guid = "030000005e0400008e02000000007200";
+    g_fake[0].devices[1].identity.guid = "030000005e0400008e02000000007200";
+    g_fake[0].devices[1].identity.serial = "AB:CD";
+    g_fake[0].devices[2].identity.guid = "0300000000000000000000000000beef";
+    for (u64 id = 1; id <= 3; ++id) {
+      g_fake[0].states[id] = Buttons(0);
+    }
+    rex::hid::InputSettings& settings = input.GetSettings();
+    REQUIRE(settings.gamepad_subtype.Set(6));
+    // A serial number wins over the GUID two pads of one model share; 1 keeps a gamepad.
+    REQUIRE(settings.gamepad_device_subtypes.Set(
+        "030000005e0400008e02000000007200=8:1, ab:cd=1, keyboard=8"));
+    auto first = input.GetCapabilities(0);
+    auto second = input.GetCapabilities(1);
+    auto third = input.GetCapabilities(2);
+    REQUIRE((first && second && third));
+    CHECK(first->subtype == 8);
+    CHECK(first->flags == 1);
+    CHECK(second->subtype == 1);
+    CHECK(third->subtype == 6);
+    REQUIRE(settings.gamepad_device_subtypes.Set(""));
+    REQUIRE(settings.gamepad_subtype.Set(0));
+  });
+}
