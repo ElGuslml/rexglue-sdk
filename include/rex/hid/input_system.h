@@ -50,6 +50,20 @@ class REX_HID_API InputSettings final : public SettingOwner {
               "6 = guitar, 7 = alternate guitar, 8 = drum kit, 11 = bass guitar. A device of "
               "another kind (a real guitar) keeps its own",
               Range{0, 0x13});
+  REX_SETTING(std::string, mnk_tap_target, "",
+              "A control the keyboard's pad also presses, briefly, when one of mnk_tap_sources is "
+              "pressed: a music game's strum on each fret (dpad_down; a, b, x, y, lb, rb, back, "
+              "start, ls, rs, dpad_up, dpad_down, dpad_left, dpad_right). Empty for none");
+  REX_SETTING(std::string, mnk_tap_sources, "",
+              "The controls whose press presses mnk_tap_target, comma separated (a,b,y,x,lb)");
+  REX_SETTING(i32, mnk_tap_window_ms, 20,
+              "Presses of the tap sources within this many milliseconds of the first are one press "
+              "of the target (a chord, one strum), which comes when the window ends",
+              Range{0, 1000});
+  REX_SETTING(i32, mnk_tap_hold_ms, 30,
+              "How long a tap's target stays pressed; it then stays released at least 20 ms, so "
+              "that a title reading the pad once a frame sees each press",
+              Range{1, 1000});
 };
 
 /**
@@ -59,7 +73,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * reads neutral. Without focus the pads read neutral unless background_input is on.
  * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 9)
+REX_DECLARE_INTERFACE(IInputSystem, 10)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -171,6 +185,16 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    * @return The guard, destroyed to remove the filter and wait for a call in progress.
    */
   [[nodiscard]] virtual ScopeGuard SetHostInputFilter(HostInputFilter filter) = 0;
+
+  /**
+   * Sets the title's gate of the taps (hid.mnk_tap_target): taps only while it returns true, such
+   * as only in a song, where the menus move with the target. It runs on the thread that reads the
+   * pads, at each read, with the input lock held: it reads the title's state and must not call back
+   * into the input system. Any thread.
+   *
+   * @param gate The gate, or null for none (taps always).
+   */
+  virtual void SetTapGate(bool (*gate)()) = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;
 

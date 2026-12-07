@@ -90,6 +90,8 @@ struct InputSystem::State {
   std::mutex filter_mutex;
   IInputSystem::HostInputFilter host_filter;
   u64 host_filter_serial = 0;
+  /** The title's gate of the taps (SetTapGate), read at each read. */
+  std::atomic<bool (*)()> tap_gate{nullptr};
 
   std::atomic<bool> focused{true};
   std::atomic<bool> captured{true};
@@ -126,6 +128,8 @@ struct InputSystem::State {
   const detail::Device* FindDeviceLocked(const detail::DeviceKey& key) const;
   bool ChooseDeviceLocked(u32 user, detail::DeviceKey& out) const;
   Result<rex::hid::PadState> ReadRawLocked(u32 user, bool* blocked_out = nullptr);
+  /** A device's buttons with its taps (hid.mnk_tap_target for the keyboard's pad). */
+  u16 ApplyTapsLocked(detail::Device& device, u16 pad_buttons);
   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
   void UpdateConnectionsLocked(std::vector<ConnectionEvent>& events);
   void Fire(const std::vector<ConnectionEvent>& events) const;
@@ -182,6 +186,7 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
   for (detail::Device& device : seen) {
     if (const detail::Device* old = FindDeviceLocked(device.key)) {
       device.seen_buttons = old->seen_buttons;
+      device.tap = old->tap;
     }
   }
   for (const detail::Device& old : devices) {
@@ -255,14 +260,21 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
     if (neutral) {
       *state = rex::hid::PadState{};
     }
-    active.Observe(user, key, *state);
-    u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
-    for (detail::Device& device : devices) {
-      if (device.key == key) {
-        pressed |= static_cast<u16>(state->buttons & ~device.seen_buttons);
-        device.seen_buttons = state->buttons;
+    detail::Device* device = nullptr;
+    for (detail::Device& candidate : devices) {
+      if (candidate.key == key) {
+        device = &candidate;
         break;
       }
+    }
+    if (device) {
+      state->buttons = ApplyTapsLocked(*device, state->buttons);
+    }
+    active.Observe(user, key, *state);
+    u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
+    if (device) {
+      pressed |= static_cast<u16>(state->buttons & ~device->seen_buttons);
+      device->seen_buttons = state->buttons;
     }
     if (!blocked && !releasing && !neutral) {
       presses[user] |= pressed;
@@ -287,6 +299,22 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
     consumed[user] |= merged.buttons;
   }
   return merged;
+}
+
+u16 InputSystem::State::ApplyTapsLocked(detail::Device& device, u16 pad_buttons) {
+  if (device.key.source != keyboard_mouse_source) {
+    return pad_buttons;
+  }
+  const InputSettings& settings = owner.GetSettings();
+  const u16 target = detail::TapControlBits(settings.mnk_tap_target.Get());
+  const u16 tap_sources = detail::TapControlBits(settings.mnk_tap_sources.Get());
+  // The title's gate closed: no press is a tap, and the sources held are not new when it opens.
+  if (bool (*gate)() = tap_gate.load(std::memory_order_acquire); gate && !gate()) {
+    device.tap.Reset(static_cast<u16>(pad_buttons & tap_sources));
+    return pad_buttons;
+  }
+  return device.tap.Apply(pad_buttons, target, tap_sources, settings.mnk_tap_window_ms.Get(),
+                          settings.mnk_tap_hold_ms.Get());
 }
 
 Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
@@ -655,6 +683,10 @@ ScopeGuard InputSystem::SetHostInputFilter(HostInputFilter filter) {
       state->host_filter = {};
     }
   });
+}
+
+void InputSystem::SetTapGate(bool (*gate)()) {
+  state_->tap_gate.store(gate, std::memory_order_release);
 }
 
 void InputSystem::ReleaseUIBlock() {

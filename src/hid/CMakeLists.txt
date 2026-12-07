@@ -10,6 +10,7 @@ add_library(
   keyboard_mouse_pad.cpp
   keystroke.cpp
   merge.cpp
+  tap_strum.cpp
 )
 add_library(rexhid SHARED module_entry.cpp $<TARGET_OBJECTS:rexhid-objects>)
 add_library(rex::hid ALIAS rexhid)

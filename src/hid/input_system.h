@@ -44,6 +44,7 @@ class InputSystem final : public rex::hid::IInputSystem {
   void AcquireUIBlock() override;
   void ReleaseUIBlock() override;
   [[nodiscard]] ScopeGuard SetHostInputFilter(HostInputFilter filter) override;
+  void SetTapGate(bool (*gate)()) override;
   bool IsKeyDown(VirtualKey key) const override;
   bool IsAnyKeyDown() const override;
   KeyModifiers GetModifiers() const override;

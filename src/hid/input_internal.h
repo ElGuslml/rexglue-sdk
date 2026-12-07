@@ -26,6 +26,8 @@
 #include <rex/setting.h>
 #include <rex/types.h>
 
+#include "hid/tap_strum.h"
+
 namespace rex::hid::detail {
 
 inline constexpr u32 kMaxUsers = rex::hid::IInputSystem::kMaxUsers;
@@ -62,6 +64,7 @@ struct Device {
   bool counts = true;     /**< Counts as a connected pad of its user. */
   u16 seen_buttons = 0;   /**< The buttons down at the last read. */
   u32 ordinal = 0;
+  TapStrum tap; /**< The taps of its reads (hid.mnk_tap_target). */
 };
 
 /**

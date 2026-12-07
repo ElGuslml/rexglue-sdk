@@ -87,7 +87,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 42 | `c7fe68ab` | ported | codegen: non_volatile_vectors_as_local |
 | 43 | `6d68732f` | ported | xam: signin_ui_cancel |
 | 44 | `6be9f6b5` | ported | ui: install_content, a content package installed as the title's DLC |
-| 45 | `9e3bff50` | pending | mnk_tap_target: a control the keyboard pad presses as other keys are pressed |
+| 45 | `9e3bff50` | ported | mnk_tap_target: a control the keyboard pad presses as other keys are pressed |
 | 46 | `03219c2f` | pending | a guitar's whammy bar at rest until the guitar reports a position |
 | 47 | `57597ad0` | pending | profile_root and profile_name, a launcher's profiles |
 | 48 | `d3acf886` | pending | guitar_whammy_rest, 46's whammy rest only where a game asks |

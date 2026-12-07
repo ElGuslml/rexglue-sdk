@@ -13,8 +13,10 @@
 #include "input_harness.h"
 #include "../ui/ui_harness.h"
 
+#include <chrono>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -762,5 +764,83 @@ REX_TEST_CASE("a keyboard tap between two reads is a pad press", "[hid]") {
   app.Pump();
   CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
   CHECK(*input.TakePadPresses(0) == 0);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a keyboard tap source presses the tap target once its window ends", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  rex::hid::InputSettings& settings = input.GetSettings();
+  REQUIRE(settings.mnk_mode.Set(true));
+  REQUIRE(settings.mnk_tap_target.Set("dpad_down"));
+  REQUIRE(settings.mnk_tap_sources.Set("a,b"));
+  REQUIRE(settings.mnk_tap_window_ms.Set(20));
+  REQUIRE(settings.mnk_tap_hold_ms.Set(30));
+  REQUIRE(input.GetState(0).has_value());
+
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kSpace);
+  app.Pump();
+  // Within the window: A alone, the strum to come.
+  auto first = input.GetState(0);
+  REQUIRE(first.has_value());
+  CHECK((first->state.buttons & rex::hid::kPadA) != 0);
+  CHECK((first->state.buttons & rex::hid::kPadDPadDown) == 0);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  auto strum = input.GetState(0);
+  REQUIRE(strum.has_value());
+  CHECK((strum->state.buttons & (rex::hid::kPadA | rex::hid::kPadDPadDown)) ==
+        (rex::hid::kPadA | rex::hid::kPadDPadDown));
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  auto held = input.GetState(0);
+  REQUIRE(held.has_value());
+  CHECK((held->state.buttons & rex::hid::kPadDPadDown) == 0);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kSpace);
+  app.Pump();
+  app.Shutdown();
+}
+
+namespace {
+bool g_tap_gate_open = false;
+bool TapGate() {
+  return g_tap_gate_open;
+}
+}  // namespace
+
+REX_TEST_CASE("a closed tap gate leaves the keyboard's pad as it is", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  rex::hid::InputSettings& settings = input.GetSettings();
+  REQUIRE(settings.mnk_mode.Set(true));
+  REQUIRE(settings.mnk_tap_target.Set("dpad_down"));
+  REQUIRE(settings.mnk_tap_sources.Set("a"));
+  REQUIRE(settings.mnk_tap_window_ms.Set(0));
+  g_tap_gate_open = false;
+  input.SetTapGate(&TapGate);
+
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kSpace);
+  app.Pump();
+  auto closed = input.GetState(0);
+  REQUIRE(closed.has_value());
+  CHECK((closed->state.buttons & rex::hid::kPadDPadDown) == 0);
+  // Opened with A held: not a new press, no strum.
+  g_tap_gate_open = true;
+  auto opened = input.GetState(0);
+  REQUIRE(opened.has_value());
+  CHECK((opened->state.buttons & rex::hid::kPadDPadDown) == 0);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kSpace);
+  app.Pump();
+  REQUIRE(input.GetState(0).has_value());
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kSpace);
+  app.Pump();
+  auto pressed = input.GetState(0);
+  REQUIRE(pressed.has_value());
+  CHECK((pressed->state.buttons & rex::hid::kPadDPadDown) != 0);
+  input.SetTapGate(nullptr);
   app.Shutdown();
 }
