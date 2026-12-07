@@ -354,6 +354,34 @@ REX_TEST_CASE(
   // The party's key unregistered: every connection of it.
   CHECK(host.net->UnregisterKey(party) == 0);
   REQUIRE(WaitFor([&] { return b.net->GetConnectStatus(party_in_b) == kConnectLost; }));
+
+  // B's title lets the match go too, then joins a session with that key again: a new connection
+  // with an address of its own, while the old address stays lost (a title may still hold it for
+  // the dead connection).
+  CHECK(b.net->UnregisterInAddr(match_in_b) == 0);
+  u32 again = 0;
+  REQUIRE(b.net->XnAddrToInAddr(host_addr, match, &again) == 0);
+  CHECK(again != match_in_b);
+  CHECK(b.net->GetConnectStatus(again) == kConnectConnected);
+  CHECK(b.net->GetConnectStatus(match_in_b) == kConnectLost);
+  // Nothing is sent on the released address; the new one reaches the host, at a new address of B
+  // there too.
+  FakeSocket host_socket;
+  u16 port = 1000;
+  REQUIRE(host.net->Bind(&host_socket, &port));
+  const u8 data[] = {0, 1, 'x'};
+  b.net->SendTo(1000, match_in_b, 1000, data, sizeof(data));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  CHECK(host_socket.Count() == 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(2100));  // past kReopenAfter
+  CHECK(b.net->SendTo(1000, again, 1000, data, sizeof(data)) == static_cast<int>(sizeof(data)));
+  REQUIRE(WaitFor([&] { return host_socket.Count() == 1; }));
+  {
+    std::lock_guard lock(host_socket.mutex);
+    CHECK(host_socket.received[0].src_in_addr != b_match_in_host);
+  }
+  CHECK(host.net->GetConnectStatus(b_match_in_host) == kConnectLost);
+  host.net->Unbind(&host_socket, port);
   b.net->Stop();
   host.net->Stop();
 }

@@ -28,8 +28,8 @@ constexpr size_t kFlagsOffset = 6;
 constexpr u8 kFlagForwarded = 0x01;
 
 /**
- * Data on an association its peer closed reopens it only this long after the close: frames sent
- * just before the close may arrive after it.
+ * Data on an association its peer closed, or this title released, makes a new one only this long
+ * after: frames sent just before the close may arrive after it.
  */
 constexpr auto kReopenAfter = std::chrono::seconds(2);
 
@@ -453,13 +453,12 @@ void VirtualNet::OnFrame(const Endpoint& from, const u8* data, size_t size) {
       }
       KeyId xnkid;
       std::memcpy(xnkid.data(), kid, kXnKidSize);
-      const u32 in_addr = InAddrFor(src, xnkid);
-      Association& association = in_addrs_[in_addr];
-      if (association.closed && now - association.closed_at > kReopenAfter) {
-        // The peer's title uses it again (it joined the session anew).
-        association.closed = false;
-        REXXAM_INFO("online: {:016X} uses its connection in session {} again", src,
-                    Hex(xnkid.data(), xnkid.size()));
+      u32 in_addr = InAddrFor(src, xnkid);
+      const Association& association = in_addrs_[in_addr];
+      if ((association.closed && now - association.closed_at > kReopenAfter) ||
+          (association.released && now - association.released_at > kReopenAfter)) {
+        // The peer's title uses the key again (it joined the session anew): a new connection.
+        in_addr = Renew(src, xnkid);
       }
       it->second->Deliver(in_addr, src_port, data + r.at, r.Left());
       break;
@@ -718,7 +717,26 @@ u32 VirtualNet::XnAddrToInAddr(const XNADDR& addr, const u8* xnkid, u32* in_addr
   std::lock_guard lock(mutex_);
   PeerFor(id);
   *in_addr = InAddrFor(id, key);
+  if (in_addrs_[*in_addr].released) {
+    *in_addr = Renew(id, key);
+  }
   return 0;
+}
+
+u32 VirtualNet::Renew(u64 peer, const KeyId& xnkid) {
+  const auto known = association_in_addrs_.find({peer, xnkid});
+  if (known != association_in_addrs_.end()) {
+    Association& old = in_addrs_[known->second];
+    old.closed = true;
+    old.released = true;
+    old.close_sent = true;
+    association_in_addrs_.erase(known);
+  }
+  // A new address: the old one is still taken.
+  const u32 in_addr = InAddrFor(peer, xnkid);
+  REXXAM_INFO("online: a new connection with {:016X} in session {}", peer,
+              Hex(xnkid.data(), xnkid.size()));
+  return in_addr;
 }
 
 u32 VirtualNet::InAddrToXnAddr(u32 in_addr, XNADDR* addr, u8* xnkid) {
@@ -756,6 +774,10 @@ u32 VirtualNet::UnregisterInAddr(u32 in_addr) {
 }
 
 void VirtualNet::SendClose(Association& association) {
+  if (!association.released) {
+    association.released = true;
+    association.released_at = Clock::now();
+  }
   if (association.close_sent) {
     return;
   }
@@ -914,14 +936,16 @@ int VirtualNet::SendTo(u16 src_port, u32 dst_in_addr, u16 dst_port, const u8* da
     }
     return static_cast<int>(size);
   }
-  const auto found = in_addrs_.find(dst_in_addr);
-  if (found == in_addrs_.end()) {
+  const Association* association = AssociationByInAddr(dst_in_addr);
+  if (!association) {
     ++frames_dropped_;
     return -1;
   }
-  Association* association = &found->second;
-  // Used again: a later close is told anew.
-  association->close_sent = false;
+  if (association->released) {
+    // Unregistered by this title: XNet sends nothing more on it.
+    ++frames_dropped_;
+    return static_cast<int>(size);
+  }
   std::vector<u8> payload;
   payload.reserve(kXnKidSize + 4 + size);
   payload.insert(payload.end(), association->xnkid.begin(), association->xnkid.end());

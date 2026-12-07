@@ -313,11 +313,25 @@ class VirtualNet {
      */
     bool closed = false;
     Clock::time_point closed_at{};
-    /** Told to the peer since this title last sent on it. */
+    /** Told to the peer. */
     bool close_sent = false;
+    /**
+     * This title unregistered it: nothing more is sent on it, and its next XNetXnAddrToInAddr for
+     * the peer and key makes a new one.
+     */
+    bool released = false;
+    Clock::time_point released_at{};
   };
 
-  /** Tells the association's peer that this title closed it, once until it is used again. */
+  /**
+   * Makes a new association, with an IN_ADDR of its own, for the peer and key in place of one
+   * closed or released: XNet makes a new security association, and a title may still hold the old
+   * address for its dead connection (Guitar Hero: Metallica's host kept its connection to a friend
+   * that had left, and the friend's return reached it and never joined). The old IN_ADDR stays
+   * lost. Under mutex_.
+   */
+  u32 Renew(u64 peer, const KeyId& xnkid);
+  /** Releases the association and tells its peer that this title closed it, once. */
   void SendClose(Association& association);
 
   Peer& PeerFor(u64 id);
