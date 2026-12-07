@@ -165,6 +165,16 @@ void SessionService::TryDeliver() {
     deliver_ = false;
     gate_open_since_ = {};
     user_index = deliver_user_;
+    // The party gone while the title was not told yet (its gate closed or settling): the inviter
+    // deleted it (it left its online lobby, or the title) or left. Told now, the title would join
+    // nothing and say "the session is no longer available"; dropped, it stays where it is, as
+    // when its host leaves.
+    if (accepted_invite_ && !KnowsSession(accepted_invite_->info.xnkid)) {
+      REXXAM_INFO("online: {:016X}'s party (id {}) is gone, its invite is dropped",
+                  accepted_invite_->inviter, KidText(accepted_invite_->info.xnkid));
+      accepted_invite_.reset();
+      return;
+    }
   }
   if (gate) {
     REXXAM_INFO("online: the title is told of the invite now");
