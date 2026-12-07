@@ -74,6 +74,20 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
     PadState state;
   };
 
+  /**
+   * Watches a user's pad on each read by the title (GetState, and the pad keys of GetKeystroke),
+   * also while a UI block hides it from the title. Runs on the reading thread with the input lock
+   * held: it must not call back into the input system or wait for the UI thread.
+   *
+   * @param user Slot 0 to 3.
+   * @param state The pad as held, after deadzone and guide masking, before the block and the
+   *              buttons hidden from the title.
+   * @param blocked A UI block hides the pad from the title.
+   * @return True to take the read: the title gets the pad at rest, and the buttons held stay
+   *         hidden from it until released. Ignored while blocked.
+   */
+  using HostInputFilter = MoveOnlyFunction<bool(u32 user, const PadState& state, bool blocked)>;
+
   virtual InputSettings& GetSettings() = 0;
 
   /**
@@ -148,6 +162,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    * while a reading thread holds that lock and waits for the UI thread (the SDL driver's pump).
    */
   virtual void ReleaseUIBlock() = 0;
+
+  /**
+   * Lets a host UI watch the pads as the title reads them and take a read, such as the press that
+   * opens a prompt the title offers on a screen. One filter at a time.
+   *
+   * @param filter Called for each read, as HostInputFilter says.
+   * @return The guard, destroyed to remove the filter and wait for a call in progress.
+   */
+  [[nodiscard]] virtual ScopeGuard SetHostInputFilter(HostInputFilter filter) = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;
 

@@ -42,6 +42,7 @@
 #include "ui/overlay/bind_table.h"
 #include "ui/overlay/overlay_context.h"
 #include "ui/overlay/overlay_registry.h"
+#include "ui/quit_prompt.h"
 
 namespace rex::apu {
 class IAudioSystem;
@@ -118,6 +119,7 @@ struct UISystem::State {
   TitleInfo title_info;
   IAchievementRegistry* achievements = nullptr;
   u32 prompt_count = 0;
+  ui::QuitPrompt quit_prompt;
   std::mutex toast_mutex;
   std::unique_ptr<ui::AchievementToastDialog> toast;
   ScopeGuard toast_listener;

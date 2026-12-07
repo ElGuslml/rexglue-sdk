@@ -56,7 +56,8 @@ void LogMessage(MessageType type, std::string_view title, std::string_view body)
 
 }  // namespace
 
-UISystem::State::State(UISystem& owner_system) : owner(owner_system) {}
+UISystem::State::State(UISystem& owner_system)
+    : owner(owner_system), quit_prompt(owner_system, owner_system.GetSettings()) {}
 
 UISystem::State::~State() = default;
 
@@ -350,6 +351,7 @@ void UISystem::State::OpenWindow() {
   if (audio) {
     audio->SetFocused(focused.load());
   }
+  quit_prompt.Attach(input, registry, [this] { RequestClose(); });
 }
 
 void UISystem::State::CloseWindow() {
@@ -368,6 +370,7 @@ void UISystem::State::CloseWindow() {
       block_held.store(false);
     }
   }
+  quit_prompt.Detach();
   watches.clear();
   ReleaseToast();
   achievements = nullptr;
@@ -631,6 +634,22 @@ std::vector<platform::HostLocale> UISystem::GetPreferredLocales() {
     return {};
   }
   return s.driver->GetPreferredLocales();
+}
+
+void UISystem::OfferQuitPrompt() {
+  state_->quit_prompt.Offer();
+}
+
+void UISystem::SetQuitPromptCondition(MoveOnlyFunction<bool()> condition) {
+  state_->quit_prompt.SetCondition(std::move(condition));
+}
+
+void UISystem::SetQuitPromptLanguage(u32 xlanguage) {
+  state_->quit_prompt.SetLanguage(xlanguage);
+}
+
+bool UISystem::IsQuitPromptOpen() const {
+  return state_->quit_prompt.IsOpen();
 }
 
 void UISystem::State::SyncOverlayBlock() {

@@ -43,6 +43,7 @@ class InputSystem final : public rex::hid::IInputSystem {
       MoveOnlyFunction<void(u32 user, bool connected)> fn) override;
   void AcquireUIBlock() override;
   void ReleaseUIBlock() override;
+  [[nodiscard]] ScopeGuard SetHostInputFilter(HostInputFilter filter) override;
   bool IsKeyDown(VirtualKey key) const override;
   bool IsAnyKeyDown() const override;
   KeyModifiers GetModifiers() const override;

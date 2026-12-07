@@ -86,6 +86,10 @@ struct InputSystem::State {
    * dropped and the buttons held hidden from the title until released.
    */
   std::atomic<u32> release_pending{0};
+  /** Its own lock: the UI thread sets the filter, and must never wait for the input lock. */
+  std::mutex filter_mutex;
+  IInputSystem::HostInputFilter host_filter;
+  u64 host_filter_serial = 0;
 
   std::atomic<bool> focused{true};
   std::atomic<bool> captured{true};
@@ -292,7 +296,17 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
     return std::unexpected(raw.error());
   }
   rex::hid::PadState state = *raw;
+  bool taken = false;
+  {
+    std::lock_guard filter_lock(filter_mutex);
+    if (host_filter) {
+      taken = host_filter(user, *raw, blocked);
+    }
+  }
   if (blocked) {
+    state = {};
+  } else if (taken) {
+    consumed[user] |= raw->buttons;
     state = {};
   } else if (consumed[user] != 0) {
     consumed[user] &= state.buttons;
@@ -625,6 +639,22 @@ ScopeGuard InputSystem::OnConnectionChange(MoveOnlyFunction<void(u32 user, bool 
 void InputSystem::AcquireUIBlock() {
   state_->ui_blocks.fetch_add(1);
   state_->NotifyPointerListener();
+}
+
+ScopeGuard InputSystem::SetHostInputFilter(HostInputFilter filter) {
+  State* state = state_.get();
+  u64 serial = 0;
+  {
+    std::lock_guard lock(state->filter_mutex);
+    state->host_filter = std::move(filter);
+    serial = ++state->host_filter_serial;
+  }
+  return ScopeGuard([state, serial] {
+    std::lock_guard lock(state->filter_mutex);
+    if (state->host_filter_serial == serial) {
+      state->host_filter = {};
+    }
+  });
 }
 
 void InputSystem::ReleaseUIBlock() {

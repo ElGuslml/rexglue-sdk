@@ -76,8 +76,8 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 31 | `677ceef8` | pending: NativeXRenderer's driver | gpu: a renderer on its own thread holds the command processor's signals |
 | 32 | `886447c8` | ported | gpu: keep SharedMemory::RequestRanges' merged ranges between calls |
 | 33 | `8eae8122` | pending: NativeXRenderer's driver | gpu: count the guest's swaps, tell a renderer when one executes |
-| 34 | `894cc861` | pending | ui: quit prompt offered on the title screen; input: a host input filter |
-| 35 | `61ccef74` | pending | ui: quit prompt through a condition, language set by the game |
+| 34 | `894cc861` | ported | ui: quit prompt offered on the title screen; input: a host input filter |
+| 35 | `61ccef74` | ported | ui: quit prompt through a condition, language set by the game |
 | 36 | `5a61aaf0` | pending | input: gamepad_remap, a controller's buttons moved to other Xbox 360 controls |
 | 37 | `de85e581` | pending | ui: ImGui textures on request, Barlow and a common style for the SDK's dialogs |
 | 38 | `7818452f` | pending | achievements: toast and list in the dialogs' style, icons on any drawer, cache for launchers |

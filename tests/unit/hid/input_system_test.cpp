@@ -154,6 +154,69 @@ REX_TEST_CASE("keystrokes respect the UI block", "[hid]") {
   });
 }
 
+REX_TEST_CASE("a host input filter takes a read and hides the buttons held", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    bool take = false;
+    u16 seen = 0;
+    auto guard =
+        input.SetHostInputFilter([&](u32 user, const rex::hid::PadState& state, bool blocked) {
+          CHECK(user == 0);
+          CHECK_FALSE(blocked);
+          seen = state.buttons;
+          return take;
+        });
+    CHECK(input.GetState(0)->state.buttons == 0);
+
+    take = true;
+    g_fake[0].states[1] = Buttons(rex::hid::kPadB);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(seen == rex::hid::kPadB);
+
+    take = false;
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(seen == rex::hid::kPadB);
+    g_fake[0].states[1] = Buttons(0);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+
+    guard.Reset();
+    take = true;
+    seen = 0;
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(seen == 0);
+  });
+}
+
+REX_TEST_CASE("a host input filter sees the pad while a UI block is held", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    bool was_blocked = false;
+    u16 seen = 0;
+    auto guard = input.SetHostInputFilter([&](u32, const rex::hid::PadState& state, bool blocked) {
+      was_blocked = blocked;
+      seen = state.buttons;
+      return true;
+    });
+    input.AcquireUIBlock();
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(was_blocked);
+    CHECK(seen == rex::hid::kPadA);
+
+    guard.Reset();
+    input.ReleaseUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(0);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  });
+}
+
 REX_TEST_CASE("any user takes a keystroke from the user that has one", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};

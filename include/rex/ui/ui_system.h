@@ -142,6 +142,9 @@ class REX_UI_API UISettings final : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(f64, cursor_timeout, 0.0, "Seconds before an idle cursor hides, 0 never hides",
               Range{0.0, 3600.0});
+  REX_SETTING(bool, quit_prompt, true,
+              "Ask before quitting where the title offers it: B on a screen such as its title "
+              "screen opens a confirmation (A quits, B cancels)");
 };
 
 /**
@@ -152,7 +155,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 5)
+REX_DECLARE_INTERFACE(IUISystem, 6)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -314,6 +317,39 @@ REX_DECLARE_INTERFACE(IUISystem, 5)
 
   /** Cancels every open prompt. Any thread. */
   virtual void CancelPrompts() = 0;
+
+  /**
+   * Says the title shows a screen the player can quit from in this frame, such as its title
+   * screen: console games have no way to quit themselves, and on PC B there is the natural one. A
+   * press of B that begins while it is offered opens a dialog over the dimmed game, "Are you sure
+   * you want to quit the game?" in the title's language, which A or Enter accepts (the window
+   * closes, as with its close button) and B or Escape cancels. The title never sees those presses.
+   * Call it on every frame of that screen (a hook in the code that runs it). ui.quit_prompt false
+   * turns the dialog off. Any thread.
+   */
+  virtual void OfferQuitPrompt() = 0;
+
+  /**
+   * Offers the quit prompt whenever the condition returns true, for a title whose screens change
+   * on events rather than in code that runs every frame. It runs on the title's thread that reads
+   * the pads, when a press of B begins, with the input lock held: it reads the title's state and
+   * must not call back into the input system or the prompt. Works together with OfferQuitPrompt.
+   * Any thread.
+   *
+   * @param condition The test, or an empty function to remove it.
+   */
+  virtual void SetQuitPromptCondition(MoveOnlyFunction<bool()> condition) = 0;
+
+  /**
+   * Sets the quit prompt's language, for a title that asks for its language in its own menu.
+   * Any thread.
+   *
+   * @param xlanguage An XLanguage, or 0 for kernel.user_language (and the host's when that is 0).
+   */
+  virtual void SetQuitPromptLanguage(u32 xlanguage) = 0;
+
+  /** Reports whether the quit prompt is open or opening. Any thread. */
+  virtual bool IsQuitPromptOpen() const = 0;
 
   /**
    * @return The displays, empty when headless.
