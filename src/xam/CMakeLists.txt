@@ -40,6 +40,7 @@ set(REXXAM_SOURCES
     online/session_service.cpp
     online/steam_bridge.cpp
     online/udp_transport.cpp
+    online/upnp.cpp
     online/virtual_net.cpp
     online/virtual_socket.cpp
 )

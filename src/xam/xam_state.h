@@ -48,6 +48,9 @@ struct Endpoint;
 class SessionService;
 class SteamBridge;
 class VirtualNet;
+namespace upnp {
+class PortMapping;
+}  // namespace upnp
 }  // namespace online
 
 /** The launch request state that the XAM loader exports keep. */
@@ -140,7 +143,8 @@ class XAMState : public rex::NonCopyable {
 
   /**
    * Stops the virtual network: the title ends, and nothing it reaches (the title's objects, the
-   * notifications) is touched from the network's thread afterwards.
+   * notifications) is touched from the network's thread afterwards. The router's forwarding of
+   * the host's port is removed now, bounded by the router's answer.
    */
   void StopOnline();
 
@@ -290,6 +294,8 @@ class XAMState : public rex::NonCopyable {
    */
   std::unique_ptr<online::VirtualNet> online_net_;
   std::unique_ptr<online::SessionService> online_sessions_;
+  /** The host's port forwarded by its router (kernel.online_upnp), released when the title ends. */
+  std::unique_ptr<online::upnp::PortMapping> online_upnp_;
 };
 
 }  // namespace rex::xam

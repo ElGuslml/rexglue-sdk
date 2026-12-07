@@ -70,6 +70,12 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               "Steam runs in rexsteam.exe, next to the title, as app 480 (Spacewar), which Steam "
               "shows to the friends",
               kLockedInGame);
+  REX_SETTING(bool, online_upnp, true,
+              "Online play, hosting: ask the router (UPnP) to forward the UDP port (online_port) "
+              "to this PC while the title runs, so friends over the internet can join; nothing is "
+              "asked when the router's own internet address is private (carrier-grade NAT), which "
+              "the log says. Off: the port is forwarded by hand, or not at all",
+              kLockedInGame);
 
   KernelSettings();
 };

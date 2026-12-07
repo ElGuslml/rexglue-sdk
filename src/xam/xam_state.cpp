@@ -6,6 +6,7 @@
 
 #include <rex/assert.h>
 #include <rex/module.h>
+#include <rex/platform/file.h>
 #include <rex/logging/log_category.h>
 #include <rex/string/text.h>
 #include <rex/ui/ui_system.h>
@@ -16,6 +17,7 @@
 #include "xam/categories.h"
 #include "xam/online/session_service.h"
 #include "xam/online/steam_bridge.h"
+#include "xam/online/upnp.h"
 #include "xam/online/virtual_net.h"
 #include "xam/xam_module.h"
 
@@ -173,6 +175,12 @@ online::VirtualNet* XAMState::GetOnlineNet() {
   online_net_ = std::make_unique<online::VirtualNet>(user_profile_->GetOnlineXUID(), GetTitleID(),
                                                      std::move(transport));
   StartOnlineLocked(hub, steam);
+  // The host's port forwarded by its router while the title runs, for its friends over the
+  // internet.
+  if (!hub.IsValid() && settings.online_upnp && settings.online_upnp->Get()) {
+    online_upnp_ = std::make_unique<online::upnp::PortMapping>(
+        bound_port, rex::platform::GetExecutablePath().stem().string() + " online play");
+  }
   REXXAM_INFO("Online play: UDP port {}, {}; this title is {}.{}.{}.{} to its friends", bound_port,
               hub.IsValid() ? "joining " + hub.ToString() : std::string("hosting"),
               online_net_->GetSelfInAddr() >> 24, (online_net_->GetSelfInAddr() >> 16) & 0xFF,
@@ -233,15 +241,20 @@ void XAMState::SetInviteGate(std::function<bool()> gate) {
 
 void XAMState::StopOnline() {
   online::VirtualNet* net = nullptr;
+  online::upnp::PortMapping* upnp = nullptr;
   {
     // None made after the title ends.
     std::lock_guard lock(online_mutex_);
     online_started_ = true;
     net = online_net_.get();
+    upnp = online_upnp_.get();
   }
   // Outside the lock: the network's thread is joined, and the network lives until the state.
   if (net) {
     net->Stop();
+  }
+  if (upnp) {
+    upnp->Release();
   }
 }
 

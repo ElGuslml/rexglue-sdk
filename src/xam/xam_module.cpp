@@ -132,6 +132,11 @@ Result<void> XAMModule::Init() {
     return Err(online_steam.error());
   }
   found.online_steam = *online_steam;
+  auto online_upnp = FindSetting<bool>(*settings_, "kernel.online_upnp");
+  if (!online_upnp) {
+    return Err(online_upnp.error());
+  }
+  found.online_upnp = *online_upnp;
   g_settings = found;
   return {};
 }

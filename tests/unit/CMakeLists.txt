@@ -226,6 +226,7 @@ add_executable(
   xam/online_profile_test.cpp
   xam/session_service_test.cpp
   xam/steam_bridge_test.cpp
+  xam/upnp_test.cpp
   xam/virtual_net_test.cpp
   xam/virtual_socket_test.cpp
   kernel/thread_wait_test.cpp

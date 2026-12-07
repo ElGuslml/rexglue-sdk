@@ -53,6 +53,8 @@ struct XAMSettings {
   Setting<std::string>* online_host = nullptr;
   /** Online play through Steam, in the helper process rexsteam.exe. */
   Setting<bool>* online_steam = nullptr;
+  /** Online play, hosting: the router asked to forward the port (UPnP). */
+  Setting<bool>* online_upnp = nullptr;
 };
 
 /** Returns the settings the XAM exports read. */
