@@ -25,4 +25,12 @@ namespace rex::ui::sdl3 {
  */
 VirtualKey TranslateSDLScancode(SDL_Scancode scancode);
 
+/**
+ * Maps the scancode of a Shift, Ctrl or Alt key to its side's key (kLShift, kRShift, kLControl,
+ * kRControl, kLMenu, kRMenu).
+ *
+ * @return The side's key, or VirtualKey::kNone for any other key.
+ */
+VirtualKey TranslateSDLScancodeSide(SDL_Scancode scancode);
+
 }  // namespace rex::ui::sdl3

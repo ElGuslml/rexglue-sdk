@@ -280,7 +280,11 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
   void OnMotion(const InputEvent& event);
   void OnFocusLost();
   void SetKeyState(u16 key, bool down);
+  /** A key event's state: Shift, Ctrl and Alt by their side's key and either side's. */
+  void SetKeyEventState(const InputEvent& event, bool down);
   void LatchPresses(u16 key);
+  /** Holds Windows' Sticky Keys and Filter Keys shortcuts off while a Shift key plays a control. */
+  void HoldShortcutsLocked(bool hold);
   void PushKeystroke(const rex::hid::PadKeystroke& keystroke);
   bool IsPressed(size_t index) const;
 
@@ -289,6 +293,9 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
   const std::atomic<bool>& focused_;
   mutable std::mutex mutex_;
   std::array<std::vector<KeyChord>, kBindCount> binds_;
+  /** The modifier keys bound alone to a control, a bit per side (see keyboard_mouse_pad.cpp). */
+  u8 bare_modifiers_ = 0;
+  bool shortcuts_held_ = false;
   u32 bind_generation_ = 0;
   bool key_down_[256] = {};
   u16 pressed_ = 0;

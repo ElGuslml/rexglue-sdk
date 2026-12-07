@@ -280,6 +280,7 @@ struct SDL3UIDriver::State {
                                                           : InputEvent::Type::kKeyUp,
                  .key = virtual_key,
                  .modifiers = ToModifiers(event.key.mod),
+                 .side_key = TranslateSDLScancodeSide(event.key.scancode),
                  .repeat = event.key.repeat};
     Deliver(e);
   }

@@ -998,3 +998,40 @@ REX_TEST_CASE("a pad resting off centre does not take a shared user from the one
       },
       true);
 }
+
+REX_TEST_CASE("a modifier key bound alone plays its control and leaves the others", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_back", "LAlt"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_dpad_down", "Down"));
+  REQUIRE(input.GetState(0).has_value());
+  using rex::InputEvent;
+  using rex::VirtualKey;
+  // Left Alt held: Back, and Down still the D-pad (the left Alt is no modifier now).
+  rex::test_ui::DeliverKey(InputEvent::Type::kKeyDown, VirtualKey::kMenu, false,
+                           VirtualKey::kLMenu);
+  rex::test_ui::DeliverKey(InputEvent::Type::kKeyDown, VirtualKey::kDown);
+  app.Pump();
+  auto held = input.GetState(0);
+  REQUIRE(held.has_value());
+  CHECK((held->state.buttons & rex::hid::kPadBack) != 0);
+  CHECK((held->state.buttons & rex::hid::kPadDPadDown) != 0);
+  rex::test_ui::DeliverKey(InputEvent::Type::kKeyUp, VirtualKey::kMenu, false, VirtualKey::kLMenu);
+  app.Pump();
+  // The right Alt is still a modifier: Alt+Down is no bind.
+  rex::test_ui::DeliverKey(InputEvent::Type::kKeyDown, VirtualKey::kMenu, false,
+                           VirtualKey::kRMenu);
+  app.Pump();
+  auto right = input.GetState(0);
+  REQUIRE(right.has_value());
+  CHECK((right->state.buttons & rex::hid::kPadBack) == 0);
+  CHECK((right->state.buttons & rex::hid::kPadDPadDown) == 0);
+  rex::test_ui::DeliverKey(InputEvent::Type::kKeyUp, VirtualKey::kMenu, false, VirtualKey::kRMenu);
+  rex::test_ui::DeliverKey(InputEvent::Type::kKeyUp, VirtualKey::kDown);
+  app.Pump();
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_back", "Backspace"));
+  app.Shutdown();
+}

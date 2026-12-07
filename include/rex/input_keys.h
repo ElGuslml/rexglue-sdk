@@ -433,6 +433,11 @@ struct InputEvent {
   VirtualKey key = VirtualKey::kNone;
   /** The modifiers held for KeyDown and KeyUp. */
   KeyModifiers modifiers = KeyModifiers::kNone;
+  /**
+   * For Shift, Ctrl and Alt (key kShift, kControl or kMenu): the side's own key (kLShift,
+   * kRShift, kLControl, kRControl, kLMenu or kRMenu), kNone when the window cannot tell.
+   */
+  VirtualKey side_key = VirtualKey::kNone;
   /** True for an auto repeated KeyDown. */
   bool repeat = false;
   /** The code point of KeyChar. */

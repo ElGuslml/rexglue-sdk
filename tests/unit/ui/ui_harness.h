@@ -220,9 +220,10 @@ inline void Deliver(std::function<void(rex::ui::IUIEventListener&)> step) {
   g_ui.cv.notify_all();
 }
 
-inline void DeliverKey(InputEvent::Type type, VirtualKey key, bool repeat = false) {
+inline void DeliverKey(InputEvent::Type type, VirtualKey key, bool repeat = false,
+                       VirtualKey side_key = VirtualKey::kNone) {
   Deliver([=](rex::ui::IUIEventListener& listener) {
-    InputEvent event{.type = type, .key = key, .repeat = repeat};
+    InputEvent event{.type = type, .key = key, .side_key = side_key, .repeat = repeat};
     listener.OnInputEvent(event);
   });
 }

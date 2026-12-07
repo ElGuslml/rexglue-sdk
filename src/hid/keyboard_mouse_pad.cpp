@@ -11,13 +11,19 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <string>
 #include <ranges>
 #include <utility>
 
 #include <rex/logging/log_category.h>
+#include <rex/platform.h>
 #include <rex/hid/pad.h>
 
 #include "hid/input_internal.h"
+
+#if REX_PLATFORM_WIN32
+#include <windows.h>
+#endif
 
 namespace rex::hid::detail {
 
@@ -27,22 +33,53 @@ constexpr rex::hid::PadDeviceID kKeyboardMouseDevice = rex::hid::PadDeviceID{0x4
 constexpr size_t kMaxQueuedKeystrokes = 256;
 constexpr f64 kMouseBaseScale = 200.0;
 
-KeyModifiers HeldModifiers(const bool (&key_down)[256]) {
+/**
+ * Shift, Ctrl and Alt's six keys, a bit each in the mask of the ones bound alone. A modifier key
+ * bound alone ("LAlt", or "Alt" for either side: a music game's Star Power) is that control's key
+ * and no longer a modifier, for every bind: holding it leaves the other binds as they are, and a
+ * bind that needs it as a prefix works with the other side's key only.
+ */
+struct SideKey {
+  VirtualKey key;
+  VirtualKey either; /**< kShift, kControl or kMenu. */
+  u8 bit;
+  KeyModifiers modifier;
+  const char* name;
+};
+constexpr SideKey kSideKeys[] = {
+    {VirtualKey::kLShift, VirtualKey::kShift, 1u << 0, KeyModifiers::kShift, "LShift"},
+    {VirtualKey::kRShift, VirtualKey::kShift, 1u << 1, KeyModifiers::kShift, "RShift"},
+    {VirtualKey::kLControl, VirtualKey::kControl, 1u << 2, KeyModifiers::kCtrl, "LCtrl"},
+    {VirtualKey::kRControl, VirtualKey::kControl, 1u << 3, KeyModifiers::kCtrl, "RCtrl"},
+    {VirtualKey::kLMenu, VirtualKey::kMenu, 1u << 4, KeyModifiers::kAlt, "LAlt"},
+    {VirtualKey::kRMenu, VirtualKey::kMenu, 1u << 5, KeyModifiers::kAlt, "RAlt"},
+};
+constexpr u8 kSidesShift = 0x03;
+
+/** The side keys a key names: one for "LAlt", both for "Alt", none for another key. */
+u8 SideBits(VirtualKey key) {
+  u8 bits = 0;
+  for (const SideKey& side : kSideKeys) {
+    if (side.key == key || side.either == key) {
+      bits = static_cast<u8>(bits | side.bit);
+    }
+  }
+  return bits;
+}
+
+/** The modifiers held, leaving out the keys bound alone. */
+KeyModifiers HeldModifiers(const bool (&key_down)[256], u8 bare) {
   KeyModifiers mods = KeyModifiers::kNone;
-  if (key_down[std::to_underlying(VirtualKey::kShift)]) {
-    mods |= KeyModifiers::kShift;
-  }
-  if (key_down[std::to_underlying(VirtualKey::kControl)]) {
-    mods |= KeyModifiers::kCtrl;
-  }
-  if (key_down[std::to_underlying(VirtualKey::kMenu)]) {
-    mods |= KeyModifiers::kAlt;
+  for (const SideKey& side : kSideKeys) {
+    if (key_down[std::to_underlying(side.key)] && (bare & side.bit) == 0) {
+      mods |= side.modifier;
+    }
   }
   return mods;
 }
 
-bool IsBindPressed(const bool (&key_down)[256], const std::vector<KeyChord>& chords) {
-  const KeyModifiers live = HeldModifiers(key_down);
+bool IsBindPressed(const bool (&key_down)[256], const std::vector<KeyChord>& chords, u8 bare) {
+  const KeyModifiers live = HeldModifiers(key_down, bare);
   return std::ranges::any_of(chords, [&](const KeyChord& chord) {
     const u16 index = static_cast<u16>(chord.key);
     return chord.modifiers == live && index < 256 && key_down[index];
@@ -184,7 +221,45 @@ KeyboardMousePad::KeyboardMousePad(rex::hid::InputSettings& settings, hid::IBind
   RefreshBinds();
 }
 
-KeyboardMousePad::~KeyboardMousePad() = default;
+KeyboardMousePad::~KeyboardMousePad() {
+  std::lock_guard lock(mutex_);
+  HoldShortcutsLocked(false);
+}
+
+void KeyboardMousePad::HoldShortcutsLocked(bool hold) {
+  if (hold == shortcuts_held_) {
+    return;
+  }
+  shortcuts_held_ = hold;
+#if REX_PLATFORM_WIN32
+  // The settings as they were when they were taken, given back as they were; not saved to the
+  // user's profile.
+  static STICKYKEYS saved_sticky = {sizeof(STICKYKEYS), 0};
+  static FILTERKEYS saved_filter = {sizeof(FILTERKEYS), 0, 0, 0, 0, 0};
+  if (hold) {
+    SystemParametersInfoW(SPI_GETSTICKYKEYS, sizeof(saved_sticky), &saved_sticky, 0);
+    SystemParametersInfoW(SPI_GETFILTERKEYS, sizeof(saved_filter), &saved_filter, 0);
+    // Not while the feature is on: its user needs it.
+    if ((saved_sticky.dwFlags & SKF_STICKYKEYSON) == 0) {
+      STICKYKEYS off = saved_sticky;
+      off.dwFlags &= ~static_cast<DWORD>(SKF_HOTKEYACTIVE | SKF_CONFIRMHOTKEY);
+      SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof(off), &off, 0);
+    }
+    if ((saved_filter.dwFlags & FKF_FILTERKEYSON) == 0) {
+      FILTERKEYS off = saved_filter;
+      off.dwFlags &= ~static_cast<DWORD>(FKF_HOTKEYACTIVE | FKF_CONFIRMHOTKEY);
+      SystemParametersInfoW(SPI_SETFILTERKEYS, sizeof(off), &off, 0);
+    }
+    REXHID_INFO(
+        "Keyboard: a Shift key plays a control: Windows' Sticky Keys and Filter Keys shortcuts "
+        "held off");
+  } else {
+    SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof(saved_sticky), &saved_sticky, 0);
+    SystemParametersInfoW(SPI_SETFILTERKEYS, sizeof(saved_filter), &saved_filter, 0);
+    REXHID_INFO("Keyboard: Windows' Sticky Keys and Filter Keys shortcuts given back");
+  }
+#endif
+}
 
 void KeyboardMousePad::RefreshBinds() {
   for (const std::string& message : bindings_.TakeParseErrors()) {
@@ -203,8 +278,27 @@ void KeyboardMousePad::RefreshBinds() {
       }
     }
   }
+  // The modifier keys bound alone, a bit per side.
+  u8 bare = 0;
+  for (const std::vector<KeyChord>& chords : fresh) {
+    for (const KeyChord& chord : chords) {
+      if (chord.modifiers == KeyModifiers::kNone) {
+        bare = static_cast<u8>(bare | SideBits(chord.key));
+      }
+    }
+  }
   std::lock_guard lock(mutex_);
   binds_ = std::move(fresh);
+  if (bare != bare_modifiers_) {
+    bare_modifiers_ = bare;
+    std::string names;
+    for (const SideKey& side : kSideKeys) {
+      if ((bare & side.bit) != 0) {
+        names += (names.empty() ? "" : ", ") + std::string(side.name);
+      }
+    }
+    REXHID_INFO("Keyboard: modifier keys bound alone: {}", names.empty() ? "none" : names);
+  }
 }
 
 bool KeyboardMousePad::IsEnabled() const {
@@ -247,7 +341,7 @@ Result<rex::hid::PadCapabilities> KeyboardMousePad::GetDeviceCapabilities(
 }
 
 bool KeyboardMousePad::IsPressed(size_t index) const {
-  return IsBindPressed(key_down_, binds_[index]);
+  return IsBindPressed(key_down_, binds_[index], bare_modifiers_);
 }
 
 Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceID id) {
@@ -398,7 +492,7 @@ void KeyboardMousePad::SetKeyState(u16 key, bool down) {
 }
 
 void KeyboardMousePad::LatchPresses(u16 key) {
-  const KeyModifiers live = HeldModifiers(key_down_);
+  const KeyModifiers live = HeldModifiers(key_down_, bare_modifiers_);
   for (const auto& [index, bit] : kButtonBinds) {
     if (std::ranges::any_of(binds_[index], [&](const KeyChord& chord) {
           return static_cast<u16>(chord.key) == key && chord.modifiers == live;
@@ -434,10 +528,31 @@ void KeyboardMousePad::OnKey(const InputEvent& event, bool down) {
     PushKeystroke(keystroke);
     return;
   }
-  SetKeyState(static_cast<u16>(event.key), down);
+  // A Shift key bound alone: the system's shortcuts it would set off are held off while it plays.
+  HoldShortcutsLocked((bare_modifiers_ & kSidesShift) != 0);
+  SetKeyEventState(event, down);
   if (down && !event.repeat) {
     LatchPresses(static_cast<u16>(event.key));
+    if (event.side_key != VirtualKey::kNone) {
+      LatchPresses(static_cast<u16>(event.side_key));
+    }
   }
+}
+
+void KeyboardMousePad::SetKeyEventState(const InputEvent& event, bool down) {
+  // Shift, Ctrl and Alt: the side's key, and kShift, kControl or kMenu while either side is down.
+  // A window that cannot tell the side: the left one's.
+  const auto left = std::ranges::find_if(
+      kSideKeys, [&](const SideKey& side) { return side.either == event.key; });
+  if (left == std::end(kSideKeys)) {
+    SetKeyState(static_cast<u16>(event.key), down);
+    return;
+  }
+  const SideKey& right = left[1];
+  const VirtualKey side = event.side_key != VirtualKey::kNone ? event.side_key : left->key;
+  SetKeyState(static_cast<u16>(side), down);
+  SetKeyState(static_cast<u16>(event.key),
+              key_down_[std::to_underlying(left->key)] || key_down_[std::to_underlying(right.key)]);
 }
 
 void KeyboardMousePad::OnChar(const InputEvent& event) {
@@ -499,6 +614,7 @@ void KeyboardMousePad::OnMotion(const InputEvent& event) {
 void KeyboardMousePad::OnFocusLost() {
   pointer_lock_.store(false, std::memory_order_relaxed);
   std::lock_guard lock(mutex_);
+  HoldShortcutsLocked(false);
   std::memset(key_down_, 0, sizeof(key_down_));
   pressed_ = 0;
   mouse_dx_ = 0.0f;
