@@ -151,6 +151,10 @@ class REX_UI_API UISettings final : public SettingOwner {
   REX_SETTING(bool, quit_prompt, true,
               "Ask before quitting where the title offers it: B on a screen such as its title "
               "screen opens a confirmation (A quits, B cancels)");
+  REX_SETTING(
+      bool, virtual_keyboard, true,
+      "The text a title asks for (XamShowKeyboardUI: a name) on an on-screen keyboard typed with "
+      "the controller (or the keyboard and mouse); false: a text box for the keyboard only");
 };
 
 /**

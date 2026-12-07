@@ -119,7 +119,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * reads neutral. Without focus the pads read neutral unless background_input is on.
  * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 14)
+REX_DECLARE_INTERFACE(IInputSystem, 15)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -167,6 +167,16 @@ REX_DECLARE_INTERFACE(IInputSystem, 14)
    * @return The button bits of PadButton, or kNotFound when no pad is assigned to the user.
    */
   [[nodiscard]] virtual Result<u16> TakePadPresses(u32 user) = 0;
+
+  /**
+   * Reads a user's controllers for a host dialog that the player drives with them (the on-screen
+   * keyboard): their states merged, while a UI block hides them from the title too, and without the
+   * keyboard and mouse source's pad (its keys are typed there) or the idle pad.
+   *
+   * @param user Slot 0 to 3.
+   * @return The merged state, or kNotFound when the user has no controller.
+   */
+  [[nodiscard]] virtual Result<PadState> GetStateForUI(u32 user) = 0;
 
   /**
    * Returns the capabilities of a user's pad, with the guide bit cleared when guide_button is off,

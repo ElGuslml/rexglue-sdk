@@ -656,6 +656,10 @@ REX_TEST_CASE("a prompt pending at Shutdown completes cancelled", "[ui]") {
 
 REX_TEST_CASE("a text prompt returns the accepted text", "[ui]") {
   UIApp app;
+  // The text box; the on-screen keyboard has a test of its own.
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().virtual_keyboard.SetText(rex::SettingLayer::kTitle, "false"));
+  };
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
   NullRenderer renderer;
@@ -677,6 +681,74 @@ REX_TEST_CASE("a text prompt returns the accepted text", "[ui]") {
   CHECK_FALSE(answer.canceled);
   CHECK(answer.button == 0);
   CHECK(answer.text == "abc");
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the on-screen keyboard takes typed text and Enter after its grace", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  int calls = 0;
+  rex::ui::PromptResult answer;
+  ui.ShowPrompt({.title = "Name", .text_input = true, .default_text = "ab"},
+                [&](rex::ui::PromptResult result) {
+                  ++calls;
+                  answer = std::move(result);
+                });
+  Frames(app, ui, renderer, 2);
+  REQUIRE(ui.HasDialogs());
+  // A key still held from the title's own menu is not taken for the first 200 ms.
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kReturn);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kReturn);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  CHECK(calls == 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::Deliver([](rex::ui::IUIEventListener& listener) {
+    rex::InputEvent event{.type = rex::InputEvent::Type::kKeyChar, .character = u'c'};
+    listener.OnInputEvent(event);
+  });
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kReturn);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kReturn);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  REQUIRE(calls == 1);
+  CHECK_FALSE(answer.canceled);
+  CHECK(answer.text == "abc");
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the on-screen keyboard cancels on Escape", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  int calls = 0;
+  rex::ui::PromptResult answer;
+  ui.ShowPrompt({.title = "Name", .text_input = true, .default_text = "ab"},
+                [&](rex::ui::PromptResult result) {
+                  ++calls;
+                  answer = std::move(result);
+                });
+  Frames(app, ui, renderer, 2);
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kEscape);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kEscape);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  REQUIRE(calls == 1);
+  CHECK(answer.canceled);
   app.Shutdown();
 }
 

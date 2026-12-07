@@ -29,6 +29,7 @@
 #include "ui/overlay/console/model.h"
 #include "ui/overlay/console_host.h"
 #include "ui/overlay/overlay_registry.h"
+#include "ui/keyboard_prompt.h"
 #include "ui/prompt.h"
 #include "ui/ui_state.h"
 #include "ui/video_mode.h"
@@ -612,14 +613,20 @@ void UISystem::ShowPrompt(ui::PromptConfig config, MoveOnlyFunction<void(ui::Pro
     }
     ++st.prompt_count;
     st.SyncOverlayBlock();
-    st.imgui->AddDialog(std::make_unique<ui::PromptDialog>(
-        std::move(config),
-        ui::PromptDone([this, done = std::move(done)](ui::PromptResult r) mutable {
-          done(std::move(r));
-          State& inner = *state_;
-          --inner.prompt_count;
-          inner.SyncOverlayBlock();
-        })));
+    ui::PromptDone finish([this, done = std::move(done)](ui::PromptResult r) mutable {
+      done(std::move(r));
+      State& inner = *state_;
+      --inner.prompt_count;
+      inner.SyncOverlayBlock();
+    });
+    // The text a title asks for on the on-screen keyboard (ui.virtual_keyboard), typed with the
+    // controller while the prompt's UI block hides it from the title.
+    if (config.text_input && settings_.virtual_keyboard.Get()) {
+      st.imgui->AddDialog(std::make_unique<ui::KeyboardPromptDialog>(
+          *this, st.input, std::move(config), std::move(finish)));
+    } else {
+      st.imgui->AddDialog(std::make_unique<ui::PromptDialog>(std::move(config), std::move(finish)));
+    }
   });
 }
 

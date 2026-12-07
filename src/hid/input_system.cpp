@@ -852,6 +852,42 @@ Result<u16> InputSystem::TakePadPresses(u32 user) {
   return result;
 }
 
+Result<rex::hid::PadState> InputSystem::GetStateForUI(u32 user) {
+  State& state = *state_;
+  std::vector<ConnectionEvent> events;
+  Result<rex::hid::PadState> result = std::unexpected(NotFound("the user has no controller"));
+  {
+    std::lock_guard lock(state.mutex);
+    if (state.started && user < detail::kMaxUsers) {
+      state.RefreshDevicesLocked(events);
+      rex::hid::PadState merged;
+      bool any = false;
+      for (const detail::DeviceKey& key : state.users[user]) {
+        // Not the keyboard and mouse source's pad (the dialog types its keys) nor the idle pad.
+        const detail::Device* device = state.FindDeviceLocked(key);
+        if (!device || device->synthetic) {
+          continue;
+        }
+        auto read = state.sources[key.source]->GetDeviceState(key.id);
+        if (!read) {
+          continue;
+        }
+        if (any) {
+          detail::MergeInto(merged, *read);
+        } else {
+          merged = *read;
+          any = true;
+        }
+      }
+      if (any) {
+        result = merged;
+      }
+    }
+  }
+  state.Fire(events);
+  return result;
+}
+
 Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
   State& state = *state_;
   std::vector<ConnectionEvent> events;

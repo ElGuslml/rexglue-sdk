@@ -156,6 +156,23 @@ REX_TEST_CASE("keystrokes respect the UI block", "[hid]") {
   });
 }
 
+REX_TEST_CASE("a dialog reads the user's own pad through the UI block", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    // The idle pad is no controller.
+    CHECK_FALSE(input.GetStateForUI(0).has_value());
+    g_fake[0].devices = {MakePad(1, 0)};
+    ++g_fake[0].revision;
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    input.AcquireUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    auto read = input.GetStateForUI(0);
+    REQUIRE(read.has_value());
+    CHECK(read->buttons == rex::hid::kPadA);
+    CHECK_FALSE(input.GetStateForUI(1).has_value());
+    input.ReleaseUIBlock();
+  });
+}
+
 REX_TEST_CASE("a host input filter takes a read and hides the buttons held", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};

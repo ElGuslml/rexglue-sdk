@@ -16,6 +16,7 @@ add_library(
   overlay/image_decode.cpp
   overlay/overlay_registry.cpp
   overlay/settings_overlay.cpp
+  keyboard_prompt.cpp
   prompt.cpp
   quit_prompt.cpp
   style.cpp

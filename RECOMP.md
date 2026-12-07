@@ -171,7 +171,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 125 | `a9a11b99` | ported (with 112) | Input: the keyboard's pad on Guitar Hero III's controller layout too |
 | 126 | `9c636cf5` | ported (with 112) | Input: the keyboard on GH III's layout also when it is reported as a gamepad |
 | 127 | `4e91e3a8` | pending | Filesystem: game data overlays |
-| 128 | `ad3d1941` | pending | XAM: an on-screen keyboard for XamShowKeyboardUI |
+| 128 | `ad3d1941` | ported | XAM: an on-screen keyboard for XamShowKeyboardUI |
 | 129 | `cab9dfc7` | ported (with 80) | Content: downloadable content read in place also takes saved games |
 | 130 | `da8ab544` | ported | XAM: XNetRandom returns random bytes |
 | 131 | `411cbe3a` | ported (with 55) | Audio: a USB microphone's backlog kept at least 40 ms |

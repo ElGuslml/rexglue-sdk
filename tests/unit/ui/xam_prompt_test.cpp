@@ -262,6 +262,9 @@ REX_TEST_CASE("xam keyboard prompt returns typed text", "[ui][xam]") {
     finished = true;
   });
   WaitForDialog(fixture);
+  // The on-screen keyboard (ui.virtual_keyboard) takes no key for its first 200 ms.
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  Frames(fixture, 2);
   Type(fixture, u'h');
   Type(fixture, u'i');
   Press(fixture, rex::VirtualKey::kReturn);
