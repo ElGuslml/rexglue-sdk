@@ -391,3 +391,37 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.guitar_whammy_rest keeps a guitar's 
   driver->Shutdown();
   context.RunPosted();
 }
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "sdl3 hid.sdl.gamepad_device_remap remaps one controller after its type",
+                     "[hid][sdl3]") {
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  SetRemap("*:a=east");
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  {
+    VirtualPad pad(*driver, context);
+    char guid[33];
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad.instance), guid, sizeof(guid));
+    // The controller's own section, after the '*' one: A back on South, B on North, Y off.
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_device_remap",
+                                   std::string("nobody:a=west;") + guid + ":a=south,b=north,y="));
+    const auto buttons = [&] {
+      auto state = driver->GetDeviceState(pad.id);
+      REQUIRE(state.has_value());
+      return state->buttons;
+    };
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    CHECK(buttons() == rex::hid::kPadA);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_NORTH, true));
+    CHECK(buttons() == rex::hid::kPadB);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_NORTH, false));
+  }
+  SetRemap("");
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_device_remap", ""));
+  driver->Shutdown();
+  context.RunPosted();
+}

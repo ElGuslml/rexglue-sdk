@@ -43,6 +43,11 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
       "west north lb rb lt rt ls rs start back guide dpup dpdown dpleft dpright misc1-6 "
       "paddle1-4 touchpad, alternatives joined by '|', none to take the control off. Empty: "
       "the standard layout. Example: 'ps5:a=east,b=south'");
+  REX_SETTING(std::string, gamepad_device_remap, "",
+              "As gamepad_remap, for particular controllers, applied after it: sections "
+              "'controller:control=input,...' joined by ';', a controller named by its serial "
+              "number or else its GUID (as the log's GamepadAdded lines give them). A launcher "
+              "writes it");
   REX_SETTING(
       bool, guitar_whammy_rest, false,
       "A guitar's whammy bar (the right stick's X axis) is at rest, -32768, until the "
@@ -69,6 +74,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   std::shared_ptr<State> state_;
   ScopeGuard remap_watch_;
   ScopeGuard whammy_watch_;
+  ScopeGuard device_remap_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {

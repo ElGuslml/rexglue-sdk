@@ -12,6 +12,7 @@
 #include "hid/sdl3/sdl3_input_driver.h"
 
 #include <algorithm>
+#include <optional>
 #include <array>
 #include <atomic>
 #include <cctype>
@@ -171,13 +172,46 @@ bool EqualsCI(std::string_view a, std::string_view b) {
   });
 }
 
+/** Moves the controls a section lists ("control=input|input,...") onto their inputs. */
+void ApplySection(std::string_view entries, RemapSources& sources) {
+  ForEachPiece(entries, ',', [&](std::string_view entry) {
+    const size_t equals = entry.find('=');
+    if (entry.empty() || equals == std::string_view::npos) {
+      return;
+    }
+    const std::string_view control = Trim(entry.substr(0, equals));
+    const auto found = std::ranges::find_if(
+        kControlNames, [&](std::string_view name) { return EqualsCI(control, name); });
+    if (found == kControlNames.end()) {
+      REXHID_WARN("hid.sdl.gamepad_remap: unknown control '{}'", control);
+      return;
+    }
+    u64 mask = 0;
+    ForEachPiece(entry.substr(equals + 1), '|', [&](std::string_view input) {
+      if (input.empty()) {
+        return;  // "a=": the control is not on the controller at all.
+      }
+      const auto name = std::ranges::find_if(
+          kInputNames, [&](const InputName& known) { return EqualsCI(input, known.name); });
+      if (name == std::end(kInputNames)) {
+        REXHID_WARN("hid.sdl.gamepad_remap: unknown input '{}'", input);
+        return;
+      }
+      mask |= Bit(name->input);
+    });
+    sources[static_cast<size_t>(found - kControlNames.begin())] = mask;
+  });
+}
+
 /**
- * The sources of each control for a controller of a type: the standard layout, then the '*'
- * sections of the remap, then the sections for the type.
+ * The sources of each control for a controller: the standard layout, then the '*' sections of the
+ * remap, then the sections for its type, then hid.sdl.gamepad_device_remap's section for this
+ * controller (its serial number's, else its GUID's).
  *
  * @param changes Receives what differs from the standard layout, empty when nothing does.
  */
-RemapSources RemapFor(SDL_GamepadType type, std::string_view text, std::string& changes) {
+RemapSources RemapFor(SDL_GamepadType type, std::string_view text, std::string_view serial,
+                      std::string_view guid, std::string_view device_text, std::string& changes) {
   RemapSources sources = kDefaultSources;
   const char* type_name = SDL_GetGamepadStringForType(type);
   for (const bool any_type : {true, false}) {
@@ -189,37 +223,29 @@ RemapSources RemapFor(SDL_GamepadType type, std::string_view text, std::string& 
       const std::string_view section_type = Trim(section.substr(0, colon));
       const bool match =
           any_type ? section_type == "*" : (type_name && EqualsCI(section_type, type_name));
-      if (!match) {
-        return;
+      if (match) {
+        ApplySection(section.substr(colon + 1), sources);
       }
-      ForEachPiece(section.substr(colon + 1), ',', [&](std::string_view entry) {
-        const size_t equals = entry.find('=');
-        if (entry.empty() || equals == std::string_view::npos) {
-          return;
-        }
-        const std::string_view control = Trim(entry.substr(0, equals));
-        const auto found = std::ranges::find_if(
-            kControlNames, [&](std::string_view name) { return EqualsCI(control, name); });
-        if (found == kControlNames.end()) {
-          REXHID_WARN("hid.sdl.gamepad_remap: unknown control '{}'", control);
-          return;
-        }
-        u64 mask = 0;
-        ForEachPiece(entry.substr(equals + 1), '|', [&](std::string_view input) {
-          if (input.empty()) {
-            return;  // "a=": the control is not on the controller at all.
-          }
-          const auto name = std::ranges::find_if(
-              kInputNames, [&](const InputName& known) { return EqualsCI(input, known.name); });
-          if (name == std::end(kInputNames)) {
-            REXHID_WARN("hid.sdl.gamepad_remap: unknown input '{}'", input);
-            return;
-          }
-          mask |= Bit(name->input);
-        });
-        sources[static_cast<size_t>(found - kControlNames.begin())] = mask;
-      });
     });
+  }
+  // A controller's name is cut at its section's last ':' (the entries have none; a serial number
+  // may).
+  std::optional<std::string_view> by_serial;
+  std::optional<std::string_view> by_guid;
+  ForEachPiece(device_text, ';', [&](std::string_view section) {
+    const size_t colon = section.rfind(':');
+    if (colon == std::string_view::npos) {
+      return;
+    }
+    const std::string_view controller = Trim(section.substr(0, colon));
+    if (!serial.empty() && EqualsCI(controller, serial)) {
+      by_serial = section.substr(colon + 1);
+    } else if (!guid.empty() && EqualsCI(controller, guid)) {
+      by_guid = section.substr(colon + 1);
+    }
+  });
+  if (by_serial || by_guid) {
+    ApplySection(by_serial ? *by_serial : *by_guid, sources);
   }
   for (size_t control = 0; control < kRemapControls; ++control) {
     if (sources[control] == kDefaultSources[control]) {
@@ -385,6 +411,8 @@ struct SDL3InputDriver::State {
   /** hid.sdl.gamepad_remap, set by its watch on the writing thread. */
   std::mutex remap_mutex;
   std::string remap_text;
+  /** hid.sdl.gamepad_device_remap, set by its watch on the writing thread. */
+  std::string device_remap_text;
   std::atomic<bool> remap_changed{false};
 
   static bool EventWatch(void* userdata, SDL_Event* event);
@@ -448,13 +476,19 @@ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
 
 void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
   std::string text;
+  std::string device_text;
   {
     std::lock_guard<std::mutex> remap_guard(remap_mutex);
     text = remap_text;
+    device_text = device_remap_text;
   }
   const SDL_GamepadType type = SDL_GetGamepadType(controller.sdl);
+  const char* serial = SDL_GetGamepadSerial(controller.sdl);
+  char guid[33] = {};
+  SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(controller.sdl)), guid, sizeof(guid));
   std::string changes;
-  const RemapSources sources = RemapFor(type, text, changes);
+  const RemapSources sources =
+      RemapFor(type, text, serial ? serial : "", guid, device_text, changes);
   if (sources != controller.sources && !changes.empty()) {
     const char* type_name = SDL_GetGamepadStringForType(type);
     REXHID_INFO("SDL: hid.sdl.gamepad_remap for \"{}\" ({}): {}",
@@ -697,6 +731,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     }
     state->remap_changed = true;
   });
+  device_remap_watch_ = gamepad_device_remap.Bind([state = state_](const std::string& text) {
+    {
+      std::lock_guard<std::mutex> guard(state->remap_mutex);
+      state->device_remap_text = text;
+    }
+    state->remap_changed = true;
+  });
   whammy_watch_ = guitar_whammy_rest.Bind([state = state_](const bool& rest) {
     state->guitar_whammy_rest.store(rest, std::memory_order_relaxed);
   });
@@ -749,6 +790,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     state_->running = false;
     remap_watch_.Reset();
     whammy_watch_.Reset();
+    device_remap_watch_.Reset();
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
@@ -763,6 +805,7 @@ void SDL3InputDriver::Shutdown() {
   state_->running = false;
   remap_watch_.Reset();
   whammy_watch_.Reset();
+  device_remap_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {
