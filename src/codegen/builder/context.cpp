@@ -245,8 +245,15 @@ void BuilderContext::EmitCallToFunction(const FunctionNode& target_fn) {
   const auto& name = target_fn.GetName();
 
   if (target_fn.GetMillicode()) {
-    if (CanLocalizeNonVolatiles())
+    if (CanLocalizeNonVolatiles()) {
+      // Nothing else to save or restore: the registers are local variables. __savegprlr_N's last
+      // store still matters: it puts the return address (r12, from mflr) in the frame's LR slot,
+      // where the guest's stack walks read it (a caller's caller, a crash handler).
+      if (target_fn.GetMillicode()->type == MillicodeType::kGPRSave) {
+        Println("\tREX_STACK_STORE_U32({}.u32 + -8, {}.u32);", R(1), R(12));
+      }
       return;
+    }
     for (size_t i : {11, 12}) {
       if (locals.r[i])
         Println("\tctx.r{} = r{};", i, i);

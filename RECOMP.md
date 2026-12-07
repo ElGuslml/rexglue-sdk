@@ -62,7 +62,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 19 | `21744e65` | dropped: no project uses it | gpu: d3d12: keep color resolves as host render target copies (lazy resolves) |
 | 20 | `8a616de8` | ported | gpu: pair occlusion query ends with the active begin |
 | 21 | `26a59569` | ported | gpu: sample cube maps at a LOD computed in the SPIR-V shader |
-| 22 | `8443c9ea` | pending | codegen: keep the return address in the frame when eliding __savegprlr |
+| 22 | `8443c9ea` | ported | codegen: keep the return address in the frame when eliding __savegprlr |
 | 23 | `698f896a` | pending | gpu: poll WAIT_REG_MEM every 100 us, not every millisecond |
 | 24 | `63082119` | pending | cmake: stage the runtime DLLs and GPU plugins on every build |
 | 25 | `bdafbcab` | pending | codegen: keep a share_registers function's registers across calls |
