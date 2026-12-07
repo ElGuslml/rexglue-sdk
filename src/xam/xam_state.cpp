@@ -211,6 +211,7 @@ void XAMState::StartOnlineLocked(const online::Endpoint& hub, online::SteamBridg
           answer(false);
         }
       });
+  online_sessions_->SetInviteGate(invite_gate_);
   // The Steam friends and invites, before the network's thread polls the bridge.
   if (steam) {
     steam->Attach(online_net_.get(), online_sessions_.get());
@@ -219,6 +220,14 @@ void XAMState::StartOnlineLocked(const online::Endpoint& hub, online::SteamBridg
   if (steam) {
     steam->Start(GetTitleID(), online::VirtualNet::kProtocolVersion, user_profile_->GetOnlineXUID(),
                  user_profile_->GetName());
+  }
+}
+
+void XAMState::SetInviteGate(std::function<bool()> gate) {
+  std::lock_guard lock(online_mutex_);
+  invite_gate_ = gate;
+  if (online_sessions_) {
+    online_sessions_->SetInviteGate(std::move(gate));
   }
 }
 

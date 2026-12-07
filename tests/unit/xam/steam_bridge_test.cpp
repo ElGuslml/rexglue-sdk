@@ -290,9 +290,9 @@ struct Game {
   }
   FakeBackend backend;
   SteamBridge* bridge = nullptr;
-  /** Destroyed after the network, whose thread calls it. */
-  std::unique_ptr<SessionService> sessions;
+  /** The network outlives its sessions, which unhook from it; its thread stops first. */
   std::unique_ptr<VirtualNet> net;
+  std::unique_ptr<SessionService> sessions;
   std::thread helper;
   std::atomic<bool> stop_helper = false;
   std::atomic<int> invites = 0;

@@ -19,6 +19,7 @@
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/xam/language.h>
+#include <rex/xam/online.h>
 #include <rex/xam/title_lifecycle.h>
 
 #include "xam/categories.h"
@@ -64,11 +65,14 @@ const XAMSettings& GetXAMSettings();
  */
 bool IsGuestUser(u32 user_index);
 
-/** The XAM module. It serves the title events, the title managers and the language detection. */
+/**
+ * The XAM module. It serves the title events, the title managers, the language detection and what
+ * the app tells online play.
+ */
 class XAMModule final : public IModule {
  public:
   REX_MODULE_SERVES(::rex::xam::IXAMTitleLifecycle, ::rex::xam::IXAMTitleServices,
-                    ::rex::xam::IXAMLanguage, ::rex::xam::IXAMExports)
+                    ::rex::xam::IXAMLanguage, ::rex::xam::IXAMExports, ::rex::xam::IXAMOnline)
 
   std::string_view GetName() const override;
   std::span<const InterfaceType> GetRequiredInterfaces() const override;

@@ -19,6 +19,9 @@
 #include <utility>
 #include <vector>
 
+#include <rex/module.h>
+#include <rex/utility.h>
+#include <rex/xam/online.h>
 #include <rex/xam/user_profile.h>
 
 #include "kernel/kernel_fixture.h"
@@ -438,5 +441,81 @@ REX_TEST_CASE("Online play: XFriendsCreateEnumerator lists a friend and XInviteS
     for (u32 i = 0; i < kXnKidSize; ++i) {
       CHECK(invite->info.xnkid[i] == c.Load8(info + i));
     }
+  });
+}
+
+REX_TEST_CASE("Online play: an invite is told to the title once its gate has been open a second",
+              "[xam][online]") {
+  Player host(0x0009000000000701ull, "Host");
+  Player friend_(0x0009000000000702ull, "Friend");
+  host.net->Start({});
+  friend_.net->Start(host.endpoint);
+  REQUIRE(WaitFor([&] { return friend_.net->GetHub() == host.net->GetSelf(); }));
+  std::atomic<bool> open = false;
+  friend_.sessions->SetInviteGate([&] { return open.load(); });
+
+  SessionInfo party_info, own_info;
+  u64 nonce = 0;
+  host.sessions->Create(0x1000, kParty, 0, 8, 0, &party_info, &nonce);
+  REQUIRE(WaitFor([&] { return friend_.sessions->FindById(party_info.xnkid).has_value(); }));
+  friend_.sessions->Create(0x3000, kParty, 0, 8, 0, &own_info, &nonce);
+  // Accepted (the hub's party), not told while the title loads.
+  REQUIRE(WaitFor([&] { return friend_.sessions->GetAcceptedInvite().has_value(); }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK(friend_.invites == 0);
+  const auto opened = std::chrono::steady_clock::now();
+  open = true;
+  REQUIRE(WaitFor([&] { return friend_.invites == 1; }));
+  CHECK(std::chrono::steady_clock::now() - opened >= SessionService::kInviteGateSettle);
+}
+
+REX_TEST_CASE("Online play: the app's invite gate (IXAMOnline) holds the title's notification",
+              "[xam][online]") {
+  KernelFixture fixture;
+  rex::xam::IXAMOnline* online = REX_INTERFACE(rex::xam::IXAMOnline);
+  REQUIRE(online != nullptr);
+  std::atomic<bool> open = false;
+  // Set before the title's network is made, as an app sets it at its start; the module may
+  // outlive the test.
+  online->SetInviteGate([&open] { return open.load(); });
+  const rex::ScopeGuard reset([online] { online->SetInviteGate({}); });
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& xam = rex::xam::CurrentXAM();
+    xam.GetUserProfile().SetName("Friend");
+    xam.GetUserProfile().SignInOnline({}, "0009000000ABCDEF");
+    u16 port = 0;
+    auto transport = CreateUdpTransport(0, &port, kLoopback);
+    REQUIRE(transport);
+    xam.SetOnlineNet(
+        std::make_unique<VirtualNet>(0x0009000000ABCDEFull, kTitle, std::move(transport)));
+    // The player accepts (no UI here to ask).
+    xam.GetOnlineSessions()->SetInvitePrompt(
+        [](const std::string&, std::function<void(bool)> answer) { answer(true); });
+    const u32 listener = c.XAM("XamNotifyCreateListener", {~0ull, 0});
+    REQUIRE(listener != 0);
+    const u32 id_ptr = c.Alloc(4);
+    const u32 param_ptr = c.Alloc(4);
+    constexpr u32 kInviteAccepted = 0x02000002;
+
+    // A friend joins this title, opens its party and invites the title.
+    Player host(0x0009000000000801ull, "Host");
+    host.net->Start(Endpoint::Udp(kLoopback, port));
+    REQUIRE(WaitFor([&] { return host.net->GetHub() == 0x0009000000ABCDEFull; }));
+    SessionInfo party_info;
+    u64 nonce = 0;
+    host.sessions->Create(0x1000, kParty, 0, 8, 0, &party_info, &nonce);
+    REQUIRE(host.sessions->SendInvite(0x0009000000ABCDEFull));
+    REQUIRE(WaitFor([&] { return xam.GetOnlineSessions()->GetAcceptedInvite().has_value(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(c.XAM("XNotifyGetNext", {listener, kInviteAccepted, id_ptr, param_ptr}) == 0);
+
+    // The gate opens: told a second later.
+    open = true;
+    REQUIRE(WaitFor([&] {
+      return c.XAM("XNotifyGetNext", {listener, kInviteAccepted, id_ptr, param_ptr}) == 1;
+    }));
+    CHECK(c.Load32(id_ptr) == kInviteAccepted);
+    CHECK(c.Kernel("NtClose", {listener}) == 0);
+    host.net->Stop();
   });
 }

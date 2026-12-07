@@ -324,3 +324,36 @@ REX_TEST_CASE("Online play: a peer of another title is refused", "[xam][online]"
   stranger.net->Stop();
   host.net->Stop();
 }
+
+REX_TEST_CASE(
+    "Online play: a connection the peer's title closes is lost here, its other "
+    "session's not",
+    "[xam][online]") {
+  TestPeer host(0x0009000000000041ull);
+  TestPeer b(0x0009000000000042ull);
+  host.net->Start({});
+  b.net->Start(host.endpoint);
+  REQUIRE(WaitFor([&] { return b.net->GetHub() == host.net->GetSelf(); }));
+  XNADDR host_addr{}, b_addr{};
+  host.net->GetTitleXnAddr(&host_addr);
+  b.net->GetTitleXnAddr(&b_addr);
+  const u8 party[kXnKidSize] = {0x81, 4, 4, 4, 4, 4, 4, 4};
+  const u8 match[kXnKidSize] = {0x82, 5, 5, 5, 5, 5, 5, 5};
+  u32 party_in_b = 0, match_in_b = 0, b_party_in_host = 0, b_match_in_host = 0;
+  REQUIRE(b.net->XnAddrToInAddr(host_addr, party, &party_in_b) == 0);
+  REQUIRE(b.net->XnAddrToInAddr(host_addr, match, &match_in_b) == 0);
+  REQUIRE(host.net->XnAddrToInAddr(b_addr, party, &b_party_in_host) == 0);
+  REQUIRE(host.net->XnAddrToInAddr(b_addr, match, &b_match_in_host) == 0);
+  CHECK(b.net->GetConnectStatus(match_in_b) == kConnectConnected);
+
+  // The host's title leaves the match: its address for B there, unregistered.
+  CHECK(host.net->UnregisterInAddr(b_match_in_host) == 0);
+  REQUIRE(WaitFor([&] { return b.net->GetConnectStatus(match_in_b) == kConnectLost; }));
+  CHECK(b.net->GetConnectStatus(party_in_b) == kConnectConnected);
+
+  // The party's key unregistered: every connection of it.
+  CHECK(host.net->UnregisterKey(party) == 0);
+  REQUIRE(WaitFor([&] { return b.net->GetConnectStatus(party_in_b) == kConnectLost; }));
+  b.net->Stop();
+  host.net->Stop();
+}

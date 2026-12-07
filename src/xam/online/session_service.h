@@ -144,7 +144,10 @@ class SessionService {
   SessionService(VirtualNet& net, u64 self_xuid, std::string self_name,
                  std::function<void(u32 user_index)> invite);
 
-  /** An invite answered after it is gone does nothing. */
+  /**
+   * Unhooks the service from the network (stopped first: a handler may be running). An invite
+   * answered after it is gone does nothing.
+   */
   ~SessionService();
 
   SessionService(const SessionService&) = delete;
@@ -226,6 +229,18 @@ class SessionService {
   void OnExternalInvite(const u8* data, size_t size, std::function<void()> join);
   static constexpr auto kPendingInviteTimeout = std::chrono::seconds(30);
 
+  /**
+   * Sets when the title may be told of an accepted invite (XN_LIVE_INVITE_ACCEPTED). A title acts
+   * on it at once, and one told while it loads (Guitar Hero: Metallica, leaving a song) may join
+   * the party while its lobby menu is being built, and crash. The title is told once the gate has
+   * been open for kInviteGateSettle. Asked on the title's threads and the network's, with no lock
+   * of the service held.
+   *
+   * @param gate The test, or an empty function for at once.
+   */
+  void SetInviteGate(std::function<bool()> gate);
+  static constexpr auto kInviteGateSettle = std::chrono::seconds(1);
+
   /** Decodes an advertisement (tests). */
   static std::vector<AdvertisedSession> DecodeSessions(const u8* data, size_t size, u64 owner);
 
@@ -262,6 +277,15 @@ class SessionService {
    */
   bool MaybeAcceptPending();
   /**
+   * Tells the title of the accepted invite for the user, now or once the gate allows. Outside
+   * mutex_.
+   */
+  void Deliver(u32 user_index);
+  /** Tells the title of an invite waiting for the gate, if the gate allows. Outside mutex_. */
+  void TryDeliver();
+  /** On the network thread: drops a pending invite whose party never came, tries the gate. */
+  void Tick();
+  /**
    * A joiner in its own lobby is invited to the hub's open party. Under mutex_.
    *
    * @return True when invite_ is to be called once the lock is released.
@@ -290,6 +314,11 @@ class SessionService {
   std::chrono::steady_clock::time_point pending_since_{};
   ExternalFriends external_;
   InvitePrompt invite_prompt_;
+  std::function<bool()> invite_gate_;
+  /** An accepted invite the title is still to be told of, for deliver_user_. */
+  bool deliver_ = false;
+  u32 deliver_user_ = 0;
+  std::chrono::steady_clock::time_point gate_open_since_{};
 
   /** What an answer reaches: the service while it lives, nothing after. */
   struct AnswerTarget {

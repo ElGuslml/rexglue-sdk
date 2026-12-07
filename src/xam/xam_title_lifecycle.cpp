@@ -14,7 +14,10 @@ XAMTitleLifecycle::XAMTitleLifecycle() = default;
 XAMTitleLifecycle::~XAMTitleLifecycle() = default;
 
 Result<void> XAMTitleLifecycle::AttachTitle(const XAMKernelInterfaces& title) {
-  state_ = std::make_unique<XAMState>(title);
+  auto state = std::make_unique<XAMState>(title);
+  std::lock_guard lock(state_mutex_);
+  state->SetInviteGate(invite_gate_);
+  state_ = std::move(state);
   return {};
 }
 
@@ -52,7 +55,13 @@ void XAMTitleLifecycle::DestroyApps() {
 }
 
 void XAMTitleLifecycle::DetachTitle() {
-  state_.reset();
+  std::unique_ptr<XAMState> state;
+  {
+    std::lock_guard lock(state_mutex_);
+    state = std::move(state_);
+  }
+  // Destroyed outside the lock: its network's thread is joined, and asks the gate.
+  state.reset();
 }
 
 IContentManager& XAMTitleLifecycle::GetContentManager() {
@@ -69,6 +78,20 @@ u32 XAMTitleLifecycle::GetTitleID() const {
 
 std::unique_ptr<filesystem::IXDBFTitleData> XAMTitleLifecycle::GetTitleXDBF() const {
   return state_->OpenTitleXDBF();
+}
+
+void XAMTitleLifecycle::SetInviteGate(MoveOnlyFunction<bool()> gate) {
+  // Shared by every title's sessions, which copy it to ask it outside their locks.
+  std::function<bool()> shared;
+  if (gate) {
+    auto held = std::make_shared<MoveOnlyFunction<bool()>>(std::move(gate));
+    shared = [held] { return (*held)(); };
+  }
+  std::lock_guard lock(state_mutex_);
+  invite_gate_ = shared;
+  if (state_) {
+    state_->SetInviteGate(std::move(shared));
+  }
 }
 
 }  // namespace rex::xam

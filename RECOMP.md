@@ -138,7 +138,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 92 | `e8fbca49` | ported | friends list, invites with a prompt, no ranked matches |
 | 93 | `b04ee6de` | ported | online play through Steam: helper process, lobbies, friends, invites |
 | 94 | `e2096a89` | ported | Input: two instances on one PC, a controller each |
-| 95 | `132c8fd5` | pending | Online play: leaving reaches the friends; invites told when the game allows |
+| 95 | `132c8fd5` | ported | Online play: leaving reaches the friends; invites told when the game allows |
 | 96 | `59c369a7` | pending | Online play: an invite is a card, START held to join |
 | 97 | `6ffd5a15` | pending | Online play: a closed connection is renewed with an address of its own |
 | 98 | `53a53240` | pending | Online play: an invite whose party is gone before the game is told is dropped |

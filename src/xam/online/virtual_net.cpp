@@ -27,6 +27,12 @@ constexpr size_t kHeaderSize = 24;
 constexpr size_t kFlagsOffset = 6;
 constexpr u8 kFlagForwarded = 0x01;
 
+/**
+ * Data on an association its peer closed reopens it only this long after the close: frames sent
+ * just before the close may arrive after it.
+ */
+constexpr auto kReopenAfter = std::chrono::seconds(2);
+
 /** The XNADDR's mark of one of the virtual network's: abOnline begins with it, then the id. */
 constexpr u8 kXnAddrMagic[4] = {'R', 'X', 'N', 'P'};
 
@@ -447,7 +453,15 @@ void VirtualNet::OnFrame(const Endpoint& from, const u8* data, size_t size) {
       }
       KeyId xnkid;
       std::memcpy(xnkid.data(), kid, kXnKidSize);
-      it->second->Deliver(InAddrFor(src, xnkid), src_port, data + r.at, r.Left());
+      const u32 in_addr = InAddrFor(src, xnkid);
+      Association& association = in_addrs_[in_addr];
+      if (association.closed && now - association.closed_at > kReopenAfter) {
+        // The peer's title uses it again (it joined the session anew).
+        association.closed = false;
+        REXXAM_INFO("online: {:016X} uses its connection in session {} again", src,
+                    Hex(xnkid.data(), xnkid.size()));
+      }
+      it->second->Deliver(in_addr, src_port, data + r.at, r.Left());
       break;
     }
     case FrameType::kPing:
@@ -509,6 +523,25 @@ void VirtualNet::OnFrame(const Endpoint& from, const u8* data, size_t size) {
           if (target.rtts.size() >= lookup.probes || state != 1) {
             FinishQosTarget(lookup, i);
           }
+        }
+      }
+      break;
+    }
+    case FrameType::kClose: {
+      const u8* kid = r.Bytes(kXnKidSize);
+      if (!r.ok) {
+        return;
+      }
+      KeyId xnkid;
+      std::memcpy(xnkid.data(), kid, kXnKidSize);
+      const auto known = association_in_addrs_.find({src, xnkid});
+      if (known != association_in_addrs_.end()) {
+        Association& association = in_addrs_[known->second];
+        if (!association.closed) {
+          association.closed = true;
+          association.closed_at = now;
+          REXXAM_INFO("online: {:016X} closed its connection in session {}, lost here", src,
+                      Hex(xnkid.data(), xnkid.size()));
         }
       }
       break;
@@ -655,6 +688,14 @@ void VirtualNet::Tick() {
     });
   }
   RunCallbacks();
+  std::function<void()> tick;
+  {
+    std::lock_guard lock(mutex_);
+    tick = tick_handler_;
+  }
+  if (tick) {
+    tick();
+  }
 }
 
 void VirtualNet::GetTitleXnAddr(XNADDR* addr) const {
@@ -701,9 +742,28 @@ u32 VirtualNet::InAddrToXnAddr(u32 in_addr, XNADDR* addr, u8* xnkid) {
   return 0;
 }
 
-u32 VirtualNet::UnregisterInAddr(u32 /*in_addr*/) {
-  // The peer stays known: its frames keep arriving while the title plays with it.
+u32 VirtualNet::UnregisterInAddr(u32 in_addr) {
+  // The association stays here (its frames may still arrive), and the peer is told, so that its
+  // title sees the connection lost, as with XNet's security associations. A host leaving a match
+  // counts on it: its title's last message to the members may never be sent (Guitar Hero:
+  // Metallica's friend played on alone).
+  std::lock_guard lock(mutex_);
+  const auto it = in_addrs_.find(in_addr);
+  if (it != in_addrs_.end()) {
+    SendClose(it->second);
+  }
   return 0;
+}
+
+void VirtualNet::SendClose(Association& association) {
+  if (association.close_sent) {
+    return;
+  }
+  association.close_sent = true;
+  REXXAM_INFO("online: the title closed its connection with {:016X} in session {}",
+              association.peer, Hex(association.xnkid.data(), association.xnkid.size()));
+  SendFrame(association.peer, FrameType::kClose, association.xnkid.data(),
+            association.xnkid.size());
 }
 
 u32 VirtualNet::Connect(u32 in_addr) {
@@ -733,6 +793,9 @@ u32 VirtualNet::GetConnectStatus(u32 in_addr) {
   if (!association) {
     return kConnectIdle;
   }
+  if (association->closed) {
+    return kConnectLost;
+  }
   const auto peer = peers_.find(association->peer);
   return peer != peers_.end() ? peer->second.status : kConnectIdle;
 }
@@ -755,6 +818,12 @@ u32 VirtualNet::UnregisterKey(const u8* xnkid) {
   std::memcpy(kid.data(), xnkid, kXnKidSize);
   std::lock_guard lock(mutex_);
   keys_.erase(kid);
+  // Every connection of the session is closed, and its peers told.
+  for (auto& [in_addr, association] : in_addrs_) {
+    if (association.xnkid == kid) {
+      SendClose(association);
+    }
+  }
   return 0;
 }
 
@@ -845,11 +914,14 @@ int VirtualNet::SendTo(u16 src_port, u32 dst_in_addr, u16 dst_port, const u8* da
     }
     return static_cast<int>(size);
   }
-  const Association* association = AssociationByInAddr(dst_in_addr);
-  if (!association) {
+  const auto found = in_addrs_.find(dst_in_addr);
+  if (found == in_addrs_.end()) {
     ++frames_dropped_;
     return -1;
   }
+  Association* association = &found->second;
+  // Used again: a later close is told anew.
+  association->close_sent = false;
   std::vector<u8> payload;
   payload.reserve(kXnKidSize + 4 + size);
   payload.insert(payload.end(), association->xnkid.begin(), association->xnkid.end());
@@ -900,7 +972,11 @@ std::vector<u64> VirtualNet::GetConnectedPeers() const {
 
 void VirtualNet::SetControlHandler(u8 channel, ControlHandler handler) {
   std::lock_guard lock(mutex_);
-  control_handlers_[channel] = std::move(handler);
+  if (handler) {
+    control_handlers_[channel] = std::move(handler);
+  } else {
+    control_handlers_.erase(channel);
+  }
 }
 
 void VirtualNet::SendControl(u64 peer, u8 channel, const u8* data, size_t size) {
@@ -915,6 +991,11 @@ void VirtualNet::SendControl(u64 peer, u8 channel, const u8* data, size_t size) 
 void VirtualNet::SetPeerHandler(PeerHandler handler) {
   std::lock_guard lock(mutex_);
   peer_handler_ = std::move(handler);
+}
+
+void VirtualNet::SetTickHandler(std::function<void()> handler) {
+  std::lock_guard lock(mutex_);
+  tick_handler_ = std::move(handler);
 }
 
 }  // namespace rex::xam::online

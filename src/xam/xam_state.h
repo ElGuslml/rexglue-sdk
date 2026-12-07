@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -128,6 +129,14 @@ class XAMState : public rex::NonCopyable {
    * @param net The network, not started: it starts here, as a host.
    */
   void SetOnlineNet(std::unique_ptr<online::VirtualNet> net);
+
+  /**
+   * Sets when the title may be told of an accepted invite (IXAMOnline::SetInviteGate), for the
+   * sessions made now or later. Any thread.
+   *
+   * @param gate The test, or an empty function for at once.
+   */
+  void SetInviteGate(std::function<bool()> gate);
 
   /**
    * Stops the virtual network: the title ends, and nothing it reaches (the title's objects, the
@@ -274,9 +283,13 @@ class XAMState : public rex::NonCopyable {
   std::unordered_map<u32, std::shared_ptr<void>> net_blocks_;
   std::mutex online_mutex_;
   bool online_started_ = false;
-  /** Destroyed after the network, whose thread calls it. */
-  std::unique_ptr<online::SessionService> online_sessions_;
+  std::function<bool()> invite_gate_;
+  /**
+   * The network outlives its sessions, which unhook from it when destroyed; its thread, which
+   * calls them, is stopped before either goes (StopOnline in the destructor).
+   */
   std::unique_ptr<online::VirtualNet> online_net_;
+  std::unique_ptr<online::SessionService> online_sessions_;
 };
 
 }  // namespace rex::xam

@@ -10,16 +10,24 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <mutex>
 
+#include <rex/xam/online.h>
 #include <rex/xam/title_lifecycle.h>
 
 namespace rex::xam {
 
 class XAMState;
 
-/** Creates and destroys the XAM state of a title. */
-class XAMTitleLifecycle final : public IXAMTitleLifecycle, public IXAMTitleServices {
+/**
+ * Creates and destroys the XAM state of a title, and keeps what the app tells online play for
+ * every title.
+ */
+class XAMTitleLifecycle final : public IXAMTitleLifecycle,
+                                public IXAMTitleServices,
+                                public IXAMOnline {
  public:
   XAMTitleLifecycle();
   ~XAMTitleLifecycle() override;
@@ -36,9 +44,17 @@ class XAMTitleLifecycle final : public IXAMTitleLifecycle, public IXAMTitleServi
   [[nodiscard]] IAchievementManager& GetAchievementManager() override;
   [[nodiscard]] u32 GetTitleID() const override;
   [[nodiscard]] std::unique_ptr<filesystem::IXDBFTitleData> GetTitleXDBF() const override;
+  void SetInviteGate(MoveOnlyFunction<bool()> gate) override;
 
  private:
+  /**
+   * Guards state_ against SetInviteGate, the one call from outside the title's lifecycle: the
+   * others come in order from the kernel.
+   */
+  std::mutex state_mutex_;
   std::unique_ptr<XAMState> state_;
+  /** The app's invite gate, given to each title's state (empty: at once). */
+  std::function<bool()> invite_gate_;
 };
 
 }  // namespace rex::xam

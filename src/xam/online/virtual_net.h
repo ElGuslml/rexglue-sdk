@@ -225,7 +225,7 @@ class VirtualNet {
    */
   using ControlHandler = std::function<void(u64 peer, const u8* data, size_t size)>;
 
-  /** Sets the handler of a numbered control channel. Before Start. */
+  /** Sets the handler of a numbered control channel, or removes it with an empty one. */
   void SetControlHandler(u8 channel, ControlHandler handler);
 
   /** Sends a control message to a peer on a channel. */
@@ -237,8 +237,14 @@ class VirtualNet {
    */
   using PeerHandler = std::function<void(u64 peer, bool connected)>;
 
-  /** Sets the peer handler. Before Start. */
+  /** Sets the peer handler, or removes it with an empty one. */
   void SetPeerHandler(PeerHandler handler);
+
+  /**
+   * Sets the function called on the network thread every few milliseconds with no lock held, or
+   * removes it with an empty one.
+   */
+  void SetTickHandler(std::function<void()> handler);
 
  private:
   enum class FrameType : u8 {
@@ -251,6 +257,8 @@ class VirtualNet {
     kQosReply = 7,
     kBye = 8,
     kControl = 9,
+    /** The sender's title unregistered its association (the key ID) with the receiver. */
+    kClose = 10,
   };
   using Clock = std::chrono::steady_clock;
 
@@ -299,7 +307,18 @@ class VirtualNet {
   struct Association {
     u64 peer = 0;
     KeyId xnkid{};
+    /**
+     * The peer's title unregistered it (XNetUnregisterInAddr or the session's key): lost here, as
+     * XNet reports a security association the other side tore down.
+     */
+    bool closed = false;
+    Clock::time_point closed_at{};
+    /** Told to the peer since this title last sent on it. */
+    bool close_sent = false;
   };
+
+  /** Tells the association's peer that this title closed it, once until it is used again. */
+  void SendClose(Association& association);
 
   Peer& PeerFor(u64 id);
   /** Returns the association's IN_ADDR here, made the first time. */
@@ -335,6 +354,7 @@ class VirtualNet {
   std::string self_name_;
   std::map<u8, ControlHandler> control_handlers_;
   PeerHandler peer_handler_;
+  std::function<void()> tick_handler_;
   u16 next_port_ = 49152;
   u32 ping_seq_ = 0;
   u64 frames_forwarded_ = 0;

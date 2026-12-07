@@ -155,6 +155,9 @@ IInterface* XAMModule::QueryInterface(std::string_view name, u32 version) {
   if (name == IXAMExports::kInterface.name && version == IXAMExports::kInterface.version) {
     return static_cast<IXAMExports*>(&exports_);
   }
+  if (name == IXAMOnline::kInterface.name && version == IXAMOnline::kInterface.version) {
+    return static_cast<IXAMOnline*>(&events_);
+  }
   return IModule::QueryInterface(name, version);
 }
 

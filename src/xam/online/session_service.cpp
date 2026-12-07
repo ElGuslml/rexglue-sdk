@@ -100,11 +100,90 @@ SessionService::SessionService(VirtualNet& net, u64 self_xuid, std::string self_
   net_.SetControlHandler(
       kChannel, [this](u64 peer, const u8* data, size_t size) { OnControl(peer, data, size); });
   net_.SetPeerHandler([this](u64 peer, bool connected) { OnPeer(peer, connected); });
+  net_.SetTickHandler([this] { Tick(); });
 }
 
 SessionService::~SessionService() {
+  net_.SetTickHandler({});
+  net_.SetPeerHandler({});
+  net_.SetControlHandler(kChannel, {});
   std::lock_guard lock(answer_target_->mutex);
   answer_target_->service = nullptr;
+}
+
+void SessionService::SetInviteGate(std::function<bool()> gate) {
+  std::lock_guard lock(mutex_);
+  invite_gate_ = std::move(gate);
+}
+
+void SessionService::Deliver(u32 user_index) {
+  bool gated;
+  {
+    std::lock_guard lock(mutex_);
+    deliver_ = true;
+    deliver_user_ = user_index;
+    gate_open_since_ = {};
+    gated = static_cast<bool>(invite_gate_);
+  }
+  if (gated) {
+    REXXAM_INFO("online: the title is told of the invite once it allows (its gate open for {} ms)",
+                std::chrono::duration_cast<std::chrono::milliseconds>(kInviteGateSettle).count());
+  }
+  TryDeliver();
+}
+
+void SessionService::TryDeliver() {
+  std::function<bool()> gate;
+  {
+    std::lock_guard lock(mutex_);
+    if (!deliver_) {
+      return;
+    }
+    gate = invite_gate_;
+  }
+  // Asked with no lock held: the gate reads the title's state.
+  const bool open = !gate || gate();
+  const auto now = std::chrono::steady_clock::now();
+  u32 user_index;
+  {
+    std::lock_guard lock(mutex_);
+    if (!deliver_) {
+      return;
+    }
+    if (gate) {
+      if (!open) {
+        gate_open_since_ = {};
+        return;
+      }
+      if (gate_open_since_ == std::chrono::steady_clock::time_point{}) {
+        gate_open_since_ = now;
+      }
+      if (now - gate_open_since_ < kInviteGateSettle) {
+        return;
+      }
+    }
+    deliver_ = false;
+    gate_open_since_ = {};
+    user_index = deliver_user_;
+  }
+  if (gate) {
+    REXXAM_INFO("online: the title is told of the invite now");
+  }
+  invite_(user_index);
+}
+
+void SessionService::Tick() {
+  {
+    std::lock_guard lock(mutex_);
+    if (pending_invite_ &&
+        std::chrono::steady_clock::now() - pending_since_ > kPendingInviteTimeout) {
+      REXXAM_WARN(
+          "online: the party of the invite from {:016X} was never found, the invite is dropped",
+          pending_invite_->inviter);
+      pending_invite_.reset();
+    }
+  }
+  TryDeliver();
 }
 
 u64 SessionService::LocalUserXuid(u32 user_index) const {
@@ -173,7 +252,7 @@ void SessionService::Create(u32 obj, u32 flags, u32 user_index, u32 max_public, 
     Advertise(0);
   }
   if (invite) {
-    invite_(0);
+    Deliver(0);
   }
 }
 
@@ -288,7 +367,7 @@ void SessionService::Modify(u32 obj, u32 flags, u32 max_public, u32 max_private)
     Advertise(0);
   }
   if (invite) {
-    invite_(0);
+    Deliver(0);
   }
 }
 
@@ -524,7 +603,7 @@ void SessionService::OnControl(u64 peer, const u8* data, size_t size) {
     invite = MaybeAcceptPending() || MaybeInvite();
   }
   if (invite) {
-    invite_(0);
+    Deliver(0);
   }
 }
 
@@ -717,7 +796,7 @@ void SessionService::AcceptInvite(const AcceptedInvite& invite) {
   }
   REXXAM_INFO("online: the invite from {:016X} accepted, the title joins its party",
               invite.inviter);
-  invite_(invite.user_index);
+  Deliver(invite.user_index);
 }
 
 void SessionService::OnExternalInvite(const u8* data, size_t size, std::function<void()> join) {
@@ -760,7 +839,7 @@ void SessionService::AcceptExternalInvite(const AcceptedInvite& invite,
   if (known) {
     REXXAM_INFO("online: the invite from {:016X} accepted, the title joins its party",
                 invite.inviter);
-    invite_(invite.user_index);
+    Deliver(invite.user_index);
     return;
   }
   REXXAM_INFO("online: the invite from {:016X} accepted, joining its group first", invite.inviter);
