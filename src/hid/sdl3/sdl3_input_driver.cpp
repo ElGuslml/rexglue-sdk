@@ -54,6 +54,188 @@ constexpr u16 kCapsWireless = 0x0002;
 constexpr u16 kCapsNoNavigation = 0x0010;
 constexpr u16 kSupportedButtons = 0xF3FF | kPadGuide;
 
+// --- hid.sdl.gamepad_remap ---
+
+/** The controls gamepad_remap can move: A B X Y LB RB LT RT LS RS Start Back Guide (not the D-pad).
+ */
+constexpr size_t kRemapControls = 13;
+
+/** For each control, the physical inputs that press it. */
+using RemapSources = std::array<u64, kRemapControls>;
+
+/** Physical inputs are SDL_GamepadButton bits, and these two for the triggers. */
+constexpr u32 kInputLeftTrigger = 32;
+constexpr u32 kInputRightTrigger = 33;
+static_assert(SDL_GAMEPAD_BUTTON_COUNT <= kInputLeftTrigger);
+
+/** A trigger on a button presses it past this, as for the keystrokes. */
+constexpr u8 kTriggerPressThreshold = 0x1F;
+
+constexpr u64 Bit(u32 input) {
+  return u64{1} << input;
+}
+
+/** The controls, in RemapSources order. */
+enum RemapControl : u8 { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide };
+constexpr std::array<std::string_view, kRemapControls> kControlNames = {
+    "a", "b", "x", "y", "lb", "rb", "lt", "rt", "ls", "rs", "start", "back", "guide"};
+/** The guest's button for each control; the triggers are analog. */
+constexpr std::array<u16, kRemapControls> kControlButtons = {
+    kPadA, kPadB,         kPadX,          kPadY,     kPadLeftShoulder, kPadRightShoulder, 0,
+    0,     kPadLeftThumb, kPadRightThumb, kPadStart, kPadBack,         kPadGuide};
+
+struct InputName {
+  std::string_view name;
+  u32 input;
+};
+constexpr InputName kInputNames[] = {
+    {"south", SDL_GAMEPAD_BUTTON_SOUTH},
+    {"east", SDL_GAMEPAD_BUTTON_EAST},
+    {"west", SDL_GAMEPAD_BUTTON_WEST},
+    {"north", SDL_GAMEPAD_BUTTON_NORTH},
+    {"back", SDL_GAMEPAD_BUTTON_BACK},
+    {"guide", SDL_GAMEPAD_BUTTON_GUIDE},
+    {"start", SDL_GAMEPAD_BUTTON_START},
+    {"ls", SDL_GAMEPAD_BUTTON_LEFT_STICK},
+    {"rs", SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {"lb", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+    {"rb", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+    {"dpup", SDL_GAMEPAD_BUTTON_DPAD_UP},
+    {"dpdown", SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+    {"dpleft", SDL_GAMEPAD_BUTTON_DPAD_LEFT},
+    {"dpright", SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+    {"misc1", SDL_GAMEPAD_BUTTON_MISC1},
+    // SDL's mapping strings number the paddles in this order (paddle1 is the Elite's P1).
+    {"paddle1", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1},
+    {"paddle2", SDL_GAMEPAD_BUTTON_LEFT_PADDLE1},
+    {"paddle3", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2},
+    {"paddle4", SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
+    {"touchpad", SDL_GAMEPAD_BUTTON_TOUCHPAD},
+    {"misc2", SDL_GAMEPAD_BUTTON_MISC2},
+    {"misc3", SDL_GAMEPAD_BUTTON_MISC3},
+    {"misc4", SDL_GAMEPAD_BUTTON_MISC4},
+    {"misc5", SDL_GAMEPAD_BUTTON_MISC5},
+    {"misc6", SDL_GAMEPAD_BUTTON_MISC6},
+    {"lt", kInputLeftTrigger},
+    {"rt", kInputRightTrigger},
+};
+
+/**
+ * The standard layout, the fixed table this driver had: the face buttons by position, the Elite's
+ * paddles on the face buttons, Misc1 and the PlayStation touchpad on Guide.
+ */
+constexpr RemapSources kDefaultSources = {
+    Bit(SDL_GAMEPAD_BUTTON_SOUTH) | Bit(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2),
+    Bit(SDL_GAMEPAD_BUTTON_EAST) | Bit(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1),
+    Bit(SDL_GAMEPAD_BUTTON_WEST) | Bit(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2),
+    Bit(SDL_GAMEPAD_BUTTON_NORTH) | Bit(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1),
+    Bit(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
+    Bit(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
+    Bit(kInputLeftTrigger),
+    Bit(kInputRightTrigger),
+    Bit(SDL_GAMEPAD_BUTTON_LEFT_STICK),
+    Bit(SDL_GAMEPAD_BUTTON_RIGHT_STICK),
+    Bit(SDL_GAMEPAD_BUTTON_START),
+    Bit(SDL_GAMEPAD_BUTTON_BACK),
+    Bit(SDL_GAMEPAD_BUTTON_GUIDE) | Bit(SDL_GAMEPAD_BUTTON_MISC1) |
+        Bit(SDL_GAMEPAD_BUTTON_TOUCHPAD),
+};
+
+std::string_view Trim(std::string_view text) {
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+    text.remove_suffix(1);
+  }
+  return text;
+}
+
+/** Calls visit with each trimmed piece of text between separators. */
+template <typename Visit>
+void ForEachPiece(std::string_view text, char separator, Visit visit) {
+  while (true) {
+    const size_t end = text.find(separator);
+    visit(Trim(text.substr(0, end)));
+    if (end == std::string_view::npos) {
+      return;
+    }
+    text.remove_prefix(end + 1);
+  }
+}
+
+bool EqualsCI(std::string_view a, std::string_view b) {
+  return std::ranges::equal(a, b, [](char x, char y) {
+    return std::tolower(static_cast<unsigned char>(x)) ==
+           std::tolower(static_cast<unsigned char>(y));
+  });
+}
+
+/**
+ * The sources of each control for a controller of a type: the standard layout, then the '*'
+ * sections of the remap, then the sections for the type.
+ *
+ * @param changes Receives what differs from the standard layout, empty when nothing does.
+ */
+RemapSources RemapFor(SDL_GamepadType type, std::string_view text, std::string& changes) {
+  RemapSources sources = kDefaultSources;
+  const char* type_name = SDL_GetGamepadStringForType(type);
+  for (const bool any_type : {true, false}) {
+    ForEachPiece(text, ';', [&](std::string_view section) {
+      const size_t colon = section.find(':');
+      if (colon == std::string_view::npos) {
+        return;
+      }
+      const std::string_view section_type = Trim(section.substr(0, colon));
+      const bool match =
+          any_type ? section_type == "*" : (type_name && EqualsCI(section_type, type_name));
+      if (!match) {
+        return;
+      }
+      ForEachPiece(section.substr(colon + 1), ',', [&](std::string_view entry) {
+        const size_t equals = entry.find('=');
+        if (entry.empty() || equals == std::string_view::npos) {
+          return;
+        }
+        const std::string_view control = Trim(entry.substr(0, equals));
+        const auto found = std::ranges::find_if(
+            kControlNames, [&](std::string_view name) { return EqualsCI(control, name); });
+        if (found == kControlNames.end()) {
+          REXHID_WARN("hid.sdl.gamepad_remap: unknown control '{}'", control);
+          return;
+        }
+        u64 mask = 0;
+        ForEachPiece(entry.substr(equals + 1), '|', [&](std::string_view input) {
+          if (input.empty()) {
+            return;  // "a=": the control is not on the controller at all.
+          }
+          const auto name = std::ranges::find_if(
+              kInputNames, [&](const InputName& known) { return EqualsCI(input, known.name); });
+          if (name == std::end(kInputNames)) {
+            REXHID_WARN("hid.sdl.gamepad_remap: unknown input '{}'", input);
+            return;
+          }
+          mask |= Bit(name->input);
+        });
+        sources[static_cast<size_t>(found - kControlNames.begin())] = mask;
+      });
+    });
+  }
+  for (size_t control = 0; control < kRemapControls; ++control) {
+    if (sources[control] == kDefaultSources[control]) {
+      continue;
+    }
+    std::string inputs;
+    for (const InputName& known : kInputNames) {
+      if ((sources[control] & Bit(known.input)) != 0) {
+        inputs += (inputs.empty() ? "" : "|") + std::string(known.name);
+      }
+    }
+    changes += (changes.empty() ? "" : ",") + std::string(kControlNames[control]) + "=" + inputs;
+  }
+  return sources;
+}
+
 Error NotConnected() {
   return Error(ErrorCategory::kNotFound, "the pad disconnected");
 }
@@ -167,6 +349,13 @@ struct SDL3InputDriver::State {
     PadState state;
     u16 presses = 0;
     i32 xinput_slot = -1;
+    /**
+     * What the controller itself reports: the SDL_GamepadButton bits held and the two triggers.
+     * The guest's buttons and triggers follow from them through sources (ApplyRemap).
+     */
+    u64 physical_buttons = 0;
+    std::array<u8, 2> physical_triggers{};
+    RemapSources sources = kDefaultSources;
   };
 
   IDriverContext* context = nullptr;
@@ -184,6 +373,11 @@ struct SDL3InputDriver::State {
   std::atomic<bool> events_up{false};
   std::atomic<bool> gamepad_up{false};
 
+  /** hid.sdl.gamepad_remap, set by its watch on the writing thread. */
+  std::mutex remap_mutex;
+  std::string remap_text;
+  std::atomic<bool> remap_changed{false};
+
   static bool EventWatch(void* userdata, SDL_Event* event);
   void HandleEvent(const SDL_Event& event);
   std::unique_lock<std::mutex> DrainAndLock();
@@ -193,6 +387,8 @@ struct SDL3InputDriver::State {
   void OnGamepadRemovedLocked(const SDL_Event& event);
   void OnAxisLocked(const SDL_Event& event);
   void OnButtonLocked(const SDL_Event& event);
+  void ResolveRemapLocked(Controller& controller);
+  static void ApplyRemap(Controller& controller);
   Controller* FindByInstance(SDL_JoystickID instance);
   Controller* FindByID(PadDeviceID id);
   void Pump() const;
@@ -230,10 +426,79 @@ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
     events.swap(pending);
   }
   std::unique_lock<std::mutex> guard(mutex);
+  if (remap_changed.exchange(false)) {
+    for (Controller& controller : controllers) {
+      ResolveRemapLocked(controller);
+    }
+  }
   for (const SDL_Event& event : events) {
     ProcessEventLocked(event);
   }
   return guard;
+}
+
+void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
+  std::string text;
+  {
+    std::lock_guard<std::mutex> remap_guard(remap_mutex);
+    text = remap_text;
+  }
+  const SDL_GamepadType type = SDL_GetGamepadType(controller.sdl);
+  std::string changes;
+  const RemapSources sources = RemapFor(type, text, changes);
+  if (sources != controller.sources && !changes.empty()) {
+    const char* type_name = SDL_GetGamepadStringForType(type);
+    REXHID_INFO("SDL: hid.sdl.gamepad_remap for \"{}\" ({}): {}",
+                SDL_GetGamepadName(controller.sdl), type_name ? type_name : "?", changes);
+  }
+  controller.sources = sources;
+  ApplyRemap(controller);
+}
+
+void SDL3InputDriver::State::ApplyRemap(Controller& controller) {
+  const auto pressed = [&controller](u64 sources) {
+    return (sources & controller.physical_buttons) != 0 ||
+           ((sources & Bit(kInputLeftTrigger)) != 0 &&
+            controller.physical_triggers[0] > kTriggerPressThreshold) ||
+           ((sources & Bit(kInputRightTrigger)) != 0 &&
+            controller.physical_triggers[1] > kTriggerPressThreshold);
+  };
+  // An analog trigger keeps its travel; a button on a trigger pulls it all the way.
+  const auto trigger = [&controller](u64 sources) {
+    u8 value = 0;
+    if ((sources & Bit(kInputLeftTrigger)) != 0) {
+      value = std::max(value, controller.physical_triggers[0]);
+    }
+    if ((sources & Bit(kInputRightTrigger)) != 0) {
+      value = std::max(value, controller.physical_triggers[1]);
+    }
+    if ((sources & controller.physical_buttons) != 0) {
+      value = 0xFF;
+    }
+    return value;
+  };
+
+  // The D-pad is not remapped.
+  constexpr std::pair<u32, u16> kDPad[] = {{SDL_GAMEPAD_BUTTON_DPAD_UP, kPadDPadUp},
+                                           {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kPadDPadDown},
+                                           {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kPadDPadLeft},
+                                           {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kPadDPadRight}};
+  u16 buttons = 0;
+  for (const auto& [input, button] : kDPad) {
+    if ((controller.physical_buttons & Bit(input)) != 0) {
+      buttons = static_cast<u16>(buttons | button);
+    }
+  }
+  for (size_t control = 0; control < kRemapControls; ++control) {
+    if (kControlButtons[control] != 0 && pressed(controller.sources[control])) {
+      buttons = static_cast<u16>(buttons | kControlButtons[control]);
+    }
+  }
+  PadState& pad = controller.state;
+  controller.presses = static_cast<u16>(controller.presses | (buttons & ~pad.buttons));
+  pad.buttons = buttons;
+  pad.left_trigger = trigger(controller.sources[kLT]);
+  pad.right_trigger = trigger(controller.sources[kRT]);
 }
 
 void SDL3InputDriver::State::ProcessEventLocked(const SDL_Event& event) {
@@ -287,6 +552,7 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
   REXHID_DEBUG("SDL GamepadAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), slot {}",
                SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad),
                SDL_GetGamepadProduct(gamepad), controller.xinput_slot);
+  ResolveRemapLocked(controller);
   if (controller.xinput_slot < 0 && SDL_GetGamepadPlayerIndex(gamepad) < 0) {
     i32 free_index = 0;
     while (std::ranges::any_of(controllers, [free_index](const Controller& other) {
@@ -328,11 +594,14 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
     case SDL_GAMEPAD_AXIS_RIGHTY:
       pad.thumb_ry = static_cast<i16>(~event.gaxis.value);
       break;
+    // The triggers go through the remap, as the buttons do.
     case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
-      pad.left_trigger = static_cast<u8>(event.gaxis.value >> 7);
+      controller->physical_triggers[0] = static_cast<u8>(event.gaxis.value >> 7);
+      ApplyRemap(*controller);
       break;
     case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
-      pad.right_trigger = static_cast<u8>(event.gaxis.value >> 7);
+      controller->physical_triggers[1] = static_cast<u8>(event.gaxis.value >> 7);
+      ApplyRemap(*controller);
       break;
     default:
       break;
@@ -340,43 +609,18 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
 }
 
 void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
-  static constexpr std::array<u16, 21> kButtonLookup = {
-      kPadA,
-      kPadB,
-      kPadX,
-      kPadY,
-      kPadBack,
-      kPadGuide,
-      kPadStart,
-      kPadLeftThumb,
-      kPadRightThumb,
-      kPadLeftShoulder,
-      kPadRightShoulder,
-      kPadDPadUp,
-      kPadDPadDown,
-      kPadDPadLeft,
-      kPadDPadRight,
-      kPadGuide,
-      kPadY,
-      kPadB,
-      kPadX,
-      kPadA,
-      kPadGuide,
-  };
-  static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0);
-  static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14);
-
   Controller* controller = FindByInstance(event.gbutton.which);
-  if (!controller || event.gbutton.button >= kButtonLookup.size()) {
+  if (!controller || event.gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT) {
     return;
   }
-  const u16 bit = kButtonLookup[event.gbutton.button];
+  // The controller's own button; the guest's follow from the remap (the standard layout by
+  // default). Holding two inputs of one control and releasing one keeps it held.
   if (event.gbutton.down) {
-    controller->state.buttons = static_cast<u16>(controller->state.buttons | bit);
-    controller->presses = static_cast<u16>(controller->presses | bit);
+    controller->physical_buttons |= Bit(event.gbutton.button);
   } else {
-    controller->state.buttons = static_cast<u16>(controller->state.buttons & ~bit);
+    controller->physical_buttons &= ~Bit(event.gbutton.button);
   }
+  ApplyRemap(*controller);
 }
 
 SDL3InputDriver::State::Controller* SDL3InputDriver::State::FindByInstance(
@@ -417,6 +661,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
   state_ = std::make_shared<State>();
   state_->context = &context;
   state_->running = true;
+  remap_watch_ = gamepad_remap.Bind([state = state_](const std::string& text) {
+    {
+      std::lock_guard<std::mutex> guard(state->remap_mutex);
+      state->remap_text = text;
+    }
+    state->remap_changed = true;
+  });
 
   std::filesystem::path mappings = mappings_file.Get();
   const Result<void> ran =
@@ -464,6 +715,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
       });
   if (!ran) {
     state_->running = false;
+    remap_watch_.Reset();
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
@@ -476,6 +728,7 @@ void SDL3InputDriver::Shutdown() {
     return;
   }
   state_->running = false;
+  remap_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {

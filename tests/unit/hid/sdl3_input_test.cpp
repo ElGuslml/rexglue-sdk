@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_joystick.h>
 
 #include <rex/driver.h>
@@ -191,6 +192,136 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
 
   SDL_CloseJoystick(joystick);
   SDL_DetachVirtualJoystick(instance);
+  driver->Shutdown();
+  context.RunPosted();
+}
+
+namespace {
+
+/** A virtual SDL gamepad, opened and found by the driver. */
+struct VirtualPad {
+  VirtualPad(rex::hid::IInputDriver& driver, TrackingContext& context) {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.button_mask = 0x7FFF;
+    desc.axis_mask = 0x3F;
+    desc.name = "virtual pad";
+    instance = SDL_AttachVirtualJoystick(&desc);
+    REQUIRE(instance != 0);
+    joystick = SDL_OpenJoystick(instance);
+    REQUIRE(joystick != nullptr);
+    std::vector<rex::hid::PadDevice> devices;
+    for (int attempt = 0; attempt < 10 && devices.empty(); ++attempt) {
+      context.RunPosted();
+      driver.EnumerateDevices(devices);
+    }
+    REQUIRE(devices.size() == 1);
+    id = devices[0].id;
+  }
+
+  ~VirtualPad() {
+    SDL_CloseJoystick(joystick);
+    SDL_DetachVirtualJoystick(instance);
+  }
+
+  SDL_JoystickID instance = 0;
+  SDL_Joystick* joystick = nullptr;
+  rex::hid::PadDeviceID id;
+};
+
+void SetRemap(const char* text) {
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.sdl.gamepad_remap", text));
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_remap moves buttons to other controls",
+                     "[hid][sdl3]") {
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  SetRemap("*:a=east,b=south|north,x=,y=;ps5:a=west");
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  {
+    VirtualPad pad(*driver, context);
+    const auto buttons = [&] {
+      auto state = driver->GetDeviceState(pad.id);
+      REQUIRE(state.has_value());
+      return state->buttons;
+    };
+    CHECK(buttons() == 0);
+
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    CHECK(buttons() == rex::hid::kPadB);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_NORTH, true));
+    CHECK(buttons() == rex::hid::kPadB);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
+    CHECK(buttons() == rex::hid::kPadB);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_NORTH, false));
+    CHECK(buttons() == 0);
+    CHECK(driver->TakeDevicePresses(pad.id) == rex::hid::kPadB);
+
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_EAST, true));
+    CHECK(buttons() == rex::hid::kPadA);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_EAST, false));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_WEST, true));
+    CHECK(buttons() == 0);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_WEST, false));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_UP, true));
+    CHECK(buttons() == rex::hid::kPadDPadUp);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_UP, false));
+
+    // A change applies to the pads already connected.
+    SetRemap("");
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    CHECK(buttons() == rex::hid::kPadA);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
+    CHECK(buttons() == 0);
+  }
+  SetRemap("");
+  driver->Shutdown();
+  context.RunPosted();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_remap puts buttons and triggers on each other",
+                     "[hid][sdl3]") {
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  SetRemap("*:lt=north,y=rt");
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  {
+    VirtualPad pad(*driver, context);
+    const auto read = [&] {
+      auto state = driver->GetDeviceState(pad.id);
+      REQUIRE(state.has_value());
+      return *state;
+    };
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -32768));
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -32768));
+    rex::hid::PadState state = read();
+    CHECK(state.buttons == 0);
+    CHECK(state.left_trigger == 0);
+
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_NORTH, true));
+    state = read();
+    CHECK(state.buttons == 0);
+    CHECK(state.left_trigger == 0xFF);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_NORTH, false));
+
+    REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 32767));
+    state = read();
+    CHECK(state.buttons == rex::hid::kPadY);
+    CHECK(state.right_trigger == 0xFF);
+    CHECK(state.left_trigger == 0);
+    CHECK(driver->TakeDevicePresses(pad.id) == rex::hid::kPadY);
+  }
+  SetRemap("");
   driver->Shutdown();
   context.RunPosted();
 }

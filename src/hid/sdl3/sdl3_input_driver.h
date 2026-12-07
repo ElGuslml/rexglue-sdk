@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include <rex/hid/input_driver.h>
@@ -33,6 +34,15 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
  public:
   REX_SETTING(std::filesystem::path, mappings_file, "{app.root}/gamecontrollerdb.txt",
               "SDL gamepad mappings file", kInitOnly);
+  REX_SETTING(
+      std::string, gamepad_remap, "",
+      "Controller buttons moved to other Xbox 360 controls: sections "
+      "'type:control=input,...' joined by ';'. type is SDL's gamepad type (xbox360, "
+      "xboxone, ps3, ps4, ps5, switchpro, joyconpair, standard...) or * for any; control "
+      "is a b x y lb rb lt rt ls rs start back guide; input is the controller's south east "
+      "west north lb rb lt rt ls rs start back guide dpup dpdown dpleft dpright misc1-6 "
+      "paddle1-4 touchpad, alternatives joined by '|', none to take the control off. Empty: "
+      "the standard layout. Example: 'ps5:a=east,b=south'");
 
   SDL3InputDriver();
 
@@ -51,6 +61,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
  private:
   struct State;
   std::shared_ptr<State> state_;
+  ScopeGuard remap_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {
