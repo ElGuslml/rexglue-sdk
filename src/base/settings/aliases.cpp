@@ -73,6 +73,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"log.show_category", ""},
     {"log.show_thread", ""},
     {"paths.game_data_root", "title.game_root"},
+    {"game_data_overlays", "title.game_overlays"},
     {"paths.user_data_root", "app.user_root"},
     {"paths.update_data_root", "title.update_root"},
     {"paths.cache_root", "app.cache_root"},

@@ -34,6 +34,11 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
               kLockedInGame);
   REX_SETTING(bool, game_writable, false,
               "Let a folder game: take writes in place instead of being read only", kLockedInGame);
+  REX_SETTING(std::string, game_overlays, "",
+              "Folders, packages or disc images whose files shadow the game files at the same "
+              "path, separated by |, a later one winning over an earlier one, under the "
+              "other VFS overlays; a missing one is skipped",
+              kLockedInGame);
   REX_SETTING(std::filesystem::path, update_root, "",
               "Title update files as a folder, package or disc image, empty for none",
               kLockedInGame);

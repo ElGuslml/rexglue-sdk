@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include <rex/string/text.h>
 #include <rex/filesystem/file_open.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
@@ -263,6 +264,35 @@ REX_TEST_CASE_METHOD(Title, "VFS overlays reach the game mount and change only b
   CHECK(files.Open("game:\\one.txt", {}).has_value());
   CHECK(files.Open("game:\\two.txt", {}).has_value());
   CHECK_FALSE(title.SetVFSOverlays({}));
+}
+
+REX_TEST_CASE_METHOD(Title, "title.game_overlays lays folders over the game, a later one winning",
+                     "[kernel][filesystem]") {
+  WriteImage();
+  Start();
+  const auto first = folder.path / "mod_first";
+  const auto second = folder.path / "mod_second";
+  std::filesystem::create_directories(first / "songs");
+  std::filesystem::create_directories(second / "songs");
+  { std::ofstream(first / "songs" / "same.txt", std::ios::binary) << "first"; }
+  { std::ofstream(second / "songs" / "same.txt", std::ios::binary) << "second!"; }
+  { std::ofstream(first / "only_first.txt", std::ios::binary) << "1"; }
+  const std::string listed = rex::string::PathToUTF8(first) + "|" +
+                             rex::string::PathToUTF8(folder.path / "missing") + "|" +
+                             rex::string::PathToUTF8(second);
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "title.game_overlays", listed));
+  rex::kernel::TitleRuntime title(MakeImage());
+  REQUIRE(title.Load());
+  auto& files = *StateOf(title).GetFileSystem();
+  CHECK(files.Open("game:\\only_first.txt", {}).has_value());
+  auto same = files.Open("game:\\songs\\same.txt", {});
+  REQUIRE(same.has_value());
+  std::array<rex::u8, 16> bytes{};
+  auto read = same->file->Read(std::span<rex::u8>(bytes), 0);
+  REQUIRE(read.has_value());
+  CHECK(std::string(reinterpret_cast<const char*>(bytes.data()), *read) == "second!");
+  title.Unload();
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "title.game_overlays", ""));
 }
 
 REX_TEST_CASE("the settings are registered while the kernel module is connected",

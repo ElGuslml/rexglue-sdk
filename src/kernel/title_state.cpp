@@ -29,6 +29,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/thread.h>
 
+#include <rex/string/text.h>
 #include <rex/utility.h>
 
 #include "kernel/thread_wait.h"
@@ -255,6 +256,19 @@ Result<void> TitleState::LoadKernel() {
       vfs_overlays.push_back({game_vfs_overlay_root_, {}});
     }
     vfs_overlays.insert(vfs_overlays.end(), vfs_overlays_.begin(), vfs_overlays_.end());
+    // Game data overlays (title.game_overlays): under the others, a later one winning (the list's
+    // first wins: they go in reverse). A missing one is skipped, never failing the start.
+    const std::string game_overlays = GetTitlePaths().game_overlays.Get();
+    const std::vector<std::string_view> listed = string::utf8_split(game_overlays, "|", true);
+    for (auto it = listed.rbegin(); it != listed.rend(); ++it) {
+      std::filesystem::path overlay = string::to_path(*it);
+      std::error_code exists_ec;
+      if (!std::filesystem::exists(overlay, exists_ec)) {
+        REXSYS_WARN("TitleRuntime::Load: game data overlay '{}' skipped, it does not exist", *it);
+        continue;
+      }
+      vfs_overlays.push_back({std::move(overlay), {}});
+    }
     stfs_devices_.Reset();
     if (auto mounted = file_system_->ConfigureStandardMounts(
             {.game_root = game_data_root_,

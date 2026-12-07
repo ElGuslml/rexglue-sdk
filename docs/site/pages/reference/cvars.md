@@ -319,6 +319,7 @@ These settings exist while the `rexkernel` module is connected. Declared by `Tit
 | `title.game_vfs_overlay` | `path` | `""` | locked in game | Host folder, package or disc image laid over `game:` as a VFS overlay. Its files win over the game source. Empty means none. |
 | `title.game_vfs_write_overlay` | `path` | `""` | locked in game | Host folder that keeps the writes to a package or disc image `game:`. Empty sends them to a scratch folder that is emptied at exit. |
 | `title.game_writable` | `bool` | `false` | locked in game | Let a folder `game:` take writes in place instead of being read only. |
+| `title.game_overlays` | `string` | `""` | locked in game | Folders, packages or disc images whose files shadow the game files at the same path, separated by `\|`, under the other VFS overlays. A later one wins. A missing one is skipped. |
 | `title.update_root` | `path` | `""` | locked in game | Title update files as a folder, a package or a disc image. Empty means none. |
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. Empty searches near `title.game_root`. |
 | `title.entry` | `string` | `"default.xex"` | locked in game | Executable under `game:` that `TitleRuntime::Load` loads. Empty loads none. |
@@ -492,6 +493,7 @@ Console commands run from the console overlay. They have dotted names like setti
 | `hid.sdl.background_events` | `hid.background_input` |
 | `ui.video_driver` | `ui.sdl.video_driver` |
 | `paths.game_data_root` | `title.game_root` |
+| `game_data_overlays` | `title.game_overlays` |
 | `paths.user_data_root` | `app.user_root` |
 | `paths.update_data_root` | `title.update_root` |
 | `paths.cache_root` | `app.cache_root` |

@@ -44,12 +44,23 @@ When there is no user config folder, such as with no home folder, the app folder
 | `title.game_vfs_overlay` | `--game_vfs_overlay` | Empty | A folder, package or disc image laid over `game:` as a VFS overlay. Its files win over the game source. |
 | `title.game_vfs_write_overlay` | `--game_vfs_write_overlay` | Empty | A folder that keeps the writes to a package or disc image `game:`. Empty sends them to `game_writes` under `app.cache_root`, which is emptied at start and at exit. |
 | `title.game_writable` | None | `false` | Whether `game:` is writable. A package or a disc image never changes, see [Writes to a Package or Disc Image](filesystem.md#writes-to-a-package-or-disc-image). |
+| `title.game_overlays` | None | Empty | Folders, packages or disc images laid over `game:` under the other VFS overlays, separated by `\|` (see [Game Data Overlays](#game-data-overlays)). |
 | `title.update_root` | `--update_data_root` | Empty | The title update files, mounted as `update:`: a folder, a package file or a disc image file. |
 | `title.metadata_root` | `--metadata_root` | Empty, so the runtime searches near `title.game_root` (see [Metadata](#metadata)) | The achievement metadata. |
 | `title.entry` | None | `default.xex` | The executable under `game:` that `TitleRuntime::Load` loads. |
 | `title.imports` | None | Empty | Other files under `game:` that the executable can import from, separated by `\|`. |
 
 `TitleApp::LaunchTitle` fails when `title.game_root` is empty or does not exist, and the title fails to load when it is neither a folder nor a readable package or disc image. A relative `title.game_root` or `title.update_root` is relative to the working directory.
+
+### Game Data Overlays
+
+`title.game_overlays` lists host folders, packages or disc images whose files shadow the game files, so a game can mount its players' mods without changing its files. The runtime lays them over `game:` as VFS overlays (see [VFS Overlays](filesystem.md#vfs-overlays)), under `title.game_vfs_overlay` and the app's `TitleRuntime::SetVFSOverlays`:
+
+- A file in an overlay answers for the game file at the same path. Files and folders that the game files lack are added.
+- A later entry wins over an earlier one.
+- An entry that does not exist is skipped with a warning. The title still starts.
+
+The game source may be a folder, a package or a disc image.
 
 ### Metadata
 
