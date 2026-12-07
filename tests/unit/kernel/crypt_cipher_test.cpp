@@ -451,6 +451,32 @@ REX_TEST_CASE("The key wrappers act on the clear key behind the obscured key",
   });
 }
 
+REX_TEST_CASE("A title's key set with XeKeysSetKey decrypts with XeKeysAesCbc",
+              "[kernel][crypt][cipher][keys]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kStatusInvalidParameter = 0xC000000D;
+    const u32 out = c.Alloc(0x80);
+    const u32 cipher = CopyToGuest(c, std::span<const u8>(kAESCbcOut, 64));
+    CHECK(c.Kernel("XeKeysAesCbc", {0xE7, cipher, 64, out, CopyToGuest(c, kAESIv), 0}) ==
+          kStatusInvalidParameter);
+    CHECK(c.Kernel("XeKeysSetKey", {0xE7, CopyToGuest(c, kAESKey), 16}) == kStatusSuccess);
+    CHECK(c.Kernel("XeKeysAesCbc", {0xE7, cipher, 64, out, CopyToGuest(c, kAESIv), 0}) ==
+          kStatusSuccess);
+    CHECK(ReadBytes(c, out, 64) == std::vector<u8>(kPatternPlain, kPatternPlain + 64));
+
+    // No feed: a zero IV, as the expected output of XeCryptAesCbc with one.
+    const u32 state = c.Alloc(0x180);
+    c.Kernel("XeCryptAesKey", {state, CopyToGuest(c, kAESKey)});
+    const u32 plain = CopyToGuest(c, std::span<const u8>(kPatternPlain, 64));
+    const u32 expected = c.Alloc(0x80);
+    c.Kernel("XeCryptAesCbc", {state, plain, 64, expected, c.Alloc(0x10), 1});
+    CHECK(c.Kernel("XeKeysAesCbc", {0xE7, plain, 64, out, 0, 1}) == kStatusSuccess);
+    CHECK(ReadBytes(c, out, 64) == ReadBytes(c, expected, 64));
+    CHECK(c.Kernel("XeKeysSetKey", {0xE8, CopyToGuest(c, kAESKey), 24}) == kStatusInvalidParameter);
+  });
+}
+
 REX_TEST_CASE("The retail key 0x19 signs with HMAC SHA and other keys fail",
               "[kernel][crypt][cipher][keys]") {
   KernelFixture fixture;
