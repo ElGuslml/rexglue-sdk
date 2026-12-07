@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 #include <rex/platform.h>
@@ -30,6 +31,15 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               "XamShowSigninUI acts as the system's sign-in UI closed without signing anyone in "
               "(XN_SYS_UI on, then off), as when the player cancels it on the console, instead of "
               "reporting a sign-in change of user 0");
+  REX_SETTING(std::filesystem::path, profile_root, "",
+              "The signed-in profile's folder: its saves, its settings in each title and its "
+              "achievement unlocks. Empty: the user data folder",
+              kLockedInGame);
+  REX_SETTING(
+      std::string, profile_name, "",
+      "The signed-in profile's name (UTF-8); the title gets it in ASCII, accents folded, at "
+      "most 15 characters. Empty: User",
+      kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",
               "Encoding of narrow debug text of the title", Allowed("utf8", "shift_jis"));
 

@@ -115,8 +115,16 @@ constexpr std::string_view kGameUserContentDirName = "profile";
 
 }  // namespace
 
-ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile)
-    : title_(title), root_path_(title.user_data_root), user_profile_(user_profile) {}
+ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile,
+                               std::filesystem::path profile_root)
+    : title_(title),
+      root_path_(title.user_data_root),
+      profile_root_(std::move(profile_root)),
+      user_profile_(user_profile) {}
+
+const std::filesystem::path& ContentManager::RootFor(u64 xuid) const {
+  return xuid != 0 && !profile_root_.empty() ? profile_root_ : root_path_;
+}
 
 ContentManager::~ContentManager() = default;
 
@@ -130,8 +138,9 @@ std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
   auto title_id_str = std::format("{:08X}", title_id);
   auto content_type_str = std::format("{:08X}", static_cast<u32>(content_type));
 
-  // Layout is content_root/xuid/title_id/content_type/
-  return detail::ResolveChain(root_path_, xuid_str, title_id_str, content_type_str);
+  // Layout is content_root/xuid/title_id/content_type/, a user's content in the profile's folder
+  // (kernel.profile_root).
+  return detail::ResolveChain(RootFor(xuid), xuid_str, title_id_str, content_type_str);
 }
 
 std::filesystem::path ContentManager::ResolvePackagePath(
@@ -164,8 +173,8 @@ std::filesystem::path ContentManager::ResolvePackageHeaderPath(
   std::string final_name = std::string(file_name) + ".header";
 
   // Layout is content_root/xuid/title_id/Headers/content_type/filename.header
-  return detail::ResolveChain(root_path_, xuid_str, title_id_str, detail::kGameContentHeaderDirName,
-                              content_type_str, final_name);
+  return detail::ResolveChain(RootFor(xuid), xuid_str, title_id_str,
+                              detail::kGameContentHeaderDirName, content_type_str, final_name);
 }
 
 std::filesystem::path ContentManager::ResolveHeaderPathFor(
@@ -501,6 +510,11 @@ std::filesystem::path ContentManager::ResolveGameUserContentPath() {
   auto title_id = std::format("{:08X}", this->GetTitleID());
   auto user_name = rex::string::to_path(user_profile_.GetName());
 
+  // With a profile's folder (kernel.profile_root): profile_root/title_id/profile, not by name, so
+  // that renaming the profile keeps its settings.
+  if (!profile_root_.empty()) {
+    return profile_root_ / title_id / kGameUserContentDirName;
+  }
   return root_path_ / title_id / kGameUserContentDirName / user_name;
 }
 

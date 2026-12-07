@@ -89,7 +89,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 44 | `6be9f6b5` | ported | ui: install_content, a content package installed as the title's DLC |
 | 45 | `9e3bff50` | ported | mnk_tap_target: a control the keyboard pad presses as other keys are pressed |
 | 46 | `03219c2f` | ported | a guitar's whammy bar at rest until the guitar reports a position |
-| 47 | `57597ad0` | pending | profile_root and profile_name, a launcher's profiles |
+| 47 | `57597ad0` | ported | profile_root and profile_name, a launcher's profiles |
 | 48 | `d3acf886` | ported (with 46) | guitar_whammy_rest, 46's whammy rest only where a game asks |
 | 49 | `704a9bd8` | upstream | profile_root in UTF-8, the achievement files through wide paths |
 | 50 | `3e4ada31` | pending | the profile follows the controller that starts the game; the others are its guests |

@@ -88,7 +88,14 @@ class ContentManager final : public rex::xam::IContentManager {
    * @param title The kernel interfaces of the title. The user data root is taken from it.
    * @param user_profile The signed in profile.
    */
-  ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile);
+  /**
+   * @param profile_root The signed-in profile's folder (kernel.profile_root): a user's content
+   *        (that of a XUID other than 0: saves) and its settings in each title go there; the
+   *        content of XUID 0 (downloadable content) stays in the user data folder. Empty: all in
+   * the user data folder.
+   */
+  ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile,
+                 std::filesystem::path profile_root = {});
   ~ContentManager() override;
 
   std::vector<kernel::XCONTENT_AGGREGATE_DATA> ListContent(u32 device_id, u64 xuid,
@@ -180,7 +187,12 @@ class ContentManager final : public rex::xam::IContentManager {
   XAMTitle title_;
   std::atomic<int> device_count_{0};
   std::filesystem::path root_path_;
+  /** The signed-in profile's folder (kernel.profile_root), empty for root_path_. */
+  std::filesystem::path profile_root_;
   rex::xam::UserProfile& user_profile_;
+
+  /** The folder of a XUID's content: the profile's for a user, root_path_ for XUID 0. */
+  const std::filesystem::path& RootFor(u64 xuid) const;
 
   mutable rex::platform::RankedMutex mutex_{rex::platform::LockRank::kLeaf};
   std::unordered_map<string::StringKeyIgnoreCase, std::unique_ptr<ContentPackage>,

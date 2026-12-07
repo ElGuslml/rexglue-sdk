@@ -92,6 +92,16 @@ Result<void> XAMModule::Init() {
     return Err(signin_ui_cancel.error());
   }
   found.signin_ui_cancel = *signin_ui_cancel;
+  auto profile_root = FindSetting<std::filesystem::path>(*settings_, "kernel.profile_root");
+  if (!profile_root) {
+    return Err(profile_root.error());
+  }
+  found.profile_root = *profile_root;
+  auto profile_name = FindSetting<std::string>(*settings_, "kernel.profile_name");
+  if (!profile_name) {
+    return Err(profile_name.error());
+  }
+  found.profile_name = *profile_name;
   g_settings = found;
   return {};
 }

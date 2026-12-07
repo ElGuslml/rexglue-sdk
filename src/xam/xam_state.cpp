@@ -1,14 +1,19 @@
 #include "xam/xam_state.h"
 
 #include <atomic>
+#include <filesystem>
+#include <system_error>
 
 #include <rex/assert.h>
 #include <rex/module.h>
 #include <rex/logging/log_category.h>
+#include <rex/string/text.h>
 #include <rex/xam/title_lifecycle.h>
 #include <rex/kernel/object/notification_broadcaster.h>
 
 #include "xam/app/xam_apps.h"
+#include "xam/categories.h"
+#include "xam/xam_module.h"
 
 namespace rex::xam {
 
@@ -52,7 +57,22 @@ XAMTitle::XAMTitle(const XAMKernelInterfaces& title)
 XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
   app_manager_ = std::make_unique<rex::xam::AppManager>();
   user_profile_ = std::make_unique<rex::xam::UserProfile>();
-  content_manager_ = std::make_unique<ContentManager>(title_, *user_profile_);
+  // A launcher's profile (kernel.profile_root, kernel.profile_name): its name, and its folder for
+  // its saves and settings. Every profile keeps the one XUID, so a save bound to its owner loads in
+  // any profile.
+  std::filesystem::path profile_root;
+  if (const XAMSettings& settings = GetXAMSettings(); settings.profile_name) {
+    user_profile_->SetName(settings.profile_name->Get());
+    profile_root = settings.profile_root->Get();
+    if (!profile_root.empty()) {
+      std::error_code ec;
+      profile_root = std::filesystem::absolute(profile_root, ec);
+      REXXAM_INFO("Profile \"{}\", folder {}", user_profile_->GetName(),
+                  rex::string::PathToUTF8(profile_root));
+    }
+  }
+  content_manager_ =
+      std::make_unique<ContentManager>(title_, *user_profile_, std::move(profile_root));
   user_profile_->SetContentManager(*content_manager_,
                                    [this] { return content_manager_->GetTitleID(); });
   achievement_manager_ = std::make_unique<AchievementManager>();

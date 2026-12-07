@@ -272,6 +272,15 @@ class UserProfile {
   std::string GetName() const { return name_; }
 
   /**
+   * Sets the name the title gets (XamUserGetName, the sign-in info, the gamertag): ASCII, as an
+   * Xbox 360 gamertag and as XamUserGetName copies bytes, the accents of U+00C0 to U+017F folded,
+   * other characters left out, at most 15 characters. Empty, or nothing left: User.
+   *
+   * @param utf8 The profile's name.
+   */
+  REX_XAM_API void SetName(std::string_view utf8);
+
+  /**
    * @return Always 1.
    */
   u32 GetSigninState() const { return 1; }

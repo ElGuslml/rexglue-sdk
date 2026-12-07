@@ -845,7 +845,13 @@ void TitleState::WriteAchievementsForLaunchers() {
 
 void TitleState::LoadAchievements() {
   ReadAchievements();
-  const auto user_root = user_data_root_;
+  // The unlocks are the profile's (kernel.profile_root), the list for launchers the title's.
+  std::filesystem::path user_root = user_data_root_;
+  if (const std::filesystem::path profile_root = GetKernelSettings().profile_root.Get();
+      !profile_root.empty() && !user_root.empty()) {
+    std::error_code ec;
+    user_root = std::filesystem::absolute(profile_root, ec);
+  }
   if (!user_root.empty()) {
     xam_managers_->GetAchievementManager().LoadUnlockStateFrom(user_root,
                                                                xam_managers_->GetTitleID());

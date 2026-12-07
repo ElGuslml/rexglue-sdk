@@ -429,3 +429,18 @@ REX_TEST_CASE("A call that reads the content folders waits for an install in pro
     CHECK(listed == 1);
   });
 }
+
+REX_TEST_CASE("A profile name reaches the title as an Xbox 360 gamertag", "[xam]") {
+  rex::xam::UserProfile profile;
+  CHECK(profile.GetName() == "User");
+  profile.SetName("Gustávo Ñandú García 123");
+  CHECK(profile.GetName() == "Gustavo Nandu G");
+  profile.SetName("Æsir Œuvre");
+  CHECK(profile.GetName() == "AEsir OEuvre");
+  profile.SetName("  Ana  ");
+  CHECK(profile.GetName() == "Ana");
+  profile.SetName("日本語");
+  CHECK(profile.GetName() == "User");
+  profile.SetName("");
+  CHECK(profile.GetName() == "User");
+}

@@ -257,6 +257,8 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"mnk_tap_window_ms", "hid.mnk_tap_window_ms"},
     {"mnk_tap_hold_ms", "hid.mnk_tap_hold_ms"},
     {"guitar_whammy_rest", "hid.sdl.guitar_whammy_rest"},
+    {"profile_root", "kernel.profile_root"},
+    {"profile_name", "kernel.profile_name"},
 };
 
 }  // namespace

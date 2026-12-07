@@ -12,7 +12,10 @@
 #include <sstream>
 
 #include <format>
+#include <string>
+#include <string_view>
 #include <system_error>
+#include <utility>
 
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
@@ -20,6 +23,71 @@
 #include <rex/xam/user_profile.h>
 
 namespace rex::xam {
+
+namespace {
+
+/**
+ * A profile name for the title: ASCII, at most 15 characters. Latin letters with accents (U+00C0
+ * to U+017F) lose them; other characters are left out.
+ */
+std::string GamerName(std::string_view utf8) {
+  // U+00C0 to U+017F without their accents, 32 a line; '?' where it takes two letters (kTwo) or
+  // none (the signs x and /).
+  static constexpr char kFolded[] =
+      "AAAAAA?CEEEEIIIIDNOOOOO?OUUUUY??"
+      "aaaaaa?ceeeeiiiidnooooo?ouuuuy?y"
+      "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGg"
+      "GgGgHhHhIiIiIiIiIi??JjKkkLlLlLlL"
+      "lLlNnNnNnnNnOoOoOo??RrRrRrSsSsSs"
+      "SsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+  static_assert(sizeof(kFolded) - 1 == 0x180 - 0xC0);
+  static constexpr std::pair<u32, const char*> kTwo[] = {
+      {0xC6, "AE"},  {0xDE, "Th"},  {0xDF, "ss"},  {0xE6, "ae"}, {0xFE, "th"},
+      {0x132, "IJ"}, {0x133, "ij"}, {0x152, "OE"}, {0x153, "oe"}};
+  std::string name;
+  for (size_t i = 0; i < utf8.size();) {
+    // The next character's code point.
+    u32 c = static_cast<u8>(utf8[i]);
+    const size_t length = c < 0x80           ? 1
+                          : (c >> 5) == 0x6  ? 2
+                          : (c >> 4) == 0xE  ? 3
+                          : (c >> 3) == 0x1E ? 4
+                                             : 1;
+    if (length > 1) {
+      c &= 0x7Fu >> length;
+      for (size_t k = 1; k < length && i + k < utf8.size(); ++k) {
+        c = (c << 6) | (static_cast<u8>(utf8[i + k]) & 0x3Fu);
+      }
+    }
+    i += length;
+    if (c >= 0x20 && c < 0x7F) {
+      name += static_cast<char>(c);
+    } else if (c >= 0xC0 && c < 0x180 && kFolded[c - 0xC0] != '?') {
+      name += kFolded[c - 0xC0];
+    } else {
+      for (const auto& [code, letters] : kTwo) {
+        if (code == c) {
+          name += letters;
+        }
+      }
+    }
+  }
+  while (!name.empty() && name.front() == ' ') {
+    name.erase(name.begin());
+  }
+  name = name.substr(0, 15);
+  while (!name.empty() && name.back() == ' ') {
+    name.pop_back();
+  }
+  return name;
+}
+
+}  // namespace
+
+void UserProfile::SetName(std::string_view utf8) {
+  std::string name = GamerName(utf8);
+  name_ = name.empty() ? "User" : std::move(name);
+}
 
 UserProfile::UserProfile() {
   // A title rejects any XUID with bits 54 or 55 set (mask 0x00C0000000000000).

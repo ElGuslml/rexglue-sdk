@@ -36,6 +36,10 @@ struct XAMSettings {
   Setting<u32>* license_mask = nullptr; /**< Content license mask. */
   /** XamShowSigninUI acts as the sign-in UI the player cancels. */
   Setting<bool>* signin_ui_cancel = nullptr;
+  /** The signed-in profile's folder, empty for the user data folder. */
+  Setting<std::filesystem::path>* profile_root = nullptr;
+  /** The signed-in profile's name, UTF-8, empty for User. */
+  Setting<std::string>* profile_name = nullptr;
 };
 
 /** Returns the settings the XAM exports read. */
