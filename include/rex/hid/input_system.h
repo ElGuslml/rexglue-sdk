@@ -69,6 +69,19 @@ class REX_HID_API InputSettings final : public SettingOwner {
               "start, ls, rs, dpad_up, dpad_down, dpad_left, dpad_right). Empty for none");
   REX_SETTING(std::string, mnk_tap_sources, "",
               "The controls whose press presses mnk_tap_target, comma separated (a,b,y,x,lb)");
+  REX_SETTING(std::string, gamepad_tap_target, "",
+              "As mnk_tap_target, for a gamepad the title is told is a guitar (gamepad_subtype, "
+              "gamepad_device_subtypes): a control it also presses, briefly, when one of "
+              "gamepad_tap_sources is pressed, timed by mnk_tap_window_ms and mnk_tap_hold_ms and "
+              "allowed by the title's gate as the keyboard's. Empty for none");
+  REX_SETTING(std::string, gamepad_tap_sources, "",
+              "The controls whose press presses gamepad_tap_target, comma separated (a,b,y,x,lb)");
+  REX_SETTING(
+      bool, gamepad_whammy_rest, false,
+      "A gamepad, or the keyboard's pad, the title is told is a guitar: its right stick's X "
+      "axis is the whammy bar, at rest (-32768) while the stick is centred and fully pressed "
+      "at either side, as a guitar's bar. Off: the stick's own value, which a guitar title "
+      "reads as the bar held half way");
   REX_SETTING(i32, mnk_tap_window_ms, 20,
               "Presses of the tap sources within this many milliseconds of the first are one press "
               "of the target (a chord, one strum), which comes when the window ends",

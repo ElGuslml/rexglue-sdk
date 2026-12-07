@@ -218,6 +218,19 @@ struct InputSystem::State {
   Result<rex::hid::PadState> ReadRawLocked(u32 user, bool* blocked_out = nullptr);
   /** A device's buttons with its taps (hid.mnk_tap_target for the keyboard's pad). */
   u16 ApplyTapsLocked(detail::Device& device, u16 pad_buttons);
+  /**
+   * The subtype the title is told for a device whose driver reports a subtype (GetCapabilities),
+   * and the capability flags added to the driver's.
+   */
+  u8 ReportedSubtype(const detail::Device& device, u8 subtype, u16* flags = nullptr) const;
+  /**
+   * A gamepad the title is told is a guitar plays as one: its frets strum (hid.gamepad_tap_target)
+   * and its right stick's X is the whammy bar (hid.gamepad_whammy_rest).
+   *
+   * @return True when the device's right stick's X is a whammy bar (a real guitar's too), for the
+   *         merge of the user's bars.
+   */
+  bool PlayAsGuitarLocked(detail::Device& device, rex::hid::PadState& state);
   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
   /** SetPrimaryPressWindow's swap: the user's controller becomes user 0's and user 0's its user. */
   bool MakePrimaryLocked(u32 user);
@@ -277,6 +290,9 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
     if (const detail::Device* old = FindDeviceLocked(device.key)) {
       device.seen_buttons = old->seen_buttons;
       device.tap = old->tap;
+      device.subtype = old->subtype;
+    } else if (auto caps = sources[device.key.source]->GetDeviceCapabilities(device.key.id)) {
+      device.subtype = caps->subtype;
     }
   }
   for (const detail::Device& old : devices) {
@@ -338,6 +354,10 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
   const bool releasing = !blocked && (release_pending.load() & user_bit) != 0;
   rex::hid::PadState merged;
   bool any = false;
+  // The user's whammy bars (PlayAsGuitarLocked): the one pressed furthest. The merge takes the
+  // right stick's larger magnitude, which for a bar at rest at -32768 is the bar at rest.
+  bool whammy = false;
+  i32 whammy_rx = INT16_MIN;
   for (const detail::DeviceKey& key : users[user]) {
     auto state = sources[key.source]->GetDeviceState(key.id);
     if (!state) {
@@ -360,7 +380,13 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
     if (device) {
       state->buttons = ApplyTapsLocked(*device, state->buttons);
     }
+    // The controller in the player's hands, judged on the stick's own value: a stick read as a bar
+    // at rest is not moved.
     active.Observe(user, key, *state);
+    if (device && PlayAsGuitarLocked(*device, *state)) {
+      whammy = true;
+      whammy_rx = std::max<i32>(whammy_rx, state->thumb_rx);
+    }
     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
     if (device) {
       pressed |= static_cast<u16>(state->buttons & ~device->seen_buttons);
@@ -379,6 +405,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
   if (!any) {
     return std::unexpected(NotFound("no device answers for the user"));
   }
+  if (whammy) {
+    merged.thumb_rx = static_cast<i16>(whammy_rx);
+  }
   if (!owner.GetSettings().guide_button.Get()) {
     merged.buttons = static_cast<u16>(merged.buttons & ~rex::hid::kPadGuide);
   }
@@ -392,12 +421,22 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
 }
 
 u16 InputSystem::State::ApplyTapsLocked(detail::Device& device, u16 pad_buttons) {
-  if (device.key.source != keyboard_mouse_source) {
+  const InputSettings& settings = owner.GetSettings();
+  u16 target = 0;
+  u16 tap_sources = 0;
+  if (device.key.source == keyboard_mouse_source) {
+    target = detail::TapControlBits(settings.mnk_tap_target.Get());
+    tap_sources = detail::TapControlBits(settings.mnk_tap_sources.Get());
+  } else if (!device.synthetic && device.subtype == detail::kSubtypeGamepad &&
+             detail::IsGuitarSubtype(ReportedSubtype(device, device.subtype))) {
+    // A gamepad the title is told is a guitar: its frets strum as they are pressed.
+    target = detail::TapControlBits(settings.gamepad_tap_target.Get());
+    tap_sources = detail::TapControlBits(settings.gamepad_tap_sources.Get());
+  }
+  if (target == 0) {
+    device.tap.Reset(0);
     return pad_buttons;
   }
-  const InputSettings& settings = owner.GetSettings();
-  const u16 target = detail::TapControlBits(settings.mnk_tap_target.Get());
-  const u16 tap_sources = detail::TapControlBits(settings.mnk_tap_sources.Get());
   // The title's gate closed: no press is a tap, and the sources held are not new when it opens.
   if (bool (*gate)() = tap_gate.load(std::memory_order_acquire); gate && !gate()) {
     device.tap.Reset(static_cast<u16>(pad_buttons & tap_sources));
@@ -405,6 +444,59 @@ u16 InputSystem::State::ApplyTapsLocked(detail::Device& device, u16 pad_buttons)
   }
   return device.tap.Apply(pad_buttons, target, tap_sources, settings.mnk_tap_window_ms.Get(),
                           settings.mnk_tap_hold_ms.Get());
+}
+
+u8 InputSystem::State::ReportedSubtype(const detail::Device& device, u8 subtype, u16* flags) const {
+  // A music game asks for the kind of controller and gives a plain gamepad another part (Guitar
+  // Hero's and Rock Band's band games make it the singer, who needs a microphone). Reported as a
+  // guitar or a drum kit, the pad plays that part with the XInput controls those instruments use
+  // (frets on A, B, Y, X and LB, strumming on the D-pad, the whammy bar on the right stick); a pad
+  // named in hid.gamepad_device_subtypes plays its own (the singer stays a gamepad while the others
+  // play guitars), with the capability flags it adds.
+  const InputSettings& settings = owner.GetSettings();
+  const DeviceKind kind = DeviceKindFor(settings.gamepad_device_subtypes.Get(), device.pad.identity,
+                                        device.key.source == keyboard_mouse_source);
+  if (flags) {
+    *flags = static_cast<u16>(*flags | kind.flags);
+  }
+  if (subtype == detail::kSubtypeGamepad) {
+    if (kind.subtype >= 0) {
+      return kind.subtype > detail::kSubtypeGamepad ? static_cast<u8>(kind.subtype) : subtype;
+    }
+    const i32 gamepad = settings.gamepad_subtype.Get();
+    return gamepad != 0 ? static_cast<u8>(gamepad) : subtype;
+  }
+  // SDL gives every guitar one joystick type, so the SDL driver reports them all as a guitar (6),
+  // Rock Band's subtype; Guitar Hero's guitars are the alternate guitar (7) on the console, and
+  // Guitar Hero III's engine takes only that one as a guitar.
+  const i32 guitar = settings.guitar_subtype.Get();
+  if (guitar != 0 && subtype == detail::kSubtypeGuitar) {
+    return static_cast<u8>(guitar);
+  }
+  return subtype;
+}
+
+bool InputSystem::State::PlayAsGuitarLocked(detail::Device& device, rex::hid::PadState& state) {
+  const bool whammy_rest = owner.GetSettings().gamepad_whammy_rest.Get();
+  if (device.subtype != detail::kSubtypeGamepad) {
+    // A real guitar's bar is a bar already.
+    return whammy_rest && detail::IsGuitarSubtype(device.subtype);
+  }
+  if (!detail::IsGuitarSubtype(ReportedSubtype(device, device.subtype))) {
+    return false;
+  }
+  // The whammy bar: a guitar's rests at -32768 and the title reads the axis from there (Guitar
+  // Hero: Metallica takes its scripts' resting position, -0.76 of the axis, as the bar at rest), so
+  // a centred stick, 0, was the bar held about half way on every sustain. The stick's distance from
+  // the centre, on either side, is the bar's travel, past a tenth of it, where a stick may drift.
+  if (whammy_rest) {
+    constexpr i32 kDeadZone = 3277;
+    const i32 stick = state.thumb_rx;
+    const i32 travel = std::max(0, std::min(32767, stick < 0 ? -stick : stick) - kDeadZone);
+    state.thumb_rx =
+        static_cast<i16>(-32768 + static_cast<i64>(travel) * 65535 / (32767 - kDeadZone));
+  }
+  return whammy_rest;
 }
 
 Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
@@ -665,30 +757,11 @@ Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
         // those instruments use (frets on A, B, Y, X and LB, strumming on the D-pad, the whammy bar
         // on the right stick); a pad named in hid.gamepad_device_subtypes plays its own (the singer
         // stays a gamepad while the others play guitars), with the capability flags it adds.
-        bool named = false;
+        // The kind the title is told (ReportedSubtype).
         if (result) {
           if (const detail::Device* device = state.FindDeviceLocked(chosen)) {
-            const DeviceKind kind =
-                DeviceKindFor(settings_.gamepad_device_subtypes.Get(), device->pad.identity,
-                              chosen.source == state.keyboard_mouse_source);
-            result->flags = static_cast<u16>(result->flags | kind.flags);
-            if (kind.subtype >= 0 && result->subtype == detail::kSubtypeGamepad) {
-              named = true;
-              if (kind.subtype > detail::kSubtypeGamepad) {
-                result->subtype = static_cast<u8>(kind.subtype);
-              }
-            }
+            result->subtype = state.ReportedSubtype(*device, result->subtype, &result->flags);
           }
-        }
-        const i32 subtype = named ? 0 : settings_.gamepad_subtype.Get();
-        // SDL gives every guitar one joystick type, so the SDL driver reports them all as a
-        // guitar (6), Rock Band's subtype; Guitar Hero's guitars are the alternate guitar (7) on
-        // the console, and Guitar Hero III's engine takes only that one as a guitar.
-        const i32 guitar = settings_.guitar_subtype.Get();
-        if (result && subtype != 0 && result->subtype == detail::kSubtypeGamepad) {
-          result->subtype = static_cast<u8>(subtype);
-        } else if (result && guitar != 0 && result->subtype == detail::kSubtypeGuitar) {
-          result->subtype = static_cast<u8>(guitar);
         }
       }
     }

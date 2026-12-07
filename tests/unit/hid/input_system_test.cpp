@@ -938,3 +938,33 @@ REX_TEST_CASE("hid.gamepad_device_subtypes gives particular pads their own kind"
     REQUIRE(settings.gamepad_subtype.Set(0));
   });
 }
+
+REX_TEST_CASE("a gamepad played as a guitar rests its whammy bar and strums with its frets",
+              "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    rex::hid::InputSettings& settings = input.GetSettings();
+    REQUIRE(settings.gamepad_whammy_rest.Set(true));
+    // A plain gamepad keeps its stick.
+    CHECK(input.GetState(0)->state.thumb_rx == 0);
+    REQUIRE(settings.gamepad_subtype.Set(6));
+    // Reported as a guitar: centred is the bar at rest, either side all the way is pressed.
+    CHECK(input.GetState(0)->state.thumb_rx == INT16_MIN);
+    g_fake[0].states[1].thumb_rx = -32768;
+    CHECK(input.GetState(0)->state.thumb_rx == INT16_MAX);
+    g_fake[0].states[1].thumb_rx = 1000;
+    CHECK(input.GetState(0)->state.thumb_rx == INT16_MIN);
+    g_fake[0].states[1].thumb_rx = 0;
+
+    REQUIRE(settings.gamepad_tap_target.Set("dpad_down"));
+    REQUIRE(settings.gamepad_tap_sources.Set("a,b"));
+    REQUIRE(settings.mnk_tap_window_ms.Set(0));
+    g_fake[0].states[1].buttons = rex::hid::kPadA;
+    CHECK(input.GetState(0)->state.buttons == (rex::hid::kPadA | rex::hid::kPadDPadDown));
+    REQUIRE(settings.gamepad_tap_target.Set(""));
+    REQUIRE(settings.mnk_tap_window_ms.Set(20));
+    REQUIRE(settings.gamepad_subtype.Set(0));
+    REQUIRE(settings.gamepad_whammy_rest.Set(false));
+  });
+}

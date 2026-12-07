@@ -99,7 +99,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 54 | `a7540642` | ported (with 40) | xma: a frame whose length straddles an XMA1 packet's end is decoded |
 | 55 | `a2fa06a8` | ported | USB microphones answered with the host's recording devices |
 | 56 | `d1eb73df` | ported | gamepad_device_subtypes, the XInput subtype of particular gamepads |
-| 57 | `2b0e3196` | pending | a gamepad or the keyboard played as a guitar: frets strumming, whammy at rest |
+| 57 | `2b0e3196` | ported | a gamepad or the keyboard played as a guitar: frets strumming, whammy at rest |
 | 58 | `0ba73268` | upstream | the controllers read on several threads at once |
 | 59 | `78f84376` | pending | gamepad_device_remap, the layout of particular controllers |
 | 60 | `95a42ba7` | pending | whammy bars that rest elsewhere: calibration, a guitar reporting itself as a gamepad |

@@ -41,6 +41,14 @@ inline constexpr u32 kRepeatRateMs = 100;
 inline constexpr u8 kSubtypeUSBKeyboard = 0x00;
 inline constexpr u8 kSubtypeGamepad = 0x01;
 inline constexpr u8 kSubtypeGuitar = 0x06;
+inline constexpr u8 kSubtypeGuitarAlternate = 0x07;
+inline constexpr u8 kSubtypeGuitarBass = 0x0B;
+
+/** Reports whether a device subtype is a guitar's: Rock Band's, Guitar Hero's or a bass. */
+inline bool IsGuitarSubtype(u8 subtype) {
+  return subtype == kSubtypeGuitar || subtype == kSubtypeGuitarAlternate ||
+         subtype == kSubtypeGuitarBass;
+}
 
 inline constexpr u16 kKeystrokeKeyDown = 0x0001;
 inline constexpr u16 kKeystrokeKeyUp = 0x0002;
@@ -65,7 +73,8 @@ struct Device {
   bool counts = true;     /**< Counts as a connected pad of its user. */
   u16 seen_buttons = 0;   /**< The buttons down at the last read. */
   u32 ordinal = 0;
-  TapStrum tap; /**< The taps of its reads (hid.mnk_tap_target). */
+  u8 subtype = 0x01; /**< The driver's device subtype, read when the device appears. */
+  TapStrum tap;      /**< The taps of its reads (hid.mnk_tap_target, hid.gamepad_tap_target). */
 };
 
 /**
