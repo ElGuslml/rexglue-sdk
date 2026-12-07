@@ -11,8 +11,10 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -29,6 +31,7 @@
 #include <rex/utility.h>
 
 #include "ui/imgui_host.h"
+#include "ui/ui_fonts.h"
 
 #include <imgui.h>
 
@@ -347,9 +350,61 @@ void ImGuiHost::Initialize() {
     REXUI_WARN("Unable to load Japanese font, JP characters will be boxes");
   }
 #endif
+  AddDialogFonts();
 
   frame_time_tick_frequency_ = static_cast<f64>(rex::Clock::GetHostTickFrequency());
   last_frame_time_ticks_ = rex::Clock::GetHostTickCount();
+}
+
+void ImGuiHost::AddDialogFonts() {
+  ImGuiIO& io = ImGui::GetIO();
+#if REX_PLATFORM_WIN32
+  // MS Gothic for Japanese, read once and shared by the three fonts (the default font loads its
+  // own copy).
+  {
+    std::ifstream file("C:\\Windows\\Fonts\\msgothic.ttc", std::ios::binary | std::ios::ate);
+    const std::streamsize length = file ? static_cast<std::streamsize>(file.tellg()) : 0;
+    if (length > 0) {
+      japanese_font_.resize(static_cast<size_t>(length));
+      file.seekg(0);
+      if (!file.read(reinterpret_cast<char*>(japanese_font_.data()), length)) {
+        japanese_font_.clear();
+      }
+    }
+  }
+#endif
+  struct Source {
+    const unsigned char* data;
+    size_t size;
+    const char* name;
+  };
+  const std::array<Source, static_cast<size_t>(DialogFont::kCount)> sources = {{
+      {fonts::kBarlowRegular, fonts::kBarlowRegularSize, "Barlow Regular"},
+      {fonts::kBarlowSemiBold, fonts::kBarlowSemiBoldSize, "Barlow SemiBold"},
+      {fonts::kBarlowCondensedBold, fonts::kBarlowCondensedBoldSize, "Barlow Condensed Bold"},
+  }};
+  for (size_t i = 0; i < sources.size(); ++i) {
+    ImFontConfig config;
+    config.FontDataOwnedByAtlas = false;  // The embedded data.
+    std::snprintf(config.Name, sizeof(config.Name), "%s", sources[i].name);
+    // The atlas takes a mutable pointer but never writes a font it does not own.
+    dialog_fonts_[i] =
+        io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(sources[i].data),
+                                       static_cast<int>(sources[i].size), 16.0f, &config);
+    if (dialog_fonts_[i] && !japanese_font_.empty()) {
+      // The glyphs Barlow lacks (Japanese, and the kanji Chinese shares) come from MS Gothic.
+      ImFontConfig merge;
+      merge.MergeMode = true;
+      merge.FontDataOwnedByAtlas = false;
+      io.Fonts->AddFontFromMemoryTTF(japanese_font_.data(), static_cast<int>(japanese_font_.size()),
+                                     16.0f, &merge);
+    }
+  }
+}
+
+ImFont* ImGuiHost::GetDialogFont(DialogFont font) const {
+  const auto index = static_cast<size_t>(font);
+  return index < dialog_fonts_.size() ? dialog_fonts_[index] : nullptr;
 }
 
 void ImGuiHost::SetDisplay(u32 physical_width, u32 physical_height, f32 content_scale) {

@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <memory>
@@ -22,6 +23,7 @@
 
 #include <rex/utility.h>
 #include <rex/types.h>
+#include <rex/ui/style.h>
 #include <rex/ui/ui_system.h>
 #include <rex/ui/ui_event.h>
 
@@ -45,6 +47,8 @@ class ImGuiHost final {
   ImGuiIO& GetIO();
   ImGuiStyle& GetImGuiStyle();
   ImFontAtlas& GetFonts();
+  /** A font of the SDK's own dialogs, null when it did not load. */
+  ImFont* GetDialogFont(DialogFont font) const;
   const InputCapture& GetInputCapture() const { return capture_; }
 
   u64 AddDialog(IDialog& dialog);
@@ -65,6 +69,7 @@ class ImGuiHost final {
 
  private:
   void Initialize();
+  void AddDialogFonts();
   void ClearInput();
   void OnKey(InputEvent& e, bool is_down);
   void OnKeyChar(InputEvent& e);
@@ -82,6 +87,9 @@ class ImGuiHost final {
 
   Hooks hooks_;
   ImGuiContext* context_ = nullptr;
+  std::array<ImFont*, static_cast<size_t>(DialogFont::kCount)> dialog_fonts_{};
+  /** MS Gothic's file, read once and merged into each dialog font (the atlas does not own it). */
+  std::vector<u8> japanese_font_;
   InputCapture capture_;
   struct DialogEntry {
     IDialog* dialog;

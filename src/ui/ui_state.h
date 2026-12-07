@@ -120,6 +120,7 @@ struct UISystem::State {
   IAchievementRegistry* achievements = nullptr;
   u32 prompt_count = 0;
   ui::QuitPrompt quit_prompt;
+  std::atomic<u32> overlay_language{0}; /**< SetOverlayLanguage's XLanguage, 0 for none. */
   std::mutex toast_mutex;
   std::unique_ptr<ui::AchievementToastDialog> toast;
   ScopeGuard toast_listener;

@@ -85,7 +85,10 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   void CancelPrompts() override;
   void OfferQuitPrompt() override;
   void SetQuitPromptCondition(MoveOnlyFunction<bool()> condition) override;
-  void SetQuitPromptLanguage(u32 xlanguage) override;
+  void SetOverlayLanguage(u32 xlanguage) override;
+  u32 GetOverlayLanguage() override;
+  ImFont* GetDialogFont(ui::DialogFont font) override;
+  f32 GetContentScale() const override;
   bool IsQuitPromptOpen() const override;
   std::vector<ui::Monitor> GetDisplays() override;
   std::vector<platform::HostLocale> GetPreferredLocales() override;

@@ -79,7 +79,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 34 | `894cc861` | ported | ui: quit prompt offered on the title screen; input: a host input filter |
 | 35 | `61ccef74` | ported | ui: quit prompt through a condition, language set by the game |
 | 36 | `5a61aaf0` | ported | input: gamepad_remap, a controller's buttons moved to other Xbox 360 controls |
-| 37 | `de85e581` | pending | ui: ImGui textures on request, Barlow and a common style for the SDK's dialogs |
+| 37 | `de85e581` | ported | ui: ImGui textures on request, Barlow and a common style for the SDK's dialogs |
 | 38 | `7818452f` | pending | achievements: toast and list in the dialogs' style, icons on any drawer, cache for launchers |
 | 39 | `8b911bd9` | ported | audio: audio_callback_min_interval_us |
 | 40 | `0a3adc6b` | pending | xma: a packet's skip count carries into the next input buffer |

@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <exception>
 #include <format>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include <rex/apu/audio_system.h>
 #include <rex/path_settings.h>
@@ -52,6 +56,20 @@ void LogMessage(MessageType type, std::string_view title, std::string_view body)
       REXUI_INFO("{}: {}", title, body);
       break;
   }
+}
+
+/** The XLanguage of a host language code, 0 for one the console does not have. */
+u32 LanguageForCode(std::string_view code) {
+  constexpr std::pair<std::string_view, u32> kCodes[] = {
+      {"en", 1}, {"ja", 2}, {"de", 3}, {"fr", 4},  {"es", 5},  {"it", 6},
+      {"ko", 7}, {"zh", 8}, {"pt", 9}, {"pl", 11}, {"ru", 12},
+  };
+  for (const auto& [name, language] : kCodes) {
+    if (code == name) {
+      return language;
+    }
+  }
+  return 0;
 }
 
 }  // namespace
@@ -351,7 +369,7 @@ void UISystem::State::OpenWindow() {
   if (audio) {
     audio->SetFocused(focused.load());
   }
-  quit_prompt.Attach(input, registry, [this] { RequestClose(); });
+  quit_prompt.Attach(input, [this] { RequestClose(); });
 }
 
 void UISystem::State::CloseWindow() {
@@ -644,8 +662,41 @@ void UISystem::SetQuitPromptCondition(MoveOnlyFunction<bool()> condition) {
   state_->quit_prompt.SetCondition(std::move(condition));
 }
 
-void UISystem::SetQuitPromptLanguage(u32 xlanguage) {
-  state_->quit_prompt.SetLanguage(xlanguage);
+void UISystem::SetOverlayLanguage(u32 xlanguage) {
+  state_->overlay_language.store(xlanguage, std::memory_order_relaxed);
+}
+
+u32 UISystem::GetOverlayLanguage() {
+  State& s = *state_;
+  if (const u32 language = s.overlay_language.load(std::memory_order_relaxed)) {
+    return language;
+  }
+  if (s.registry) {
+    if (auto setting = s.registry->Find("kernel.user_language")) {
+      const std::string text = (*setting)->GetText();
+      u32 language = 0;
+      std::from_chars(text.data(), text.data() + text.size(), language);
+      if (language) {
+        return language;
+      }
+    }
+  }
+  // kernel.user_language 0 follows the host's language.
+  for (const platform::HostLocale& locale : GetPreferredLocales()) {
+    if (const u32 language = LanguageForCode(locale.language)) {
+      return language;
+    }
+  }
+  return 1;
+}
+
+ImFont* UISystem::GetDialogFont(ui::DialogFont font) {
+  State& s = *state_;
+  return s.imgui ? s.imgui->GetDialogFont(font) : nullptr;
+}
+
+f32 UISystem::GetContentScale() const {
+  return state_->content_scale;
 }
 
 bool UISystem::IsQuitPromptOpen() const {

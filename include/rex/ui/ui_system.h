@@ -99,6 +99,7 @@ class DialogBase : public IDialog {
 }  // namespace rex::ui
 
 struct ImDrawData;
+struct ImFont;
 struct ImFontAtlas;
 struct ImGuiIO;
 struct ImGuiStyle;
@@ -107,6 +108,7 @@ namespace rex::ui {
 
 class IUISystem;
 struct Style;
+enum class DialogFont : u8;
 
 /** One overlay a program adds. The name sets its toggle hotkey setting ui.bind.<name>. */
 struct OverlayConfig {
@@ -155,7 +157,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 6)
+REX_DECLARE_INTERFACE(IUISystem, 7)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -226,6 +228,17 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
    * Returns the SDK's dialog style.
    */
   virtual ui::Style& GetStyle() = 0;
+
+  /**
+   * Returns a font of the SDK's own dialogs (DialogStyle), which any size can be drawn at. UI
+   * thread.
+   *
+   * @return The font, or null when the window is not open.
+   */
+  virtual ImFont* GetDialogFont(ui::DialogFont font) = 0;
+
+  /** Returns the window's pixels per ImGui unit (the display's content scale). UI thread. */
+  virtual f32 GetContentScale() const = 0;
 
   /**
    * Adds overlays and registers their hotkey settings.
@@ -341,12 +354,22 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
   virtual void SetQuitPromptCondition(MoveOnlyFunction<bool()> condition) = 0;
 
   /**
-   * Sets the quit prompt's language, for a title that asks for its language in its own menu.
+   * Sets the language of the SDK's own dialogs (the quit prompt, the achievement toast and list),
+   * for a title that asks for its language in its own menu instead of following
+   * kernel.user_language. Any thread.
+   *
+   * @param xlanguage An XLanguage, or 0 for kernel.user_language.
+   */
+  virtual void SetOverlayLanguage(u32 xlanguage) = 0;
+
+  /**
+   * Returns the language the SDK's own dialogs draw in: SetOverlayLanguage's, else
+   * kernel.user_language, else the host's first preferred language the console has, else English.
    * Any thread.
    *
-   * @param xlanguage An XLanguage, or 0 for kernel.user_language (and the host's when that is 0).
+   * @return An XLanguage.
    */
-  virtual void SetQuitPromptLanguage(u32 xlanguage) = 0;
+  virtual u32 GetOverlayLanguage() = 0;
 
   /** Reports whether the quit prompt is open or opening. Any thread. */
   virtual bool IsQuitPromptOpen() const = 0;

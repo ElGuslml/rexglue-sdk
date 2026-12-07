@@ -9,19 +9,18 @@
 #include "ui/quit_prompt.h"
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <memory>
-#include <string>
-#include <string_view>
 
 #include <imgui.h>
 
 #include <rex/logging/log_category.h>
-#include <rex/platform/locale.h>
 #include <rex/setting.h>
+#include <rex/ui/style.h>
 #include <rex/ui/ui_system.h>
+
+#include "ui/overlay/dialog_draw.h"
 
 namespace rex::ui {
 namespace {
@@ -41,8 +40,8 @@ struct Texts {
 };
 
 /**
- * The texts for an XLanguage. The default ImGui font has Latin-1 and, on Windows, Japanese: the
- * languages it cannot draw (Korean, Chinese, Polish, Russian) get English.
+ * The texts for an XLanguage. The dialog fonts have Latin and, on Windows, Japanese: the languages
+ * they cannot draw (Korean, Chinese, Polish, Russian) get English.
  */
 const Texts& TextsFor(u32 language) {
   static const Texts kEnglish = {"Are you sure you want to quit the game?", "Quit", "Cancel"};
@@ -69,20 +68,6 @@ const Texts& TextsFor(u32 language) {
     default:
       return kEnglish;
   }
-}
-
-/** The XLanguage of a host language code, 0 for one the console does not have. */
-u32 LanguageForCode(std::string_view code) {
-  constexpr std::pair<std::string_view, u32> kCodes[] = {
-      {"en", 1}, {"ja", 2}, {"de", 3}, {"fr", 4},  {"es", 5},  {"it", 6},
-      {"ko", 7}, {"zh", 8}, {"pt", 9}, {"pl", 11}, {"ru", 12},
-  };
-  for (const auto& [name, language] : kCodes) {
-    if (code == name) {
-      return language;
-    }
-  }
-  return 0;
 }
 
 }  // namespace
@@ -129,44 +114,64 @@ class QuitPrompt::Dialog final : public DialogBase {
       return false;
     }
 
-    // The default font is a 10-pixel bitmap font: scaled by whole steps with the screen's height,
-    // so that the text is about 1/36 of it.
-    const f32 scale = std::max(1.0f, std::floor(io.DisplaySize.y / 360.0f));
+    // DialogStyle, in Barlow, scaled with the screen's height. The layout in pixels of a 720-line
+    // screen.
+    constexpr f32 kPad = 28.0f;
+    constexpr f32 kQuestionEm = 18.0f;
+    constexpr f32 kChoiceHeight = 40.0f;
+    constexpr f32 kGap = 12.0f;
+    const f32 scale = dialog::Painter::ScaleFor(io);
+    const dialog::Painter back(owner_.ui_, ImGui::GetBackgroundDrawList(), scale);
+    const DialogStyle& style = back.style();
+    const f32 max_text = std::min(back.Px(520.0f), io.DisplaySize.x - back.Px(96.0f));
+    const f32 question_width =
+        std::min(back.Measure(DialogFont::kSemiBold, kQuestionEm, texts_.question), max_text);
+    const f32 question_height = back.Paragraph(DialogFont::kSemiBold, kQuestionEm, ImVec2(0, 0),
+                                               max_text, style.text, texts_.question, 0, false);
+    const f32 quit_width = ChoiceWidth(back, texts_.quit);
+    const f32 cancel_width = ChoiceWidth(back, texts_.cancel);
+    const f32 choices_width = quit_width + back.Px(kGap) + cancel_width;
+    const f32 width =
+        std::max({question_width, choices_width, back.Px(300.0f)}) + back.Px(kPad) * 2.0f;
+    const f32 height =
+        back.Px(kPad) * 2.0f + question_height + back.Px(22.0f) + back.Px(kChoiceHeight);
+    const ImVec2 min(std::floor((io.DisplaySize.x - width) * 0.5f),
+                     std::floor((io.DisplaySize.y - height) * 0.5f));
+    const ImVec2 max(min.x + width, min.y + height);
 
-    // The game dimmed behind the dialog.
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize,
-                                                  IM_COL32(0, 0, 0, 150));
+    // The game dimmed behind the dialog, the card.
+    back.list()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, back.Pack(style.dim_background));
+    back.Shadow(min, max, style.rounding);
+    back.Rect(min, max, style.background, style.rounding);
+    back.Border(min, max, style.border, style.rounding);
 
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 10.0f * scale));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f * scale, 8.0f * scale));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f * scale);
+    ImGui::SetNextWindowPos(min, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("##quit_prompt", nullptr,
-                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * scale);
-    ImGui::TextUnformatted(texts_.question);
-    ImGui::Dummy(ImVec2(0, 4.0f * scale));
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoNav);
+    const dialog::Painter p(owner_.ui_, ImGui::GetWindowDrawList(), scale);
+    // The question, centered line by line.
+    p.Paragraph(DialogFont::kSemiBold, kQuestionEm,
+                ImVec2(min.x + (width - max_text) * 0.5f, min.y + p.Px(kPad)), max_text, style.text,
+                texts_.question, 0, true, 0.5f);
     // The two choices, centered under the question.
-    const f32 width_a = ChoiceWidth(texts_.quit, scale);
-    const f32 width_b = ChoiceWidth(texts_.cancel, scale);
-    const f32 gap = 24.0f * scale;
-    const f32 offset = (ImGui::GetContentRegionAvail().x - (width_a + gap + width_b)) * 0.5f;
-    if (offset > 0) {
-      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offset);
-    }
-    if (Choice("##quit", 'A', IM_COL32(96, 176, 48, 255), texts_.quit, scale)) {
+    const f32 choice_y = max.y - p.Px(kPad) - p.Px(kChoiceHeight);
+    const f32 choice_x = min.x + (width - choices_width) * 0.5f;
+    ImGui::SetCursorScreenPos(ImVec2(choice_x, choice_y));
+    if (Choice(p, "##quit", 'A', Color::FromRGBA(0.376f, 0.690f, 0.188f, 1.0f), texts_.quit,
+               quit_width)) {
       Accept();
     }
-    ImGui::SameLine(0, gap);
-    if (Choice("##cancel", 'B', IM_COL32(200, 48, 48, 255), texts_.cancel, scale)) {
+    ImGui::SetCursorScreenPos(ImVec2(choice_x + quit_width + p.Px(kGap), choice_y));
+    if (Choice(p, "##cancel", 'B', Color::FromRGBA(0.784f, 0.188f, 0.188f, 1.0f), texts_.cancel,
+               cancel_width)) {
       cancelled_ = true;
     }
-    ImGui::PopFont();
     ImGui::End();
-    ImGui::PopStyleVar(3);
+    ImGui::PopStyleVar();
     // After an accept the dialog stays, and the title's input blocked, until the window closes.
     return accepted_ || !cancelled_;
   }
@@ -183,32 +188,36 @@ class QuitPrompt::Dialog final : public DialogBase {
     }
   }
 
-  /** A choice: the controller button as a colored disc with its letter, then the label. */
-  static f32 ChoiceWidth(const char* label, f32 scale) {
-    const f32 disc = ImGui::GetTextLineHeight() * 1.5f;
-    return disc + 6.0f * scale + ImGui::CalcTextSize(label).x;
+  /**
+   * A choice: a rounded button with the controller button as a colored disc with its letter, then
+   * the label.
+   */
+  static f32 ChoiceWidth(const dialog::Painter& p, const char* label) {
+    return p.Px(14.0f + 24.0f + 10.0f + 18.0f) + p.Measure(DialogFont::kSemiBold, 15.0f, label);
   }
 
   /** Draws a choice. Clickable. */
-  static bool Choice(const char* id, char letter, ImU32 color, const char* label, f32 scale) {
-    const f32 line = ImGui::GetTextLineHeight();
-    const f32 disc = line * 1.5f;
-    const ImVec2 size(ChoiceWidth(label, scale), disc);
+  static bool Choice(const dialog::Painter& p, const char* id, char letter, Color color,
+                     const char* label, f32 width) {
+    const DialogStyle& style = p.style();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 size(width, p.Px(40.0f));
     const bool clicked = ImGui::InvisibleButton(id, size);
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImVec2 center(origin.x + disc * 0.5f, origin.y + disc * 0.5f);
-    if (ImGui::IsItemHovered()) {
-      draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y),
-                          IM_COL32(255, 255, 255, 30), 4.0f * scale);
-    }
-    draw->AddCircleFilled(center, disc * 0.5f, color);
+    const bool hovered = ImGui::IsItemHovered();
+    p.Rect(origin, ImVec2(origin.x + size.x, origin.y + size.y),
+           hovered ? style.hover : style.raised, 20.0f);
+    const f32 disc = p.Px(24.0f);
+    const ImVec2 center(origin.x + p.Px(14.0f) + disc * 0.5f, origin.y + size.y * 0.5f);
+    p.list()->AddCircleFilled(center, disc * 0.5f, p.Pack(color));
     const char text[2] = {letter, 0};
-    const ImVec2 letter_size = ImGui::CalcTextSize(text);
-    draw->AddText(ImVec2(center.x - letter_size.x * 0.5f, center.y - letter_size.y * 0.5f),
-                  IM_COL32(255, 255, 255, 255), text);
-    draw->AddText(ImVec2(origin.x + disc + 6.0f * scale, origin.y + (disc - line) * 0.5f),
-                  ImGui::GetColorU32(ImGuiCol_Text), label);
+    const f32 letter_width = p.Measure(DialogFont::kCondensedBold, 14.0f, text);
+    p.Text(DialogFont::kCondensedBold, 14.0f,
+           ImVec2(center.x - letter_width * 0.5f, center.y - p.LineHeight(14.0f) * 0.5f),
+           colors::kWhite, text);
+    p.Text(DialogFont::kSemiBold, 15.0f,
+           ImVec2(origin.x + p.Px(14.0f) + disc + p.Px(10.0f),
+                  origin.y + (size.y - p.LineHeight(15.0f)) * 0.5f),
+           style.text, label);
     return clicked;
   }
 
@@ -222,10 +231,8 @@ QuitPrompt::QuitPrompt(IUISystem& ui, UISettings& settings) : ui_(ui), settings_
 
 QuitPrompt::~QuitPrompt() = default;
 
-void QuitPrompt::Attach(rex::hid::IInputSystem* input, ISettingsRegistry* registry,
-                        MoveOnlyFunction<void()> close) {
+void QuitPrompt::Attach(rex::hid::IInputSystem* input, MoveOnlyFunction<void()> close) {
   input_ = input;
-  registry_ = registry;
   close_ = std::move(close);
   if (input_) {
     filter_guard_ =
@@ -238,7 +245,6 @@ void QuitPrompt::Attach(rex::hid::IInputSystem* input, ISettingsRegistry* regist
 void QuitPrompt::Detach() {
   filter_guard_.Reset();
   input_ = nullptr;
-  registry_ = nullptr;
   close_ = {};
   std::lock_guard lock(mutex_);
   open_ = false;
@@ -251,10 +257,6 @@ void QuitPrompt::Offer() {
 void QuitPrompt::SetCondition(MoveOnlyFunction<bool()> condition) {
   std::lock_guard lock(mutex_);
   condition_ = std::move(condition);
-}
-
-void QuitPrompt::SetLanguage(u32 xlanguage) {
-  language_.store(xlanguage, std::memory_order_relaxed);
 }
 
 bool QuitPrompt::IsOpen() const {
@@ -304,31 +306,8 @@ void QuitPrompt::OpenDialog() {
     open_ = false;
     return;
   }
-  ui_.AddDialog(std::make_unique<Dialog>(*this, ResolveLanguage()));
+  ui_.AddDialog(std::make_unique<Dialog>(*this, ui_.GetOverlayLanguage()));
   REXUI_INFO("[quit_prompt] Quit the game? (A: quit, B: cancel)");
-}
-
-u32 QuitPrompt::ResolveLanguage() const {
-  if (const u32 language = language_.load(std::memory_order_relaxed)) {
-    return language;
-  }
-  if (registry_) {
-    if (auto setting = registry_->Find("kernel.user_language")) {
-      const std::string text = (*setting)->GetText();
-      u32 language = 0;
-      std::from_chars(text.data(), text.data() + text.size(), language);
-      if (language) {
-        return language;
-      }
-    }
-  }
-  // kernel.user_language 0 follows the host's language.
-  for (const platform::HostLocale& locale : ui_.GetPreferredLocales()) {
-    if (const u32 language = LanguageForCode(locale.language)) {
-      return language;
-    }
-  }
-  return 1;
 }
 
 }  // namespace rex::ui

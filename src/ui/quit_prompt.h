@@ -15,7 +15,6 @@
 
 #include <rex/hid/input_system.h>
 #include <rex/hid/pad.h>
-#include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 
@@ -29,8 +28,9 @@ class UISettings;
  * The title says when it shows a screen the player can quit from: Offer on every frame of that
  * screen, or SetCondition once with a test of its state, run when a press of B begins. A press of
  * B that begins while it is offered opens a dialog over the dimmed game, "Are you sure you want to
- * quit the game?" in the title's language, which A or Enter accepts (the window closes, as with its
- * close button) and B or Escape cancels; the mouse works too.
+ * quit the game?" in the overlays' language (IUISystem::GetOverlayLanguage), on a card in
+ * DialogStyle, which A or Enter accepts (the window closes, as with its close button) and B or
+ * Escape cancels; the mouse works too.
  *
  * The title never sees those presses: the press of B that opens the dialog is taken from its read
  * (the input system's host filter), and the dialog takes exclusive input while it shows, so the
@@ -51,11 +51,9 @@ class QuitPrompt {
    * Starts watching the title's reads of the pads. UI thread, when the window opens.
    *
    * @param input The input system, or null for none (the prompt never opens then).
-   * @param registry The settings, for kernel.user_language.
    * @param close Closes the window as its close button does. UI thread.
    */
-  void Attach(rex::hid::IInputSystem* input, ISettingsRegistry* registry,
-              MoveOnlyFunction<void()> close);
+  void Attach(rex::hid::IInputSystem* input, MoveOnlyFunction<void()> close);
 
   /** Stops watching and forgets the window. UI thread, when the window closes. */
   void Detach();
@@ -70,9 +68,6 @@ class QuitPrompt {
    */
   void SetCondition(MoveOnlyFunction<bool()> condition);
 
-  /** The dialog's XLanguage, 0 for kernel.user_language. Any thread. */
-  void SetLanguage(u32 xlanguage);
-
   /** Reports whether the dialog is open or opening. Any thread. */
   bool IsOpen() const;
 
@@ -82,19 +77,16 @@ class QuitPrompt {
 
   bool Filter(u32 user, const rex::hid::PadState& state, bool blocked);
   void OpenDialog();
-  u32 ResolveLanguage() const;
 
   IUISystem& ui_;
   UISettings& settings_;
 
   // UI thread.
   rex::hid::IInputSystem* input_ = nullptr;
-  ISettingsRegistry* registry_ = nullptr;
   MoveOnlyFunction<void()> close_;
   ScopeGuard filter_guard_;
 
-  std::atomic<i64> offered_at_{0}; /**< Steady clock ticks of the last Offer, 0 for never. */
-  std::atomic<u32> language_{0};
+  std::atomic<i64> offered_at_{0};  /**< Steady clock ticks of the last Offer, 0 for never. */
   std::atomic<bool> accept_{false}; /**< A new press of A while the dialog shows. */
   std::atomic<bool> cancel_{false}; /**< A new press of B while the dialog shows. */
 
