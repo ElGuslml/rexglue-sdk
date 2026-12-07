@@ -203,7 +203,7 @@ REX_TEST_CASE("Online play: two titles' virtual sockets on one port talk through
   XNADDR host_addr{};
   host->GetTitleXnAddr(&host_addr);
   u32 host_in_friend = 0;
-  REQUIRE(friend_net->XnAddrToInAddr(host_addr, &host_in_friend) == 0);
+  REQUIRE(friend_net->XnAddrToInAddr(host_addr, nullptr, &host_in_friend) == 0);
   const u8 data[] = {'h', 'i'};
   rex::xam::N_XSOCKADDR_IN to = Address(host_in_friend, 1000);
   CHECK(friend_socket->SendTo(const_cast<u8*>(data), sizeof(data), 0, &to, 16) == sizeof(data));
@@ -219,7 +219,7 @@ REX_TEST_CASE("Online play: two titles' virtual sockets on one port talk through
   XNADDR friend_addr{};
   friend_net->GetTitleXnAddr(&friend_addr);
   u32 friend_in_host = 0;
-  REQUIRE(host->XnAddrToInAddr(friend_addr, &friend_in_host) == 0);
+  REQUIRE(host->XnAddrToInAddr(friend_addr, nullptr, &friend_in_host) == 0);
   CHECK(static_cast<u32>(result.from.sin_addr) == friend_in_host);
   CHECK(static_cast<u16>(result.from.sin_port) == 1000);
 
@@ -236,7 +236,6 @@ REX_TEST_CASE("Online play: the XNet exports and the title's sockets use the vir
     auto& xam = rex::xam::CurrentXAM();
     xam.GetUserProfile().SignInOnline({}, "0009000000ABCDEF");
     auto net = MakeNet(kOnlineXUID, 0x41560830);
-    net->Start({});
     const u32 self = net->GetSelfInAddr();
     xam.SetOnlineNet(std::move(net));
 

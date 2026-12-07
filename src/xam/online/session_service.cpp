@@ -1,0 +1,566 @@
+/**
+ * @file        xam/online/session_service.cpp
+ * @brief       Online play: Xbox Live's sessions between friends (see session_service.h)
+ *
+ * @license     BSD 3-Clause License, as the rest of the SDK (LICENSE in the project root). Added on
+ *              the recomp branch of ElGuslml/rexglue-sdk (RECOMP.md, change 91).
+ */
+
+#include "xam/online/session_service.h"
+
+#include <algorithm>
+#include <cstring>
+#include <format>
+#include <random>
+
+#include "xam/categories.h"
+#include "xam/online/virtual_net.h"
+
+namespace rex::xam::online {
+
+namespace {
+
+/** The sessions' channel on the virtual network, and its messages. */
+constexpr u8 kChannel = 1;
+constexpr u8 kMessageSessions = 1; /**< The sender's hosted sessions, all of them. */
+constexpr u8 kMessageRequest = 2;  /**< Asks for the receiver's. */
+
+void Put16(std::vector<u8>& out, u16 v) {
+  out.push_back(static_cast<u8>(v));
+  out.push_back(static_cast<u8>(v >> 8));
+}
+
+void Put32(std::vector<u8>& out, u32 v) {
+  Put16(out, static_cast<u16>(v));
+  Put16(out, static_cast<u16>(v >> 16));
+}
+
+/** Reads a message's little endian fields; ok turns false at the first read past its end. */
+struct Reader {
+  const u8* data;
+  size_t size;
+  size_t at = 0;
+  bool ok = true;
+
+  const u8* Bytes(size_t n) {
+    if (at + n > size) {
+      ok = false;
+      return nullptr;
+    }
+    const u8* p = data + at;
+    at += n;
+    return p;
+  }
+  u8 U8() {
+    const u8* p = Bytes(1);
+    return p ? p[0] : 0;
+  }
+  u16 U16() {
+    const u8* p = Bytes(2);
+    return p ? static_cast<u16>(p[0] | (p[1] << 8)) : 0;
+  }
+  u32 U32() {
+    const u32 lo = U16();
+    return lo | (static_cast<u32>(U16()) << 16);
+  }
+};
+
+std::string KidText(const std::array<u8, kXnKidSize>& kid) {
+  std::string text;
+  for (const u8 b : kid) {
+    text += std::format("{:02X}", b);
+  }
+  return text;
+}
+
+/** UTF-16 big endian with its terminator, as a guest's unicode property. */
+std::vector<u8> Utf16Be(const std::string& text) {
+  std::vector<u8> out;
+  for (const unsigned char c : text) {
+    out.push_back(0);
+    out.push_back(c);
+  }
+  out.push_back(0);
+  out.push_back(0);
+  return out;
+}
+
+}  // namespace
+
+SessionService::SessionService(VirtualNet& net, u64 self_xuid, std::string self_name,
+                               std::function<void(u32)> invite)
+    : net_(net),
+      self_xuid_(self_xuid),
+      self_name_(std::move(self_name)),
+      invite_(std::move(invite)) {
+  net_.SetControlHandler(
+      kChannel, [this](u64 peer, const u8* data, size_t size) { OnControl(peer, data, size); });
+  net_.SetPeerHandler([this](u64 peer, bool connected) { OnPeer(peer, connected); });
+}
+
+u64 SessionService::LocalUserXuid(u32 user_index) const {
+  // As XamUserGetSigninInfo gives them: the profile's online XUID, a guest's from it.
+  return user_index == 0 ? self_xuid_ : self_xuid_ ^ (static_cast<u64>(user_index) << 32);
+}
+
+bool SessionService::IsAdvertised(const LocalSession& session) {
+  // A host's sessions of a peer network (a party, a match), not a single player's.
+  return session.host && (session.flags & kUsesPeerNetwork);
+}
+
+void SessionService::SetContext(u32 user_index, u32 id, u32 value) {
+  std::lock_guard lock(mutex_);
+  users_[user_index].contexts[id] = value;
+}
+
+void SessionService::SetProperty(u32 user_index, u32 id, const std::vector<u8>& value) {
+  std::lock_guard lock(mutex_);
+  users_[user_index].properties[id] = value;
+}
+
+void SessionService::Create(u32 obj, u32 flags, u32 user_index, u32 max_public, u32 max_private,
+                            SessionInfo* info, u64* nonce) {
+  std::random_device random;
+  LocalSession session;
+  session.obj = obj;
+  session.flags = flags;
+  session.user_index = user_index;
+  session.max_public = max_public;
+  session.max_private = max_private;
+  session.host = (flags & kHost) != 0;
+  session.nonce = (static_cast<u64>(random()) << 32) | random();
+  if (session.host) {
+    // A new session: its key ID (XNET_XNKID_ONLINE_PEER) and key, this title as its host.
+    for (u8& b : session.info.xnkid) {
+      b = static_cast<u8>(random());
+    }
+    session.info.xnkid[0] = static_cast<u8>(0x80 | (session.info.xnkid[0] & 0x0F));
+    for (u8& b : session.info.xnkey) {
+      b = static_cast<u8>(random());
+    }
+    net_.GetTitleXnAddr(&session.info.host);
+    *info = session.info;
+  } else {
+    // Joining the session the title found (a search, an invite): its info as given.
+    session.info = *info;
+  }
+  *nonce = session.nonce;
+  REXXAM_INFO("online: session {:08X} created ({}), flags {:08X}, {} + {} slots, id {}", obj,
+              session.host ? "host" : "joined", flags, max_public, max_private,
+              KidText(session.info.xnkid));
+  bool invite;
+  {
+    std::lock_guard lock(mutex_);
+    sessions_[obj] = session;
+    invite = MaybeInvite();
+  }
+  if (IsAdvertised(session)) {
+    Advertise(0);
+  }
+  if (invite) {
+    invite_(0);
+  }
+}
+
+void SessionService::Delete(u32 obj) {
+  bool advertised = false;
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = sessions_.find(obj);
+    if (it == sessions_.end()) {
+      return;
+    }
+    advertised = IsAdvertised(it->second);
+    REXXAM_INFO("online: session {:08X} deleted (id {})", obj, KidText(it->second.info.xnkid));
+    sessions_.erase(it);
+  }
+  if (advertised) {
+    Advertise(0);
+  }
+}
+
+void SessionService::JoinLocal(u32 obj, const std::vector<u32>& user_indices,
+                               const std::vector<bool>& is_private) {
+  bool advertised = false;
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = sessions_.find(obj);
+    if (it == sessions_.end()) {
+      return;
+    }
+    auto& members = it->second.members;
+    for (size_t i = 0; i < user_indices.size(); ++i) {
+      const u64 xuid = LocalUserXuid(user_indices[i]);
+      if (std::ranges::none_of(members, [&](const SessionMember& m) { return m.xuid == xuid; })) {
+        members.push_back({xuid, user_indices[i], i < is_private.size() && is_private[i]});
+      }
+    }
+    advertised = IsAdvertised(it->second);
+  }
+  if (advertised) {
+    Advertise(0);
+  }
+}
+
+void SessionService::JoinRemote(u32 obj, const std::vector<u64>& xuids,
+                                const std::vector<bool>& is_private) {
+  bool advertised = false;
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = sessions_.find(obj);
+    if (it == sessions_.end()) {
+      return;
+    }
+    auto& members = it->second.members;
+    for (size_t i = 0; i < xuids.size(); ++i) {
+      if (std::ranges::none_of(members,
+                               [&](const SessionMember& m) { return m.xuid == xuids[i]; })) {
+        members.push_back({xuids[i], 0xFE, i < is_private.size() && is_private[i]});
+        REXXAM_INFO("online: {:016X} joined session {:08X}", xuids[i], obj);
+      }
+    }
+    advertised = IsAdvertised(it->second);
+  }
+  if (advertised) {
+    Advertise(0);
+  }
+}
+
+void SessionService::LeaveLocal(u32 obj, const std::vector<u32>& user_indices) {
+  std::vector<u64> xuids;
+  for (const u32 user_index : user_indices) {
+    xuids.push_back(LocalUserXuid(user_index));
+  }
+  LeaveRemote(obj, xuids);
+}
+
+void SessionService::LeaveRemote(u32 obj, const std::vector<u64>& xuids) {
+  bool advertised = false;
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = sessions_.find(obj);
+    if (it == sessions_.end()) {
+      return;
+    }
+    std::erase_if(it->second.members, [&](const SessionMember& m) {
+      return std::ranges::find(xuids, m.xuid) != xuids.end();
+    });
+    advertised = IsAdvertised(it->second);
+  }
+  if (advertised) {
+    Advertise(0);
+  }
+}
+
+void SessionService::Modify(u32 obj, u32 flags, u32 max_public, u32 max_private) {
+  bool advertised = false;
+  bool invite = false;
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = sessions_.find(obj);
+    if (it == sessions_.end()) {
+      return;
+    }
+    // The flags that can change (invites, joining); the rest stay the creation's.
+    constexpr u32 kModifiable = 0xF00;
+    it->second.flags = (it->second.flags & ~kModifiable) | (flags & kModifiable);
+    it->second.max_public = max_public;
+    it->second.max_private = max_private;
+    advertised = IsAdvertised(it->second);
+    invite = MaybeInvite();
+  }
+  if (advertised) {
+    Advertise(0);
+  }
+  if (invite) {
+    invite_(0);
+  }
+}
+
+void SessionService::Start(u32 obj) {
+  bool advertised = false;
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = sessions_.find(obj);
+    if (it == sessions_.end()) {
+      return;
+    }
+    it->second.started = true;
+    advertised = IsAdvertised(it->second);
+  }
+  if (advertised) {
+    Advertise(0);
+  }
+}
+
+void SessionService::End(u32 obj) {
+  bool advertised = false;
+  {
+    std::lock_guard lock(mutex_);
+    const auto it = sessions_.find(obj);
+    if (it == sessions_.end()) {
+      return;
+    }
+    it->second.started = false;
+    advertised = IsAdvertised(it->second);
+  }
+  if (advertised) {
+    Advertise(0);
+  }
+}
+
+std::optional<LocalSession> SessionService::GetDetails(u32 obj) const {
+  std::lock_guard lock(mutex_);
+  const auto it = sessions_.find(obj);
+  if (it == sessions_.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+std::vector<AdvertisedSession> SessionService::Search(
+    const std::vector<std::pair<u32, u32>>& contexts, u32 max_results) const {
+  std::vector<AdvertisedSession> results;
+  std::lock_guard lock(mutex_);
+  for (const auto& [peer, sessions] : remote_) {
+    for (const AdvertisedSession& session : sessions) {
+      if (!(session.flags & kUsesMatchmaking)) {
+        continue;
+      }
+      if (session.started && (session.flags & kJoinInProgressDisabled)) {
+        continue;
+      }
+      if (session.max_public <= session.filled_public) {
+        continue;
+      }
+      // Ranked or not, and the game mode, where both say.
+      bool matches = true;
+      for (const auto& [id, value] : contexts) {
+        if (id != kContextGameType && id != kContextGameMode) {
+          continue;
+        }
+        for (const auto& [session_id, session_value] : session.contexts) {
+          if (session_id == id && session_value != value) {
+            matches = false;
+          }
+        }
+      }
+      if (matches && results.size() < max_results) {
+        results.push_back(session);
+      }
+    }
+  }
+  return results;
+}
+
+std::optional<AdvertisedSession> SessionService::FindById(
+    const std::array<u8, kXnKidSize>& xnkid) const {
+  std::lock_guard lock(mutex_);
+  for (const auto& [peer, sessions] : remote_) {
+    for (const AdvertisedSession& session : sessions) {
+      if (session.info.xnkid == xnkid) {
+        return session;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<AcceptedInvite> SessionService::GetAcceptedInvite() const {
+  std::lock_guard lock(mutex_);
+  return accepted_invite_;
+}
+
+std::vector<u8> SessionService::EncodeSessions() const {
+  std::vector<u8> out;
+  out.push_back(kMessageSessions);
+  std::vector<const LocalSession*> advertised;
+  for (const auto& [obj, session] : sessions_) {
+    if (IsAdvertised(session)) {
+      advertised.push_back(&session);
+    }
+  }
+  Put16(out, static_cast<u16>(advertised.size()));
+  for (const LocalSession* session : advertised) {
+    out.insert(out.end(), session->info.xnkid.begin(), session->info.xnkid.end());
+    out.insert(out.end(), session->info.xnkey.begin(), session->info.xnkey.end());
+    const auto* host = reinterpret_cast<const u8*>(&session->info.host);
+    out.insert(out.end(), host, host + sizeof(XNADDR));
+    u32 filled_public = 0;
+    u32 filled_private = 0;
+    for (const SessionMember& member : session->members) {
+      ++(member.is_private ? filled_private : filled_public);
+    }
+    Put32(out, session->flags);
+    Put32(out, session->max_public);
+    Put32(out, session->max_private);
+    Put32(out, filled_public);
+    Put32(out, filled_private);
+    out.push_back(session->started ? 1 : 0);
+    // The host user's contexts and properties, and the host's name.
+    const auto user = users_.find(session->user_index);
+    std::vector<std::pair<u32, u32>> contexts;
+    std::vector<SessionProperty> properties;
+    if (user != users_.end()) {
+      contexts.assign(user->second.contexts.begin(), user->second.contexts.end());
+      for (const auto& [id, value] : user->second.properties) {
+        properties.push_back({id, value});
+      }
+    }
+    properties.push_back({kPropertyHostName, Utf16Be(self_name_)});
+    Put16(out, static_cast<u16>(contexts.size()));
+    for (const auto& [id, value] : contexts) {
+      Put32(out, id);
+      Put32(out, value);
+    }
+    Put16(out, static_cast<u16>(properties.size()));
+    for (const SessionProperty& property : properties) {
+      Put32(out, property.id);
+      Put16(out, static_cast<u16>(property.value.size()));
+      out.insert(out.end(), property.value.begin(), property.value.end());
+    }
+  }
+  return out;
+}
+
+std::vector<AdvertisedSession> SessionService::DecodeSessions(const u8* data, size_t size,
+                                                              u64 owner) {
+  std::vector<AdvertisedSession> sessions;
+  Reader r{data, size};
+  if (r.U8() != kMessageSessions) {
+    return sessions;
+  }
+  const u16 count = r.U16();
+  for (u16 i = 0; i < count && r.ok; ++i) {
+    AdvertisedSession session;
+    session.owner = owner;
+    const u8* kid = r.Bytes(kXnKidSize);
+    const u8* key = r.Bytes(kXnKeySize);
+    const u8* host = r.Bytes(sizeof(XNADDR));
+    if (!r.ok) {
+      break;
+    }
+    std::memcpy(session.info.xnkid.data(), kid, kXnKidSize);
+    std::memcpy(session.info.xnkey.data(), key, kXnKeySize);
+    std::memcpy(&session.info.host, host, sizeof(XNADDR));
+    session.flags = r.U32();
+    session.max_public = r.U32();
+    session.max_private = r.U32();
+    session.filled_public = r.U32();
+    session.filled_private = r.U32();
+    session.started = r.U8() != 0;
+    const u16 contexts = r.U16();
+    for (u16 k = 0; k < contexts && r.ok; ++k) {
+      const u32 id = r.U32();
+      const u32 value = r.U32();
+      session.contexts.push_back({id, value});
+    }
+    const u16 properties = r.U16();
+    for (u16 k = 0; k < properties && r.ok; ++k) {
+      SessionProperty property;
+      property.id = r.U32();
+      const u16 length = r.U16();
+      const u8* value = r.Bytes(length);
+      if (value) {
+        property.value.assign(value, value + length);
+      }
+      session.properties.push_back(std::move(property));
+    }
+    if (r.ok) {
+      sessions.push_back(std::move(session));
+    }
+  }
+  return sessions;
+}
+
+void SessionService::Advertise(u64 to) {
+  std::vector<u8> message;
+  {
+    std::lock_guard lock(mutex_);
+    message = EncodeSessions();
+  }
+  const std::vector<u64> peers = to ? std::vector<u64>{to} : net_.GetConnectedPeers();
+  for (const u64 peer : peers) {
+    net_.SendControl(peer, kChannel, message.data(), message.size());
+  }
+}
+
+void SessionService::OnControl(u64 peer, const u8* data, size_t size) {
+  if (!size) {
+    return;
+  }
+  if (data[0] == kMessageRequest) {
+    Advertise(peer);
+    return;
+  }
+  if (data[0] != kMessageSessions) {
+    return;
+  }
+  std::vector<AdvertisedSession> sessions = DecodeSessions(data, size, peer);
+  bool invite;
+  {
+    std::lock_guard lock(mutex_);
+    REXXAM_DEBUG("online: {:016X} hosts {} session(s)", peer, sessions.size());
+    remote_[peer] = std::move(sessions);
+    invite = MaybeInvite();
+  }
+  if (invite) {
+    invite_(0);
+  }
+}
+
+void SessionService::OnPeer(u64 peer, bool connected) {
+  if (!connected) {
+    std::lock_guard lock(mutex_);
+    remote_.erase(peer);
+    return;
+  }
+  // Ours to it, and its to us.
+  Advertise(peer);
+  const u8 request = kMessageRequest;
+  net_.SendControl(peer, kChannel, &request, 1);
+}
+
+bool SessionService::MaybeInvite() {
+  const u64 hub = net_.GetHub();
+  if (!net_.GetHubEndpoint().IsValid() || !hub) {
+    return false;
+  }
+  // In its own online lobby: a party it hosts.
+  const bool in_lobby = std::ranges::any_of(sessions_, [](const auto& entry) {
+    const LocalSession& s = entry.second;
+    return s.host && (s.flags & kUsesPresence) && (s.flags & kUsesPeerNetwork);
+  });
+  if (!in_lobby) {
+    return false;
+  }
+  const auto remote = remote_.find(hub);
+  if (remote == remote_.end()) {
+    return false;
+  }
+  for (const AdvertisedSession& party : remote->second) {
+    if (!(party.flags & kUsesPresence) || (party.flags & kInvitesDisabled) ||
+        invited_.contains(party.info.xnkid)) {
+      continue;
+    }
+    // Not one this title already joined.
+    const bool joined = std::ranges::any_of(
+        sessions_, [&](const auto& entry) { return entry.second.info.xnkid == party.info.xnkid; });
+    if (joined) {
+      continue;
+    }
+    invited_.insert(party.info.xnkid);
+    AcceptedInvite invite;
+    invite.user_index = 0;
+    invite.invitee = LocalUserXuid(0);
+    invite.inviter = hub;
+    invite.info = party.info;
+    accepted_invite_ = invite;
+    REXXAM_INFO("online: invited to \"{}\"'s party (id {}), the title joins it",
+                net_.GetPeerName(hub), KidText(party.info.xnkid));
+    return true;
+  }
+  return false;
+}
+
+}  // namespace rex::xam::online

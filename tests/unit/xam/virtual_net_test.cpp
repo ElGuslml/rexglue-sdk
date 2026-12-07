@@ -93,7 +93,7 @@ REX_TEST_CASE("Online play: a peer's XNADDR becomes its IN_ADDR and back", "[xam
   XNADDR own{};
   a.net->GetTitleXnAddr(&own);
   u32 in_addr = 0;
-  REQUIRE(a.net->XnAddrToInAddr(own, &in_addr) == 0);
+  REQUIRE(a.net->XnAddrToInAddr(own, nullptr, &in_addr) == 0);
   CHECK(in_addr == a.net->GetSelfInAddr());
   CHECK((in_addr >> 24) == 10);
   CHECK(static_cast<u32>(own.inaOnline) == in_addr);
@@ -104,16 +104,16 @@ REX_TEST_CASE("Online play: a peer's XNADDR becomes its IN_ADDR and back", "[xam
   XNADDR other{};
   b.net->GetTitleXnAddr(&other);
   u32 other_in_addr = 0;
-  REQUIRE(a.net->XnAddrToInAddr(other, &other_in_addr) == 0);
+  REQUIRE(a.net->XnAddrToInAddr(other, nullptr, &other_in_addr) == 0);
   CHECK(other_in_addr != in_addr);
   XNADDR back{};
-  REQUIRE(a.net->InAddrToXnAddr(other_in_addr, &back) == 0);
+  REQUIRE(a.net->InAddrToXnAddr(other_in_addr, &back, nullptr) == 0);
   CHECK(std::memcmp(back.abOnline, other.abOnline, sizeof(back.abOnline)) == 0);
 
   // Not one of the virtual network's.
   XNADDR zero{};
-  CHECK(a.net->XnAddrToInAddr(zero, &in_addr) != 0);
-  CHECK(a.net->InAddrToXnAddr(0x0A0B0C0D, &back) != 0);
+  CHECK(a.net->XnAddrToInAddr(zero, nullptr, &in_addr) != 0);
+  CHECK(a.net->InAddrToXnAddr(0x0A0B0C0D, &back, nullptr) != 0);
 }
 
 REX_TEST_CASE("Online play: datagrams reach a peer's virtual port, also through the hub",
@@ -145,23 +145,23 @@ REX_TEST_CASE("Online play: datagrams reach a peer's virtual port, also through 
 
   // B to the host.
   u32 host_in_b = 0;
-  REQUIRE(b.net->XnAddrToInAddr(host_addr, &host_in_b) == 0);
+  REQUIRE(b.net->XnAddrToInAddr(host_addr, nullptr, &host_in_b) == 0);
   const u8 game_data[] = {0x00, 0x03, 'G', 'H', '!'};
   CHECK(b.net->SendTo(1000, host_in_b, 1000, game_data, sizeof(game_data)) == sizeof(game_data));
   REQUIRE(WaitFor([&] { return host_socket.Count() == 1; }));
   u32 b_in_host = 0;
-  REQUIRE(host.net->XnAddrToInAddr(b_addr, &b_in_host) == 0);
+  REQUIRE(host.net->XnAddrToInAddr(b_addr, nullptr, &b_in_host) == 0);
   CHECK(host_socket.received[0].src_in_addr == b_in_host);
   CHECK(host_socket.received[0].src_port == 1000);
   CHECK(host_socket.received[0].data == std::vector<u8>(game_data, game_data + 5));
 
   // B to C: neither knows where the other is; the host forwards.
   u32 c_in_b = 0;
-  REQUIRE(b.net->XnAddrToInAddr(c_addr, &c_in_b) == 0);
+  REQUIRE(b.net->XnAddrToInAddr(c_addr, nullptr, &c_in_b) == 0);
   CHECK(b.net->SendTo(1000, c_in_b, 1000, game_data, sizeof(game_data)) == sizeof(game_data));
   REQUIRE(WaitFor([&] { return c_socket.Count() == 1; }));
   u32 b_in_c = 0;
-  REQUIRE(c.net->XnAddrToInAddr(b_addr, &b_in_c) == 0);
+  REQUIRE(c.net->XnAddrToInAddr(b_addr, nullptr, &b_in_c) == 0);
   CHECK(c_socket.received[0].src_in_addr == b_in_c);
 
   // A connection to C from B, through the hub.
@@ -182,6 +182,66 @@ REX_TEST_CASE("Online play: datagrams reach a peer's virtual port, also through 
   port = 1000;
   CHECK(host.net->Bind(&second, &port));
   c.net->Stop();
+  b.net->Stop();
+  host.net->Stop();
+}
+
+REX_TEST_CASE("Online play: a peer in two sessions is two addresses, as XNet's associations",
+              "[xam][online]") {
+  TestPeer host(0x0009000000000031ull);
+  TestPeer b(0x0009000000000032ull);
+  host.net->Start({});
+  b.net->Start(host.endpoint);
+  REQUIRE(WaitFor([&] { return b.net->GetHub() == host.net->GetSelf(); }));
+  FakeSocket host_socket;
+  u16 port = 1000;
+  REQUIRE(host.net->Bind(&host_socket, &port));
+
+  XNADDR host_addr{}, b_addr{};
+  host.net->GetTitleXnAddr(&host_addr);
+  b.net->GetTitleXnAddr(&b_addr);
+  const u8 party[kXnKidSize] = {0x81, 1, 1, 1, 1, 1, 1, 1};
+  const u8 match[kXnKidSize] = {0x82, 2, 2, 2, 2, 2, 2, 2};
+  u32 party_in_b = 0, match_in_b = 0;
+  REQUIRE(b.net->XnAddrToInAddr(host_addr, party, &party_in_b) == 0);
+  REQUIRE(b.net->XnAddrToInAddr(host_addr, match, &match_in_b) == 0);
+  CHECK(party_in_b != match_in_b);
+  u8 kid[kXnKidSize] = {};
+  XNADDR back{};
+  REQUIRE(b.net->InAddrToXnAddr(match_in_b, &back, kid) == 0);
+  CHECK(std::memcmp(kid, match, kXnKidSize) == 0);
+  CHECK(std::memcmp(back.abOnline, host_addr.abOnline, sizeof(back.abOnline)) == 0);
+  CHECK(static_cast<u32>(back.ina) == host.net->GetSelfInAddr());
+
+  // A datagram in each session: two sources at the host, its own addresses for B in each.
+  const u8 data[] = {0, 1, 'x'};
+  CHECK(b.net->SendTo(1000, party_in_b, 1000, data, sizeof(data)) == sizeof(data));
+  CHECK(b.net->SendTo(1000, match_in_b, 1000, data, sizeof(data)) == sizeof(data));
+  REQUIRE(WaitFor([&] { return host_socket.Count() == 2; }));
+  u32 b_party_in_host = 0, b_match_in_host = 0;
+  REQUIRE(host.net->XnAddrToInAddr(b_addr, party, &b_party_in_host) == 0);
+  REQUIRE(host.net->XnAddrToInAddr(b_addr, match, &b_match_in_host) == 0);
+  CHECK(host_socket.received[0].src_in_addr == b_party_in_host);
+  CHECK(host_socket.received[1].src_in_addr == b_match_in_host);
+  CHECK(b_party_in_host != b_match_in_host);
+
+  // The names said in the hello; the peers connected; a control message on its channel.
+  host.net->SetSelfName("Host");
+  std::mutex mutex;
+  std::vector<std::pair<u64, std::vector<u8>>> messages;
+  host.net->SetControlHandler(7, [&](u64 peer, const u8* message, size_t size) {
+    std::lock_guard lock(mutex);
+    messages.push_back({peer, std::vector<u8>(message, message + size)});
+  });
+  const u8 hello[] = {'h', 'i'};
+  b.net->SendControl(host.net->GetSelf(), 7, hello, sizeof(hello));
+  REQUIRE(WaitFor([&] {
+    std::lock_guard lock(mutex);
+    return messages.size() == 1;
+  }));
+  CHECK(messages[0].first == b.net->GetSelf());
+  CHECK(messages[0].second == std::vector<u8>{'h', 'i'});
+  CHECK(host.net->GetConnectedPeers() == std::vector<u64>{b.net->GetSelf()});
   b.net->Stop();
   host.net->Stop();
 }
@@ -227,6 +287,18 @@ REX_TEST_CASE("Online play: a QoS lookup gets the target's listen data and round
       CHECK(result.flags == kQosComplete);
     }
   }
+
+  // A session's key registered without listening (a party): contacted, no data.
+  const std::array<u8, kXnKidSize> party_kid = {0x80, 7, 7, 7, 7, 7, 7, 7};
+  const u8 party_key[kXnKeySize] = {};
+  host.net->RegisterKey(party_kid.data(), party_key);
+  {
+    std::lock_guard lock(mutex);
+    results.clear();
+  }
+  b.net->QosLookup({{host_addr, party_kid}}, 1, record);
+  REQUIRE(WaitFor([&] { return count() == 1; }));
+  CHECK(results[0].second.flags == (kQosComplete | kQosTargetContacted));
 
   // Listening turned off: the target answers as disabled.
   host.net->QosListen(kid.data(), nullptr, 0, kQosListenDisable);

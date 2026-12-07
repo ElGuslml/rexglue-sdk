@@ -668,14 +668,15 @@ void NetDll_XNetInAddrToString_entry([[maybe_unused]] u32 caller, u32 in_addr,
 }
 
 u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> xn_addr,
-                                    [[maybe_unused]] MappedVoid xid, MappedVoid in_addr) {
+                                    MappedVoid xid, MappedVoid in_addr) {
   if (!xn_addr || !in_addr) {
     return 1;
   }
   if (auto* net = OnlineNet()) {
     // A peer's XNADDR (or the title's own) becomes its virtual IN_ADDR here.
     u32 ina = 0;
-    const u32 result = net->XnAddrToInAddr(*xn_addr.GetHostPtr(), &ina);
+    const u32 result = net->XnAddrToInAddr(
+        *xn_addr.GetHostPtr(), xid ? static_cast<const u8*>(xid.GetHostPtr()) : nullptr, &ina);
     if (result == 0) {
       memory::store<be_u32>(in_addr.GetHostPtr(), ina);
     }
@@ -694,11 +695,9 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
 u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller, u32 in_addr,
                                     GuestPtrT<XNADDR> xn_addr, MappedVoid xid) {
   if (auto* net = OnlineNet(); net && xn_addr) {
-    const u32 result = net->InAddrToXnAddr(in_addr, xn_addr.GetHostPtr());
-    if (xid) {
-      std::memset(xid.GetHostPtr(), 0, online::kXnKidSize);
-    }
-    return result;
+    // The peer and the session of the security association.
+    return net->InAddrToXnAddr(in_addr, xn_addr.GetHostPtr(),
+                               xid ? static_cast<u8*>(xid.GetHostPtr()) : nullptr);
   }
   return 1;
 }

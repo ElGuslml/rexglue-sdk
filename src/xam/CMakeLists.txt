@@ -37,6 +37,7 @@ set(REXXAM_SOURCES
     app/xgi_app.cpp
     app/xlivebase_app.cpp
     app/xmp_app.cpp
+    online/session_service.cpp
     online/udp_transport.cpp
     online/virtual_net.cpp
     online/virtual_socket.cpp

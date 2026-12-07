@@ -1,0 +1,205 @@
+/**
+ * @file        xam/online/session_service.h
+ * @brief       Online play: Xbox Live's sessions between friends, without Xbox Live
+ *
+ * @license     BSD 3-Clause License, as the rest of the SDK (LICENSE in the project root). Added on
+ *              the recomp branch of ElGuslml/rexglue-sdk (RECOMP.md, change 91).
+ */
+
+#pragma once
+
+#include <array>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <rex/types.h>
+
+#include "xam/online/xnet_types.h"
+
+namespace rex::xam::online {
+
+class VirtualNet;
+
+/** XSESSION_INFO without the guest's layout. */
+struct SessionInfo {
+  std::array<u8, kXnKidSize> xnkid{};
+  std::array<u8, kXnKeySize> xnkey{};
+  XNADDR host{};
+};
+
+/**
+ * A user property (XUSER_PROPERTY): its id gives its type (the high nibble); the value's bytes
+ * big endian as the guest wrote them (numbers), UTF-16 big endian with the terminator (strings).
+ */
+struct SessionProperty {
+  u32 id = 0;
+  std::vector<u8> value;
+};
+
+/** A session a peer hosts, as it advertises it. */
+struct AdvertisedSession {
+  SessionInfo info;
+  u32 flags = 0;
+  u32 max_public = 0;
+  u32 max_private = 0;
+  u32 filled_public = 0;
+  u32 filled_private = 0;
+  bool started = false;
+  u64 owner = 0; /**< The peer that hosts it. */
+  std::vector<std::pair<u32, u32>> contexts;
+  std::vector<SessionProperty> properties;
+};
+
+/** A session member (XSESSION_MEMBER). */
+struct SessionMember {
+  u64 xuid = 0;
+  u32 user_index = 0xFE; /**< A local user's index, or XUSER_INDEX_NONE for a remote one. */
+  bool is_private = false;
+};
+
+/** One of this title's sessions (XSessionGetDetails). */
+struct LocalSession {
+  u32 obj = 0;
+  u32 flags = 0;
+  u32 user_index = 0;
+  u32 max_public = 0;
+  u32 max_private = 0;
+  u64 nonce = 0;
+  SessionInfo info;
+  bool host = false;
+  bool started = false;
+  std::vector<SessionMember> members;
+};
+
+/** An accepted invite (XINVITE_INFO). */
+struct AcceptedInvite {
+  u32 user_index = 0;
+  u64 invitee = 0;
+  u64 inviter = 0;
+  SessionInfo info;
+};
+
+/**
+ * The XSession calls of each title are kept here (create, join, leave, modify, start, end,
+ * delete). A title's hosted sessions (those of its peer network, not a single player's) are
+ * advertised to the peers it is connected to (virtual_net.h, control channel 1), with their info
+ * (key ID, key, host's XNADDR), slots, and the host user's contexts and properties. A search
+ * answers from the sessions the connected peers advertise (a friend's title hosting); a search by
+ * ID finds one of them.
+ *
+ * Invites: a title that joined a host by its address (kernel.online_host) is invited once to each
+ * party the host opens (a session with presence and invites), when it is itself in its online
+ * lobby (a party of its own): the title's own invite path then leaves its lobby and joins the
+ * host's, as when a player accepts a friend's invite on the console.
+ */
+class SessionService {
+ public:
+  /** XSESSION_CREATE flags. */
+  static constexpr u32 kHost = 0x1;
+  static constexpr u32 kUsesPresence = 0x2;
+  static constexpr u32 kUsesStats = 0x4;
+  static constexpr u32 kUsesMatchmaking = 0x8;
+  static constexpr u32 kUsesArbitration = 0x10;
+  static constexpr u32 kUsesPeerNetwork = 0x20;
+  static constexpr u32 kInvitesDisabled = 0x100;
+  static constexpr u32 kJoinViaPresenceDisabled = 0x200;
+  static constexpr u32 kJoinInProgressDisabled = 0x400;
+  /** X_CONTEXT_GAME_TYPE, X_CONTEXT_GAME_MODE; the host's name (X_PROPERTY_GAMER_HOSTNAME). */
+  static constexpr u32 kContextGameType = 0x800A;
+  static constexpr u32 kContextGameMode = 0x800B;
+  static constexpr u32 kPropertyHostName = 0x40008109;
+
+  /**
+   * @param net The network, which outlives the service and is stopped before it is destroyed.
+   * @param self_xuid This title's user's online XUID.
+   * @param self_name The user's name, the host's name of its sessions.
+   * @param invite Raises the console's "invite accepted" notification for a user. Called on the
+   *        network thread or the title's thread that made the call, with no lock held.
+   */
+  SessionService(VirtualNet& net, u64 self_xuid, std::string self_name,
+                 std::function<void(u32 user_index)> invite);
+
+  SessionService(const SessionService&) = delete;
+  SessionService& operator=(const SessionService&) = delete;
+
+  /**
+   * A user's contexts and properties (XUserSetContext, XUserSetProperty): a session advertises its
+   * host user's.
+   */
+  void SetContext(u32 user_index, u32 id, u32 value);
+  void SetProperty(u32 user_index, u32 id, const std::vector<u8>& value);
+
+  /**
+   * XSessionCreate: a host session gets a new info (written to *info) and nonce; a joining one
+   * (no kHost) takes the info given (the session found).
+   */
+  void Create(u32 obj, u32 flags, u32 user_index, u32 max_public, u32 max_private,
+              SessionInfo* info, u64* nonce);
+  void Delete(u32 obj);
+  void JoinLocal(u32 obj, const std::vector<u32>& user_indices,
+                 const std::vector<bool>& is_private);
+  void JoinRemote(u32 obj, const std::vector<u64>& xuids, const std::vector<bool>& is_private);
+  void LeaveLocal(u32 obj, const std::vector<u32>& user_indices);
+  void LeaveRemote(u32 obj, const std::vector<u64>& xuids);
+  void Modify(u32 obj, u32 flags, u32 max_public, u32 max_private);
+  void Start(u32 obj);
+  void End(u32 obj);
+  std::optional<LocalSession> GetDetails(u32 obj) const;
+
+  /**
+   * XSessionSearchEx: the open sessions the connected peers host, matching the query's game type
+   * and game mode contexts where both have them; at most max_results.
+   */
+  std::vector<AdvertisedSession> Search(const std::vector<std::pair<u32, u32>>& contexts,
+                                        u32 max_results) const;
+
+  /** XSessionSearchByID. */
+  std::optional<AdvertisedSession> FindById(const std::array<u8, kXnKidSize>& xnkid) const;
+
+  /** XInviteGetAcceptedInfo: the invite last accepted. */
+  std::optional<AcceptedInvite> GetAcceptedInvite() const;
+
+  /** Decodes an advertisement (tests). */
+  static std::vector<AdvertisedSession> DecodeSessions(const u8* data, size_t size, u64 owner);
+
+ private:
+  struct UserValues {
+    std::map<u32, u32> contexts;
+    std::map<u32, std::vector<u8>> properties;
+  };
+
+  /** Sends this title's hosted sessions to a peer, 0 for every connected peer. */
+  void Advertise(u64 to);
+  std::vector<u8> EncodeSessions() const;
+  void OnControl(u64 peer, const u8* data, size_t size);
+  void OnPeer(u64 peer, bool connected);
+  /**
+   * A joiner in its own lobby is invited to the hub's open party. Under mutex_.
+   *
+   * @return True when invite_ is to be called once the lock is released.
+   */
+  bool MaybeInvite();
+  u64 LocalUserXuid(u32 user_index) const;
+  static bool IsAdvertised(const LocalSession& session);
+
+  VirtualNet& net_;
+  const u64 self_xuid_;
+  const std::string self_name_;
+  std::function<void(u32)> invite_;
+
+  mutable std::mutex mutex_;
+  std::map<u32, UserValues> users_;
+  std::map<u32, LocalSession> sessions_;
+  /** By the peer that hosts them. */
+  std::map<u64, std::vector<AdvertisedSession>> remote_;
+  std::set<std::array<u8, kXnKidSize>> invited_;
+  std::optional<AcceptedInvite> accepted_invite_;
+};
+
+}  // namespace rex::xam::online

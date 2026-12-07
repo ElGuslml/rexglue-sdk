@@ -43,6 +43,8 @@ class IUISystem;
 namespace rex::xam {
 
 namespace online {
+struct Endpoint;
+class SessionService;
 class VirtualNet;
 }  // namespace online
 
@@ -110,10 +112,18 @@ class XAMState : public rex::NonCopyable {
   online::VirtualNet* GetOnlineNet();
 
   /**
-   * Gives the title a network of its caller's making instead of the one GetOnlineNet makes (a
-   * test's, on the loopback). Before the first GetOnlineNet.
+   * Returns Xbox Live's sessions between friends over the virtual network (online play), made
+   * with it. Any thread.
    *
-   * @param net The network, started.
+   * @return The sessions, null without the network.
+   */
+  online::SessionService* GetOnlineSessions();
+
+  /**
+   * Gives the title a network of its caller's making instead of the one GetOnlineNet makes (a
+   * test's, on the loopback), and its sessions. Before the first GetOnlineNet.
+   *
+   * @param net The network, not started: it starts here, as a host.
    */
   void SetOnlineNet(std::unique_ptr<online::VirtualNet> net);
 
@@ -231,6 +241,9 @@ class XAMState : public rex::NonCopyable {
   }
 
  private:
+  /** Makes the sessions of the network just made and starts it. Under online_mutex_. */
+  void StartOnlineLocked(const online::Endpoint& hub);
+
   XAMTitle title_;
   std::unique_ptr<rex::xam::AppManager> app_manager_;
   std::unique_ptr<rex::xam::UserProfile> user_profile_;
@@ -255,6 +268,8 @@ class XAMState : public rex::NonCopyable {
   std::unordered_map<u32, std::shared_ptr<void>> net_blocks_;
   std::mutex online_mutex_;
   bool online_started_ = false;
+  /** Destroyed after the network, whose thread calls it. */
+  std::unique_ptr<online::SessionService> online_sessions_;
   std::unique_ptr<online::VirtualNet> online_net_;
 };
 

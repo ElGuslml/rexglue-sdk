@@ -89,12 +89,14 @@ struct QosResult {
 
 /**
  * Every title process in an online match is a peer, known by its id: its profile's online XUID.
- * A peer's XNADDR carries that id (abOnline: "RXNP" and the id), never a real address; each
- * process gives every peer it knows a virtual IN_ADDR (10.x.y.z) of its own, as
- * XNetXnAddrToInAddr's secure addresses. The title's datagram sockets are virtual: a socket bound
- * to a port receives what peers send to that port, and a send to a peer's IN_ADDR reaches it
- * through one transport, a real UDP port: frames between peers, with the title's datagram
- * unchanged inside.
+ * A peer's XNADDR carries that id (abOnline: "RXNP" and the id), never a real address. As XNet's
+ * secure addresses, an IN_ADDR stands for a peer and a session's key ID together (a security
+ * association): each process gives every (peer, XNKID) pair it meets a virtual IN_ADDR (10.x.y.z)
+ * of its own, and every datagram carries its key ID, so a title that talks to one host in two
+ * sessions (Guitar Hero: Metallica's party and match, both on port 1000) sees two connections.
+ * The title's datagram sockets are virtual: a socket bound to a port receives what peers send to
+ * that port, and a send to an IN_ADDR reaches its peer through one transport, a real UDP port:
+ * frames between peers, with the title's datagram unchanged inside.
  *
  * Routing: a peer that joined by an address (kernel.online_host) knows only that peer, the hub;
  * frames to any other peer go through the hub, which forwards them. So the players connect to the
@@ -103,7 +105,7 @@ struct QosResult {
 class VirtualNet {
  public:
   /** Frames carried by the transport; peers of other builds are refused by version. */
-  static constexpr u32 kProtocolVersion = 1;
+  static constexpr u32 kProtocolVersion = 2;
   /** A title datagram's largest size (VDP: 2-byte length, data and voice; Guitar Hero: 1200). */
   static constexpr size_t kMaxDatagram = 1264;
   /** The port an XNADDR reports (wPortOnline), not a real port. */
@@ -135,9 +137,21 @@ class VirtualNet {
   /** XNetGetTitleXnAddr: this process's XNADDR. */
   void GetTitleXnAddr(XNADDR* addr) const;
 
-  /** @return 0, or a WSA error (WSAEINVAL: not one of the virtual network's XNADDRs). */
-  u32 XnAddrToInAddr(const XNADDR& addr, u32* in_addr);
-  u32 InAddrToXnAddr(u32 in_addr, XNADDR* addr);
+  /**
+   * The IN_ADDR of a peer in a session (a security association), made the first time.
+   *
+   * @param xnkid The session's key ID, null for none.
+   * @return 0, or a WSA error (WSAEINVAL: not one of the virtual network's XNADDRs).
+   */
+  u32 XnAddrToInAddr(const XNADDR& addr, const u8* xnkid, u32* in_addr);
+
+  /**
+   * The peer's XNADDR and the association's key ID.
+   *
+   * @param xnkid Receives the key ID, may be null.
+   * @return 0, or a WSA error (WSAEINVAL: no association has the IN_ADDR).
+   */
+  u32 InAddrToXnAddr(u32 in_addr, XNADDR* addr, u8* xnkid);
   u32 UnregisterInAddr(u32 in_addr);
   u32 Connect(u32 in_addr);
   u32 GetConnectStatus(u32 in_addr);
@@ -178,6 +192,39 @@ class VirtualNet {
   /** Returns the hub this process joined, 0 while it has not answered or with none. */
   u64 GetHub() const;
 
+  /** Returns the hub this process joins (kernel.online_host), invalid when it hosts. */
+  Endpoint GetHubEndpoint() const;
+
+  /** Sets the player's name, sent in the hello: a peer's is known once it said hello. */
+  void SetSelfName(const std::string& name);
+
+  /** Returns a peer's name, empty before its hello. */
+  std::string GetPeerName(u64 peer) const;
+
+  /** Returns the peers connected now. */
+  std::vector<u64> GetConnectedPeers() const;
+
+  /**
+   * Called with a control message of the services above the network (the sessions), on the
+   * network thread with no lock held.
+   */
+  using ControlHandler = std::function<void(u64 peer, const u8* data, size_t size)>;
+
+  /** Sets the handler of a numbered control channel. Before Start. */
+  void SetControlHandler(u8 channel, ControlHandler handler);
+
+  /** Sends a control message to a peer on a channel. */
+  void SendControl(u64 peer, u8 channel, const u8* data, size_t size);
+
+  /**
+   * Called when a peer connects (it said hello or answered) or is lost, on the network thread
+   * with no lock held.
+   */
+  using PeerHandler = std::function<void(u64 peer, bool connected)>;
+
+  /** Sets the peer handler. Before Start. */
+  void SetPeerHandler(PeerHandler handler);
+
  private:
   enum class FrameType : u8 {
     kHello = 1,
@@ -188,17 +235,18 @@ class VirtualNet {
     kQosProbe = 6,
     kQosReply = 7,
     kBye = 8,
+    kControl = 9,
   };
   using Clock = std::chrono::steady_clock;
 
   struct Peer {
     u64 id = 0;
-    u32 in_addr = 0;
     Endpoint endpoint; /**< Known once it sent a frame itself (not forwarded). */
     u32 status = kConnectIdle;
     Clock::time_point heard{};
     Clock::time_point connect_started{};
     Clock::time_point pinged{};
+    std::string name;
   };
   struct QosListenEntry {
     bool enabled = false;
@@ -210,7 +258,10 @@ class VirtualNet {
     u32 sent = 0;
     std::vector<u32> rtts;
     bool answered = false;
-    /** The target's answer: 0 not listening for that session, 1 listening, 2 disabled. */
+    /**
+     * The target's answer: 0 an unknown session, 1 listening, 2 listening disabled, 3 the key
+     * registered without listening.
+     */
     u8 listening = 0;
     std::vector<u8> data;
     bool done = false;
@@ -228,10 +279,23 @@ class VirtualNet {
   void OnFrame(const Endpoint& from, const u8* data, size_t size);
   void SendFrame(u64 to, FrameType type, const u8* payload, size_t size);
   void SendFrameTo(const Endpoint& to, u64 dst, FrameType type, const u8* payload, size_t size);
+  using KeyId = std::array<u8, kXnKidSize>;
+  /** A security association: a peer in a session. */
+  struct Association {
+    u64 peer = 0;
+    KeyId xnkid{};
+  };
+
   Peer& PeerFor(u64 id);
-  Peer* PeerByInAddr(u32 in_addr);
-  u32 InAddrFor(u64 id) const;
+  /** Returns the association's IN_ADDR here, made the first time. */
+  u32 InAddrFor(u64 peer, const KeyId& xnkid);
+  const Association* AssociationByInAddr(u32 in_addr) const;
   void FinishQosTarget(QosLookupState& lookup, size_t index);
+  /** Sets a peer's status, and queues the peer handler when it connects or is lost. */
+  void SetStatus(Peer& peer, u32 status);
+  std::vector<u8> HelloPayload() const;
+  /** Runs the callbacks queued under the lock. */
+  void RunCallbacks();
 
   const u64 self_;
   const u32 title_id_;
@@ -245,13 +309,17 @@ class VirtualNet {
   u64 hub_ = 0;
   Clock::time_point hello_sent_{};
   std::map<u64, Peer> peers_;
-  std::map<u32, u64> in_addrs_;
+  std::map<u32, Association> in_addrs_;
+  std::map<std::pair<u64, KeyId>, u32> association_in_addrs_;
   std::map<u16, PacketSink*> sockets_;
   std::map<std::array<u8, kXnKidSize>, std::array<u8, kXnKeySize>> keys_;
   std::map<std::array<u8, kXnKidSize>, QosListenEntry> qos_listen_;
   std::vector<QosLookupState> qos_lookups_;
-  /** QoS results to report once the lock is released. */
-  std::vector<std::function<void()>> pending_qos_;
+  /** Callbacks to run once the lock is released (QoS results, control messages, peer events). */
+  std::vector<std::function<void()>> pending_callbacks_;
+  std::string self_name_;
+  std::map<u8, ControlHandler> control_handlers_;
+  PeerHandler peer_handler_;
   u16 next_port_ = 49152;
   u32 ping_seq_ = 0;
   u64 frames_forwarded_ = 0;

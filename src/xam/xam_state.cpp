@@ -13,6 +13,7 @@
 
 #include "xam/app/xam_apps.h"
 #include "xam/categories.h"
+#include "xam/online/session_service.h"
 #include "xam/online/virtual_net.h"
 #include "xam/xam_module.h"
 
@@ -21,6 +22,8 @@ namespace rex::xam {
 namespace {
 
 constexpr u32 kXNotificationSystemInputDevicesChanged = 0x00000012;
+/** XN_LIVE_INVITE_ACCEPTED. */
+constexpr u32 kXNotificationLiveInviteAccepted = 0x02000002;
 
 std::atomic<XAMState*> g_current{nullptr};
 
@@ -158,7 +161,7 @@ online::VirtualNet* XAMState::GetOnlineNet() {
   }
   online_net_ = std::make_unique<online::VirtualNet>(user_profile_->GetOnlineXUID(), GetTitleID(),
                                                      std::move(transport));
-  online_net_->Start(hub);
+  StartOnlineLocked(hub);
   REXXAM_INFO("Online play: UDP port {}, {}; this title is {}.{}.{}.{} to its friends", bound_port,
               hub.IsValid() ? "joining " + hub.ToString() : std::string("hosting"),
               online_net_->GetSelfInAddr() >> 24, (online_net_->GetSelfInAddr() >> 16) & 0xFF,
@@ -166,10 +169,29 @@ online::VirtualNet* XAMState::GetOnlineNet() {
   return online_net_.get();
 }
 
+online::SessionService* XAMState::GetOnlineSessions() {
+  GetOnlineNet();
+  std::lock_guard lock(online_mutex_);
+  return online_sessions_.get();
+}
+
 void XAMState::SetOnlineNet(std::unique_ptr<online::VirtualNet> net) {
   std::lock_guard lock(online_mutex_);
   online_started_ = true;
   online_net_ = std::move(net);
+  StartOnlineLocked({});
+}
+
+void XAMState::StartOnlineLocked(const online::Endpoint& hub) {
+  online_net_->SetSelfName(user_profile_->GetName());
+  // An invite accepted: XN_LIVE_INVITE_ACCEPTED for the user, as the console's guide sends it.
+  kernel::INotificationBroadcaster& notifier = title_.notifier;
+  online_sessions_ = std::make_unique<online::SessionService>(
+      *online_net_, user_profile_->GetOnlineXUID(), user_profile_->GetName(),
+      [&notifier](u32 user_index) {
+        notifier.BroadcastNotification(kXNotificationLiveInviteAccepted, user_index);
+      });
+  online_net_->Start(hub);
 }
 
 void XAMState::StopOnline() {

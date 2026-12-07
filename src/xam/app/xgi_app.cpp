@@ -10,14 +10,24 @@
  */
 
 #include "xam/app/xam_apps.h"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <utility>
+#include <vector>
+
 #include <rex/logging/log_category.h>
+#include <rex/memory/endian.h>
 #include "xam/categories.h"
 #include <rex/kernel/heap.h>
 #include <rex/platform/thread.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/xam/app_manager.h>
 #include <rex/xam/title_lifecycle.h>
+#include "xam/online/session_service.h"
 #include "xam/stub_log.h"
+#include "xam/xam_state.h"
 
 namespace rex {
 namespace xam {
@@ -26,10 +36,303 @@ using namespace rex::kernel;
 namespace apps {
 using namespace rex::kernel;
 
+namespace {
+
+using online::AdvertisedSession;
+using online::SessionInfo;
+using online::SessionService;
+
+/**
+ * The guest's layouts: XSESSION_INFO is XNKID, the host's XNADDR, XNKEY (60 bytes);
+ * XSESSION_SEARCHRESULT (92 bytes), XUSER_CONTEXT (8), XUSER_PROPERTY (24),
+ * XSESSION_LOCAL_DETAILS (128), XSESSION_MEMBER (16).
+ */
+constexpr u32 kSearchResultSize = 92;
+constexpr u32 kContextSize = 8;
+constexpr u32 kPropertySize = 24;
+constexpr u32 kLocalDetailsSize = 128;
+constexpr u32 kMemberSize = 16;
+/** XSESSION_STATE. */
+constexpr u32 kStateLobby = 0;
+constexpr u32 kStateInGame = 2;
+
+void ReadSessionInfo(const u8* p, SessionInfo* info) {
+  std::memcpy(info->xnkid.data(), p, online::kXnKidSize);
+  std::memcpy(&info->host, p + 8, sizeof(online::XNADDR));
+  std::memcpy(info->xnkey.data(), p + 44, online::kXnKeySize);
+}
+
+void WriteSessionInfo(u8* p, const SessionInfo& info) {
+  std::memcpy(p, info.xnkid.data(), online::kXnKidSize);
+  std::memcpy(p + 8, &info.host, sizeof(online::XNADDR));
+  std::memcpy(p + 44, info.xnkey.data(), online::kXnKeySize);
+}
+
+/**
+ * Writes XSESSION_SEARCHRESULT_HEADER and the results, their properties, contexts and values
+ * after them, as many as fit in the buffer.
+ *
+ * @return The results written.
+ */
+u32 WriteSearchResults(const rex::memory::GuestMembase& membase, u32 results_ptr, u32 buffer_size,
+                       const std::vector<AdvertisedSession>& sessions) {
+  u8* base = membase.TranslateVirtual<u8*>(results_ptr);
+  u32 count = 0;
+  // The results first, then the variable data.
+  u32 data_at = 8 + kSearchResultSize * static_cast<u32>(sessions.size());
+  for (const AdvertisedSession& session : sessions) {
+    u32 needed = static_cast<u32>(session.contexts.size()) * kContextSize +
+                 static_cast<u32>(session.properties.size()) * kPropertySize;
+    for (const auto& property : session.properties) {
+      needed += static_cast<u32>(property.value.size() + 3) & ~3u;
+    }
+    if (data_at + needed > buffer_size) {
+      break;
+    }
+    u8* result = base + 8 + kSearchResultSize * count;
+    std::memset(result, 0, kSearchResultSize);
+    WriteSessionInfo(result, session.info);
+    const u32 open_public =
+        session.max_public > session.filled_public ? session.max_public - session.filled_public : 0;
+    const u32 open_private = session.max_private > session.filled_private
+                                 ? session.max_private - session.filled_private
+                                 : 0;
+    memory::store_and_swap<u32>(result + 60, open_public);
+    memory::store_and_swap<u32>(result + 64, open_private);
+    memory::store_and_swap<u32>(result + 68, session.filled_public);
+    memory::store_and_swap<u32>(result + 72, session.filled_private);
+    memory::store_and_swap<u32>(result + 76, static_cast<u32>(session.properties.size()));
+    memory::store_and_swap<u32>(result + 80, static_cast<u32>(session.contexts.size()));
+    const u32 properties_at = data_at;
+    const u32 contexts_at =
+        properties_at + static_cast<u32>(session.properties.size()) * kPropertySize;
+    u32 values_at = contexts_at + static_cast<u32>(session.contexts.size()) * kContextSize;
+    memory::store_and_swap<u32>(result + 84, results_ptr + properties_at);
+    memory::store_and_swap<u32>(result + 88, results_ptr + contexts_at);
+    for (size_t i = 0; i < session.contexts.size(); ++i) {
+      u8* context = base + contexts_at + kContextSize * i;
+      memory::store_and_swap<u32>(context, session.contexts[i].first);
+      memory::store_and_swap<u32>(context + 4, session.contexts[i].second);
+    }
+    for (size_t i = 0; i < session.properties.size(); ++i) {
+      const auto& value = session.properties[i].value;
+      u8* property = base + properties_at + kPropertySize * i;
+      std::memset(property, 0, kPropertySize);
+      const u32 id = session.properties[i].id;
+      memory::store_and_swap<u32>(property, id);
+      // XUSER_DATA: its type (the id's high nibble), then the value at +8.
+      const u8 type = static_cast<u8>(id >> 28);
+      property[8] = type;
+      if (type == 4 || type == 6) {
+        // A string or binary: its size and a pointer to it.
+        std::memcpy(base + values_at, value.data(), value.size());
+        memory::store_and_swap<u32>(property + 16, static_cast<u32>(value.size()));
+        memory::store_and_swap<u32>(property + 20, results_ptr + values_at);
+        values_at += static_cast<u32>(value.size() + 3) & ~3u;
+      } else {
+        // Big endian as the guest gave it (4 or 8 bytes).
+        std::memcpy(property + 16, value.data(), std::min<size_t>(value.size(), 8));
+      }
+    }
+    data_at = values_at;
+    ++count;
+  }
+  memory::store_and_swap<u32>(base + 0, count);
+  memory::store_and_swap<u32>(base + 4, count ? results_ptr + 8 : 0);
+  return count;
+}
+
+std::vector<bool> ReadBools(const rex::memory::GuestMembase& membase, u32 ptr, u32 count) {
+  std::vector<bool> values(count, false);
+  if (ptr) {
+    for (u32 i = 0; i < count; ++i) {
+      values[i] = memory::load_and_swap<u32>(membase.TranslateVirtual(ptr + 4 * i)) != 0;
+    }
+  }
+  return values;
+}
+
+}  // namespace
+
 XGIApp::XGIApp(const XAMKernelInterfaces& title, rex::xam::IAchievementManager& achievements)
     : rex::xam::XAMApplet(title, 0xFB), achievements_(achievements) {}
 
+bool XGIApp::DispatchOnline(u32 message, u32 buffer_ptr, kernel::X_HRESULT* result) {
+  SessionService* sessions = CurrentXAM().GetOnlineSessions();
+  if (!sessions || !buffer_ptr) {
+    return false;
+  }
+  u8* buffer = membase_.TranslateVirtual<u8*>(buffer_ptr);
+  auto u32_at = [buffer](u32 offset) { return memory::load_and_swap<u32>(buffer + offset); };
+  *result = kernel::X_E_SUCCESS;
+  switch (message) {
+    case 0x000B0006: {  // XUserSetContextEx
+      sessions->SetContext(u32_at(0), u32_at(16), u32_at(20));
+      return false;  // Logged by DispatchMessageSync.
+    }
+    case 0x000B0007: {  // XUserSetPropertyEx
+      const u32 size = u32_at(20);
+      const u32 value_ptr = u32_at(24);
+      std::vector<u8> value;
+      if (value_ptr && size) {
+        const u8* p = membase_.TranslateVirtual<const u8*>(value_ptr);
+        value.assign(p, p + size);
+      }
+      sessions->SetProperty(u32_at(0), u32_at(16), value);
+      return false;
+    }
+    case 0x000B0010: {  // XSessionCreate
+      const u32 obj = u32_at(0);
+      const u32 flags = u32_at(4);
+      const u32 info_ptr = u32_at(20);
+      const u32 nonce_ptr = u32_at(24);
+      SessionInfo info;
+      if (info_ptr) {
+        ReadSessionInfo(membase_.TranslateVirtual<const u8*>(info_ptr), &info);
+      }
+      u64 nonce = 0;
+      sessions->Create(obj, flags, u32_at(16), u32_at(8), u32_at(12), &info, &nonce);
+      if (info_ptr) {
+        WriteSessionInfo(membase_.TranslateVirtual<u8*>(info_ptr), info);
+      }
+      if (nonce_ptr) {
+        memory::store_and_swap<u64>(membase_.TranslateVirtual(nonce_ptr), nonce);
+      }
+      return true;
+    }
+    case 0x000B0011: {  // XSessionDelete
+      sessions->Delete(u32_at(0));
+      return true;
+    }
+    case 0x000B0012:    // XSessionJoinLocal, XSessionJoinRemote
+    case 0x000B0013: {  // XSessionLeaveLocal, XSessionLeaveRemote
+      const u32 obj = u32_at(0);
+      const u32 count = u32_at(4);
+      const u32 xuids_ptr = u32_at(8);
+      const u32 indices_ptr = u32_at(12);
+      const u32 private_ptr = message == 0x000B0012 ? u32_at(16) : 0;
+      const std::vector<bool> is_private = ReadBools(membase_, private_ptr, count);
+      if (xuids_ptr) {
+        std::vector<u64> xuids(count);
+        for (u32 i = 0; i < count; ++i) {
+          xuids[i] = memory::load_and_swap<u64>(membase_.TranslateVirtual(xuids_ptr + 8 * i));
+        }
+        if (message == 0x000B0012) {
+          sessions->JoinRemote(obj, xuids, is_private);
+        } else {
+          sessions->LeaveRemote(obj, xuids);
+        }
+      } else if (indices_ptr) {
+        std::vector<u32> indices(count);
+        for (u32 i = 0; i < count; ++i) {
+          indices[i] = memory::load_and_swap<u32>(membase_.TranslateVirtual(indices_ptr + 4 * i));
+        }
+        if (message == 0x000B0012) {
+          sessions->JoinLocal(obj, indices, is_private);
+        } else {
+          sessions->LeaveLocal(obj, indices);
+        }
+      }
+      return true;
+    }
+    case 0x000B0014: {  // XSessionStart
+      sessions->Start(u32_at(0));
+      return true;
+    }
+    case 0x000B0015: {  // XSessionEnd
+      sessions->End(u32_at(0));
+      return true;
+    }
+    case 0x000B0018: {  // XSessionModify
+      sessions->Modify(u32_at(0), u32_at(4), u32_at(8), u32_at(12));
+      return true;
+    }
+    case 0x000B001B: {  // XSessionSearchByID: the user, the XNKID, the buffer's size, the results
+      std::array<u8, online::kXnKidSize> xnkid{};
+      std::memcpy(xnkid.data(), buffer + 4, online::kXnKidSize);
+      const u32 buffer_size = u32_at(12);
+      const u32 results_ptr = u32_at(16);
+      std::vector<AdvertisedSession> found;
+      if (auto session = sessions->FindById(xnkid)) {
+        found.push_back(*session);
+      }
+      const u32 count =
+          results_ptr ? WriteSearchResults(membase_, results_ptr, buffer_size, found) : 0;
+      REXXAM_INFO("XSessionSearchByID: {} found", count);
+      return true;
+    }
+    case 0x000B001C: {  // XSessionSearchEx
+      const u32 num_results = u32_at(8);
+      const u16 num_ctx = memory::load_and_swap<u16>(buffer + 14);
+      const u32 ctx_ptr = u32_at(20);
+      const u32 buffer_size = u32_at(24);
+      const u32 results_ptr = u32_at(28);
+      std::vector<std::pair<u32, u32>> contexts;
+      for (u32 i = 0; ctx_ptr && i < num_ctx; ++i) {
+        const u8* context = membase_.TranslateVirtual<const u8*>(ctx_ptr + kContextSize * i);
+        contexts.push_back(
+            {memory::load_and_swap<u32>(context), memory::load_and_swap<u32>(context + 4)});
+      }
+      const std::vector<AdvertisedSession> found = sessions->Search(contexts, num_results);
+      const u32 count =
+          results_ptr ? WriteSearchResults(membase_, results_ptr, buffer_size, found) : 0;
+      REXXAM_INFO("XSessionSearchEx: {} found", count);
+      return true;
+    }
+    case 0x000B001D: {  // XSessionGetDetails
+      const u32 obj = u32_at(0);
+      const u32 details_size = u32_at(4);
+      const u32 details_ptr = u32_at(8);
+      const auto session = sessions->GetDetails(obj);
+      if (!session || !details_ptr) {
+        return false;
+      }
+      u8* details = membase_.TranslateVirtual<u8*>(details_ptr);
+      std::memset(details, 0, std::min(details_size, kLocalDetailsSize));
+      const u32 members = static_cast<u32>(session->members.size());
+      const u32 returned =
+          details_size >= kLocalDetailsSize
+              ? std::min<u32>(members, (details_size - kLocalDetailsSize) / kMemberSize)
+              : 0;
+      u32 filled_public = 0;
+      u32 filled_private = 0;
+      for (const auto& member : session->members) {
+        ++(member.is_private ? filled_private : filled_public);
+      }
+      memory::store_and_swap<u32>(details + 0, session->host ? session->user_index : 0xFE);
+      memory::store_and_swap<u32>(details + 12, session->flags);
+      memory::store_and_swap<u32>(details + 16, session->max_public);
+      memory::store_and_swap<u32>(details + 20, session->max_private);
+      memory::store_and_swap<u32>(details + 24, session->max_public > filled_public
+                                                    ? session->max_public - filled_public
+                                                    : 0);
+      memory::store_and_swap<u32>(details + 28, session->max_private > filled_private
+                                                    ? session->max_private - filled_private
+                                                    : 0);
+      memory::store_and_swap<u32>(details + 32, members);
+      memory::store_and_swap<u32>(details + 36, returned);
+      memory::store_and_swap<u32>(details + 40, session->started ? kStateInGame : kStateLobby);
+      memory::store_and_swap<u64>(details + 48, session->nonce);
+      WriteSessionInfo(details + 56, session->info);
+      memory::store_and_swap<u32>(details + 124, returned ? details_ptr + kLocalDetailsSize : 0);
+      for (u32 i = 0; i < returned; ++i) {
+        u8* member = details + kLocalDetailsSize + kMemberSize * i;
+        memory::store_and_swap<u64>(member, session->members[i].xuid);
+        memory::store_and_swap<u32>(member + 8, session->members[i].user_index);
+        memory::store_and_swap<u32>(member + 12, session->members[i].is_private ? 1 : 0);
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
 kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) {
+  // Online play: the session messages first; the rest as without it.
+  if (kernel::X_HRESULT online_result; DispatchOnline(message, buffer_ptr, &online_result)) {
+    return online_result;
+  }
   switch (message) {
     case 0x000B0006: {
       REX_ASSERT(!buffer_length || buffer_length == 24);

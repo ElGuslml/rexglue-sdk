@@ -59,6 +59,14 @@ class XGIApp : public rex::xam::XAMApplet {
   kernel::X_HRESULT DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) override;
 
  private:
+  /**
+   * Online play: the session messages the session service keeps, the guest's structures filled.
+   *
+   * @param result Receives the message's result.
+   * @return False for a message it leaves to DispatchMessageSync's own answer.
+   */
+  bool DispatchOnline(u32 message, u32 buffer_ptr, kernel::X_HRESULT* result);
+
   rex::xam::IAchievementManager& achievements_;
 };
 

@@ -117,11 +117,11 @@ u64 Mix(u64 x) {
 }
 
 /**
- * A peer's virtual IN_ADDR: 10.x.y.z from its id (the same on every PC while it is free), never
- * .0 or .255.
+ * A virtual IN_ADDR: 10.x.y.z from a peer's id and a session's key ID (the same on every PC while
+ * it is free), never .0 or .255.
  */
-u32 HashInAddr(u64 id, u32 salt) {
-  u32 host = static_cast<u32>(Mix(id + salt * 0x9E3779B97F4A7C15ull)) & 0x00FFFFFF;
+u32 HashInAddr(u64 id, u32 salt, u64 key = 0) {
+  u32 host = static_cast<u32>(Mix(id ^ (Mix(key) + salt * 0x9E3779B97F4A7C15ull))) & 0x00FFFFFF;
   const u8 last = static_cast<u8>(host);
   if (last == 0 || last == 255) {
     host ^= 0x01;
@@ -249,16 +249,33 @@ void VirtualNet::Run() {
     });
     Tick();
   }
+  RunCallbacks();
 }
 
-u32 VirtualNet::InAddrFor(u64 id) const {
+u32 VirtualNet::InAddrFor(u64 peer, const KeyId& xnkid) {
+  const auto known = association_in_addrs_.find({peer, xnkid});
+  if (known != association_in_addrs_.end()) {
+    return known->second;
+  }
+  u64 key = 0;
+  for (const u8 b : xnkid) {
+    key = (key << 8) | b;
+  }
   for (u32 salt = 0;; ++salt) {
-    const u32 in_addr = HashInAddr(id, salt);
-    const auto it = in_addrs_.find(in_addr);
-    if (in_addr != self_in_addr_ && (it == in_addrs_.end() || it->second == id)) {
+    const u32 in_addr = HashInAddr(peer, salt, key);
+    if (in_addr != self_in_addr_ && !in_addrs_.contains(in_addr)) {
+      in_addrs_[in_addr] = {peer, xnkid};
+      association_in_addrs_[{peer, xnkid}] = in_addr;
+      REXXAM_DEBUG("online: peer {:016X} in session {} is {} here", peer,
+                   Hex(xnkid.data(), xnkid.size()), InAddrText(in_addr));
       return in_addr;
     }
   }
+}
+
+const VirtualNet::Association* VirtualNet::AssociationByInAddr(u32 in_addr) const {
+  const auto it = in_addrs_.find(in_addr);
+  return it == in_addrs_.end() ? nullptr : &it->second;
 }
 
 VirtualNet::Peer& VirtualNet::PeerFor(u64 id) {
@@ -268,18 +285,7 @@ VirtualNet::Peer& VirtualNet::PeerFor(u64 id) {
   }
   Peer& peer = peers_[id];
   peer.id = id;
-  peer.in_addr = InAddrFor(id);
-  in_addrs_[peer.in_addr] = id;
-  REXXAM_DEBUG("online: peer {:016X} is {} here", id, InAddrText(peer.in_addr));
   return peer;
-}
-
-VirtualNet::Peer* VirtualNet::PeerByInAddr(u32 in_addr) {
-  const auto it = in_addrs_.find(in_addr);
-  if (it == in_addrs_.end()) {
-    return nullptr;
-  }
-  return &peers_[it->second];
 }
 
 void VirtualNet::SendFrameTo(const Endpoint& to, u64 dst, FrameType type, const u8* payload,
@@ -357,38 +363,56 @@ void VirtualNet::OnFrame(const Endpoint& from, const u8* data, size_t size) {
     peer.endpoint = from;
   }
   peer.heard = now;
-  if (peer.status != kConnectConnected) {
+  if (peer.status != kConnectConnected && type != FrameType::kBye) {
     REXXAM_INFO("online: peer {:016X} connected{}", src,
                 (flags & kFlagForwarded) ? " (through the hub)" : "");
-    peer.status = kConnectConnected;
+    SetStatus(peer, kConnectConnected);
   }
 
   switch (type) {
-    case FrameType::kHello: {
+    case FrameType::kHello:
+    case FrameType::kHelloAck: {
       const u32 protocol = r.U32();
       const u32 title = r.U32();
+      const u8 name_length = r.U8();
+      const u8* name = r.Bytes(name_length);
       if (!r.ok || title != title_id_) {
         REXXAM_WARN("online: {} ({:016X}) plays title {:08X}, not this title, refused",
                     from.ToString(), src, title);
         SendFrameTo(from, src, FrameType::kBye, nullptr, 0);
-        peer.status = kConnectLost;
+        SetStatus(peer, kConnectLost);
         return;
       }
-      REXXAM_INFO("online: peer {:016X} joined from {} (protocol {})", src, from.ToString(),
-                  protocol);
-      std::vector<u8> payload;
-      Put32(payload, kProtocolVersion);
-      Put32(payload, title_id_);
-      SendFrameTo(from, src, FrameType::kHelloAck, payload.data(), payload.size());
-      break;
-    }
-    case FrameType::kHelloAck:
-      if (from == hub_endpoint_ && hub_ != src) {
+      peer.name.assign(reinterpret_cast<const char*>(name), name_length);
+      if (type == FrameType::kHello) {
+        REXXAM_INFO("online: \"{}\" ({:016X}) joined from {} (protocol {})", peer.name, src,
+                    from.ToString(), protocol);
+        const std::vector<u8> payload = HelloPayload();
+        SendFrameTo(from, src, FrameType::kHelloAck, payload.data(), payload.size());
+      } else if (from == hub_endpoint_ && hub_ != src) {
         hub_ = src;
-        REXXAM_INFO("online: joined the host {:016X} at {}", src, from.ToString());
+        REXXAM_INFO("online: joined \"{}\" ({:016X}), the host, at {}", peer.name, src,
+                    from.ToString());
       }
       break;
+    }
+    case FrameType::kControl: {
+      const u8 channel = r.U8();
+      if (!r.ok) {
+        return;
+      }
+      const auto it = control_handlers_.find(channel);
+      if (it != control_handlers_.end()) {
+        pending_callbacks_.push_back(
+            [handler = it->second, src, message = std::vector<u8>(data + r.at, data + size)] {
+              handler(src, message.data(), message.size());
+            });
+      }
+      break;
+    }
     case FrameType::kData: {
+      // The session's key ID, the ports, the datagram.
+      const u8* kid = r.Bytes(kXnKidSize);
       const u16 src_port = r.U16();
       const u16 dst_port = r.U16();
       if (!r.ok) {
@@ -399,7 +423,9 @@ void VirtualNet::OnFrame(const Endpoint& from, const u8* data, size_t size) {
         ++frames_dropped_;
         return;
       }
-      it->second->Deliver(peer.in_addr, src_port, data + r.at, r.Left());
+      KeyId xnkid;
+      std::memcpy(xnkid.data(), kid, kXnKidSize);
+      it->second->Deliver(InAddrFor(src, xnkid), src_port, data + r.at, r.Left());
       break;
     }
     case FrameType::kPing:
@@ -420,8 +446,13 @@ void VirtualNet::OnFrame(const Endpoint& from, const u8* data, size_t size) {
       Put32(payload, seq);
       Put64(payload, t0);
       const auto it = qos_listen_.find(xnkid);
-      // 0: not listening for that session; 1: listening; 2: listening disabled.
-      const u8 state = it == qos_listen_.end() ? 0 : it->second.enabled ? 1 : 2;
+      // 0: an unknown session; 1: listening; 2: listening disabled; 3: the session's key
+      // registered without listening, answered by XNet itself (a console answers a party's host
+      // so: Guitar Hero: Metallica's party never listens, and a friend joining it needs the host
+      // contacted).
+      const u8 state = it != qos_listen_.end() ? (it->second.enabled ? 1 : 2)
+                       : keys_.contains(xnkid) ? 3
+                                               : 0;
       payload.push_back(state);
       const std::vector<u8> empty;
       const std::vector<u8>& listen_data = state == 1 ? it->second.data : empty;
@@ -462,7 +493,7 @@ void VirtualNet::OnFrame(const Endpoint& from, const u8* data, size_t size) {
     }
     case FrameType::kBye:
       REXXAM_INFO("online: peer {:016X} left", src);
-      peer.status = kConnectLost;
+      SetStatus(peer, kConnectLost);
       peer.endpoint = {};
       if (src == hub_) {
         hub_ = 0;
@@ -498,27 +529,58 @@ void VirtualNet::FinishQosTarget(QosLookupState& lookup, size_t index) {
   }
   REXXAM_DEBUG("online: QoS of {:016X}: flags {:02X}, {} of {} probes, rtt {} ms", target.peer,
                result.flags, result.probes_recv, result.probes_xmit, result.rtt_min_ms);
-  // Called once the lock is released (Tick).
-  pending_qos_.push_back([done = lookup.done, index, result] { done(index, result); });
+  // Called once the lock is released (RunCallbacks).
+  pending_callbacks_.push_back([done = lookup.done, index, result] { done(index, result); });
+}
+
+void VirtualNet::SetStatus(Peer& peer, u32 status) {
+  if (peer.status == status) {
+    return;
+  }
+  const bool was_connected = peer.status == kConnectConnected;
+  const bool connected = status == kConnectConnected;
+  peer.status = status;
+  if (peer_handler_ && connected != was_connected) {
+    pending_callbacks_.push_back(
+        [handler = peer_handler_, id = peer.id, connected] { handler(id, connected); });
+  }
+}
+
+std::vector<u8> VirtualNet::HelloPayload() const {
+  std::vector<u8> payload;
+  Put32(payload, kProtocolVersion);
+  Put32(payload, title_id_);
+  const std::string name = self_name_.substr(0, 255);
+  payload.push_back(static_cast<u8>(name.size()));
+  payload.insert(payload.end(), name.begin(), name.end());
+  return payload;
+}
+
+void VirtualNet::RunCallbacks() {
+  std::vector<std::function<void()>> callbacks;
+  {
+    std::lock_guard lock(mutex_);
+    callbacks.swap(pending_callbacks_);
+  }
+  for (auto& callback : callbacks) {
+    callback();
+  }
 }
 
 void VirtualNet::Tick() {
   const auto now = Clock::now();
-  std::vector<std::function<void()>> callbacks;
   {
     std::lock_guard lock(mutex_);
     if (hub_endpoint_.IsValid() && hub_ == 0 && now - hello_sent_ >= kHelloInterval) {
       hello_sent_ = now;
-      std::vector<u8> payload;
-      Put32(payload, kProtocolVersion);
-      Put32(payload, title_id_);
+      const std::vector<u8> payload = HelloPayload();
       SendFrameTo(hub_endpoint_, 0, FrameType::kHello, payload.data(), payload.size());
     }
     for (auto& [id, peer] : peers_) {
       if (peer.status == kConnectPending) {
         if (now - peer.connect_started >= kConnectTimeout) {
           REXXAM_WARN("online: peer {:016X} did not answer, connection lost", id);
-          peer.status = kConnectLost;
+          SetStatus(peer, kConnectLost);
         } else if (now - peer.pinged >= kConnectPing) {
           peer.pinged = now;
           std::vector<u8> payload;
@@ -529,7 +591,11 @@ void VirtualNet::Tick() {
         if (now - peer.heard >= kLostAfter) {
           REXXAM_WARN("online: nothing from peer {:016X} for {} s, connection lost", id,
                       std::chrono::duration_cast<std::chrono::seconds>(kLostAfter).count());
-          peer.status = kConnectLost;
+          SetStatus(peer, kConnectLost);
+          if (id == hub_) {
+            // Hello again until it answers.
+            hub_ = 0;
+          }
         } else if (now - peer.pinged >= kKeepAlive) {
           peer.pinged = now;
           std::vector<u8> payload;
@@ -565,18 +631,15 @@ void VirtualNet::Tick() {
     std::erase_if(qos_lookups_, [](const QosLookupState& lookup) {
       return std::ranges::all_of(lookup.targets, [](const QosTarget& t) { return t.done; });
     });
-    callbacks.swap(pending_qos_);
   }
-  for (auto& callback : callbacks) {
-    callback();
-  }
+  RunCallbacks();
 }
 
 void VirtualNet::GetTitleXnAddr(XNADDR* addr) const {
   MakeXnAddr(self_, self_in_addr_, addr);
 }
 
-u32 VirtualNet::XnAddrToInAddr(const XNADDR& addr, u32* in_addr) {
+u32 VirtualNet::XnAddrToInAddr(const XNADDR& addr, const u8* xnkid, u32* in_addr) {
   const u64 id = XnAddrPeer(addr);
   if (!id) {
     return kWSAEINVAL;
@@ -585,22 +648,34 @@ u32 VirtualNet::XnAddrToInAddr(const XNADDR& addr, u32* in_addr) {
     *in_addr = self_in_addr_;
     return 0;
   }
+  KeyId key{};
+  if (xnkid) {
+    std::memcpy(key.data(), xnkid, kXnKidSize);
+  }
   std::lock_guard lock(mutex_);
-  *in_addr = PeerFor(id).in_addr;
+  PeerFor(id);
+  *in_addr = InAddrFor(id, key);
   return 0;
 }
 
-u32 VirtualNet::InAddrToXnAddr(u32 in_addr, XNADDR* addr) {
+u32 VirtualNet::InAddrToXnAddr(u32 in_addr, XNADDR* addr, u8* xnkid) {
   if (in_addr == self_in_addr_) {
     MakeXnAddr(self_, self_in_addr_, addr);
+    if (xnkid) {
+      std::memset(xnkid, 0, kXnKidSize);
+    }
     return 0;
   }
   std::lock_guard lock(mutex_);
-  const Peer* peer = PeerByInAddr(in_addr);
-  if (!peer) {
+  const Association* association = AssociationByInAddr(in_addr);
+  if (!association) {
     return kWSAEINVAL;
   }
-  MakeXnAddr(peer->id, peer->in_addr, addr);
+  // The XNADDR names the peer, whatever the session: its address as its own XNADDR says.
+  MakeXnAddr(association->peer, HashInAddr(association->peer, 0), addr);
+  if (xnkid) {
+    std::memcpy(xnkid, association->xnkid.data(), kXnKidSize);
+  }
   return 0;
 }
 
@@ -614,10 +689,11 @@ u32 VirtualNet::Connect(u32 in_addr) {
     return 0;
   }
   std::lock_guard lock(mutex_);
-  Peer* peer = PeerByInAddr(in_addr);
-  if (!peer) {
+  const Association* association = AssociationByInAddr(in_addr);
+  if (!association) {
     return kWSAEINVAL;
   }
+  Peer* peer = &PeerFor(association->peer);
   if (peer->status != kConnectConnected) {
     peer->status = kConnectPending;
     peer->connect_started = Clock::now();
@@ -631,8 +707,12 @@ u32 VirtualNet::GetConnectStatus(u32 in_addr) {
     return kConnectConnected;
   }
   std::lock_guard lock(mutex_);
-  const Peer* peer = PeerByInAddr(in_addr);
-  return peer ? peer->status : kConnectIdle;
+  const Association* association = AssociationByInAddr(in_addr);
+  if (!association) {
+    return kConnectIdle;
+  }
+  const auto peer = peers_.find(association->peer);
+  return peer != peers_.end() ? peer->second.status : kConnectIdle;
 }
 
 u32 VirtualNet::RegisterKey(const u8* xnkid, const u8* xnkey) {
@@ -743,17 +823,18 @@ int VirtualNet::SendTo(u16 src_port, u32 dst_in_addr, u16 dst_port, const u8* da
     }
     return static_cast<int>(size);
   }
-  const Peer* peer = PeerByInAddr(dst_in_addr);
-  if (!peer) {
+  const Association* association = AssociationByInAddr(dst_in_addr);
+  if (!association) {
     ++frames_dropped_;
     return -1;
   }
   std::vector<u8> payload;
-  payload.reserve(4 + size);
+  payload.reserve(kXnKidSize + 4 + size);
+  payload.insert(payload.end(), association->xnkid.begin(), association->xnkid.end());
   Put16(payload, src_port);
   Put16(payload, dst_port);
   payload.insert(payload.end(), data, data + size);
-  SendFrame(peer->id, FrameType::kData, payload.data(), payload.size());
+  SendFrame(association->peer, FrameType::kData, payload.data(), payload.size());
   return static_cast<int>(size);
 }
 
@@ -766,6 +847,52 @@ bool VirtualNet::KnowsPeer(u64 peer) const {
 u64 VirtualNet::GetHub() const {
   std::lock_guard lock(mutex_);
   return hub_;
+}
+
+Endpoint VirtualNet::GetHubEndpoint() const {
+  std::lock_guard lock(mutex_);
+  return hub_endpoint_;
+}
+
+void VirtualNet::SetSelfName(const std::string& name) {
+  std::lock_guard lock(mutex_);
+  self_name_ = name;
+}
+
+std::string VirtualNet::GetPeerName(u64 peer) const {
+  std::lock_guard lock(mutex_);
+  const auto it = peers_.find(peer);
+  return it != peers_.end() ? it->second.name : std::string();
+}
+
+std::vector<u64> VirtualNet::GetConnectedPeers() const {
+  std::lock_guard lock(mutex_);
+  std::vector<u64> peers;
+  for (const auto& [id, peer] : peers_) {
+    if (peer.status == kConnectConnected) {
+      peers.push_back(id);
+    }
+  }
+  return peers;
+}
+
+void VirtualNet::SetControlHandler(u8 channel, ControlHandler handler) {
+  std::lock_guard lock(mutex_);
+  control_handlers_[channel] = std::move(handler);
+}
+
+void VirtualNet::SendControl(u64 peer, u8 channel, const u8* data, size_t size) {
+  std::vector<u8> payload;
+  payload.reserve(1 + size);
+  payload.push_back(channel);
+  payload.insert(payload.end(), data, data + size);
+  std::lock_guard lock(mutex_);
+  SendFrame(peer, FrameType::kControl, payload.data(), payload.size());
+}
+
+void VirtualNet::SetPeerHandler(PeerHandler handler) {
+  std::lock_guard lock(mutex_);
+  peer_handler_ = std::move(handler);
 }
 
 }  // namespace rex::xam::online
