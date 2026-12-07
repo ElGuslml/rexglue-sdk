@@ -9,13 +9,17 @@
  */
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
+#include <filesystem>
 #include <format>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #include <toml++/toml.hpp>
@@ -42,6 +46,18 @@ namespace {
 constexpr std::string_view kManifestSuffix = ".package.toml";
 constexpr std::string_view kEnableStateFileName = "content_state.toml";
 constexpr std::string_view kInstalledXuidDirName = "0000000000000000";
+constexpr std::string_view kContentPackagesFileName = "content_packages.txt";
+/** The characters of XCONTENT_DATA's file name. */
+constexpr size_t kContentFileNameLength = 42;
+
+/** FNV-1a of a path in lower case: a stable name for a package whose file name is too long. */
+u32 PathHash(std::string_view text) {
+  u32 hash = 0x811C9DC5u;
+  for (const char c : text) {
+    hash = (hash ^ static_cast<u8>(std::tolower(static_cast<u8>(c)))) * 0x01000193u;
+  }
+  return hash;
+}
 
 bool IsFolderHeld(const std::error_code& ec) {
 #if REX_PLATFORM_WIN32
@@ -492,6 +508,149 @@ std::optional<std::filesystem::path> ContentManager::FindInPlaceSource(
     return std::nullopt;
   }
   return manifest->source;
+}
+
+void ContentManager::ListContentPackages(u32 device_id, u32 title_id,
+                                         std::vector<kernel::XCONTENT_AGGREGATE_DATA>& result) {
+  const std::filesystem::path list_path = detail::ResolveChain(
+      root_path_, kInstalledXuidDirName, std::format("{:08X}", title_id), kContentPackagesFileName);
+  ListedPackages listed;
+  const rex::ScopeGuard publish([&] {
+    std::lock_guard lock(listed_mutex_);
+    if (listed.empty()) {
+      listed_packages_.erase(title_id);
+    } else {
+      listed_packages_[title_id] = std::move(listed);
+    }
+  });
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(list_path, ec)) {
+    return;
+  }
+  auto bytes = platform::ReadHostFile(list_path);
+  if (!bytes) {
+    REXSYS_WARN("content packages list '{}' is not read, {}", rex::string::PathToUTF8(list_path),
+                bytes.error().GetDescription());
+    return;
+  }
+
+  const auto start = std::chrono::steady_clock::now();
+  const size_t folders = result.size();
+  const auto is_taken = [&](std::string_view name) {
+    return listed.contains(string::StringKeyIgnoreCase(name)) ||
+           std::any_of(result.begin(), result.begin() + static_cast<std::ptrdiff_t>(folders),
+                       [&](const kernel::XCONTENT_AGGREGATE_DATA& data) {
+                         return rex::string::utf8_equal_case(data.GetFileName(), name);
+                       });
+  };
+  size_t missing = 0;
+  size_t skipped = 0;
+  size_t saved_games = 0;
+  const std::string_view text(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+  for (size_t begin = 0; begin < text.size();) {
+    size_t end = text.find('\n', begin);
+    if (end == std::string_view::npos) {
+      end = text.size();
+    }
+    std::string_view line = text.substr(begin, end - begin);
+    begin = end + 1;
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+      line.remove_suffix(1);
+    }
+    if (line.empty() || line.front() == '#') {
+      continue;
+    }
+    const std::filesystem::path path = rex::string::to_path(line);
+    if (!std::filesystem::is_regular_file(path, ec)) {
+      ++missing;
+      continue;
+    }
+    Result<filesystem::XContentPackageHeader> header =
+        title_.file_system_factory.ReadPackageHeader(path);
+    if (!header) {
+      REXSYS_WARN("content package '{}' is skipped, {}", line, header.error().GetDescription());
+      ++skipped;
+      continue;
+    }
+    const auto content_type = static_cast<kernel::XContentType>(header->metadata.content_type);
+    const bool saved_game = content_type == kernel::XContentType::kSavedGame;
+    if (content_type != kernel::XContentType::kMarketplaceContent && !saved_game) {
+      REXSYS_WARN(
+          "content package '{}' is skipped, it is neither downloadable content nor a saved "
+          "game",
+          line);
+      ++skipped;
+      continue;
+    }
+    if (header->metadata.volume_type != filesystem::XContentVolumeType::kSTFS) {
+      REXSYS_WARN("content package '{}' is skipped, only a STFS package is read in place", line);
+      ++skipped;
+      continue;
+    }
+    // The guest knows a package by its file name, of 42 characters at most: a longer one is cut
+    // and made unique by its path's hash. The same name twice is the same package copied twice,
+    // and the first stays.
+    std::string name = rex::string::PathToUTF8(path.filename());
+    if (name.size() > kContentFileNameLength) {
+      name = std::format("{}~{:08X}", name.substr(0, 33), PathHash(line));
+    }
+    if (is_taken(name)) {
+      REXSYS_WARN("content package '{}' is skipped, a package named '{}' is listed already", line,
+                  name);
+      ++skipped;
+      continue;
+    }
+    if (!IsContentEnabled(title_id, kernel::XContentType::kMarketplaceContent, name)) {
+      continue;
+    }
+    kernel::XCONTENT_AGGREGATE_DATA data{};
+    data.device_id = device_id;
+    data.content_type = kernel::XContentType::kMarketplaceContent;
+    const std::u16string display_name =
+        header->metadata.GetDisplayName(kernel::XLanguage::kEnglish);
+    data.SetDisplayName(display_name.empty() ? rex::string::PathToUTF16(path.filename())
+                                             : display_name);
+    data.SetFileName(name);
+    data.title_id = title_id;
+    data.xuid = 0;
+    result.push_back(data);
+    listed.emplace(string::StringKeyIgnoreCase::Create(name), path);
+    saved_games += saved_game ? 1 : 0;
+  }
+  REXSYS_INFO(
+      "Content packages: {} listed from '{}' ({} of them saved games, {} missing, {} skipped) in "
+      "{:.1f} ms",
+      listed.size(), rex::string::PathToUTF8(list_path), saved_games, missing, skipped,
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+}
+
+std::filesystem::path ContentManager::ListedPackageFile(
+    const kernel::XCONTENT_AGGREGATE_DATA& data) const {
+  if (data.content_type != kernel::XContentType::kMarketplaceContent) {
+    return {};
+  }
+  {
+    std::lock_guard lock(listed_mutex_);
+    if (listed_packages_.empty()) {
+      return {};
+    }
+  }
+  u32 title_id = static_cast<u32>(data.title_id);
+  if (title_id == kernel::kRunningTitleID) {
+    const std::optional<u32> running = FindRunningTitleID();
+    if (!running) {
+      return {};
+    }
+    title_id = *running;
+  }
+  const std::string file_name = data.GetFileName();
+  std::lock_guard lock(listed_mutex_);
+  const auto title = listed_packages_.find(title_id);
+  if (title == listed_packages_.end()) {
+    return {};
+  }
+  const auto it = title->second.find(string::StringKeyIgnoreCase(file_name));
+  return it == title->second.end() ? std::filesystem::path{} : it->second;
 }
 
 std::optional<u32> ContentManager::FindRunningTitleID() const {

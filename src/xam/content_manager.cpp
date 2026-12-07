@@ -150,6 +150,10 @@ std::filesystem::path ContentManager::ResolvePackagePath(
 
   if (data.content_type == rex::kernel::XContentType::kMarketplaceContent) {
     used_xuid = 0;
+    // A package of the content packages list: its file, where the player keeps it.
+    if (std::filesystem::path file = ListedPackageFile(data); !file.empty()) {
+      return file;
+    }
   }
 
   auto package_root = ResolvePackageRoot(used_xuid, data.content_type, data.title_id);
@@ -226,6 +230,12 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       list_ec != std::errc::not_a_directory) {
     REXSYS_WARN("content listing of '{}' stopped, {}", rex::string::PathToUTF8(package_root),
                 list_ec.message());
+  }
+
+  // The content packages list is downloadable content, common content (XUID 0) as its folders:
+  // the aggregate enumerator asks for the user's content, then for the common.
+  if (content_type == rex::kernel::XContentType::kMarketplaceContent && xuid == 0) {
+    ListContentPackages(device_id, title_id, result);
   }
 
   return result;
@@ -394,7 +404,14 @@ Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xu
   if (!package) {
     return Err<u32>(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
-  package->LoadPackageLicenseMask(ResolveHeaderPathFor(xuid, data));
+  if (std::filesystem::is_regular_file(package_path, ec)) {
+    // A package of the content packages list: its license in its own header.
+    if (Result<PackageInfo> info = InspectPackage(package_path)) {
+      package->SetPackageLicense(info->license_mask);
+    }
+  } else {
+    package->LoadPackageLicenseMask(ResolveHeaderPathFor(xuid, data));
+  }
   const u32 license = package->GetPackageLicense();
 
   {
@@ -425,10 +442,18 @@ Result<void> ContentManager::CloseContent(const std::string_view root_name) {
 Result<std::vector<u8>> ContentManager::GetContentThumbnail(
     u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
   auto package_path = ResolvePackagePath(xuid, data);
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(package_path, ec)) {
+    // A package of the content packages list: the thumbnail in its header.
+    Result<PackageInfo> info = InspectPackage(package_path);
+    if (!info || info->thumbnail.empty()) {
+      return Err<std::vector<u8>>(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
+    }
+    return std::move(info->thumbnail);
+  }
   auto thumb_path = package_path / detail::kThumbnailFileName;
   std::unique_lock lock(mutex_);
   install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
-  std::error_code ec;
   if (std::filesystem::exists(thumb_path, ec)) {
     return platform::ReadHostFile(thumb_path);
   } else {
@@ -443,6 +468,10 @@ Result<void> ContentManager::SetContentThumbnail(u64 xuid,
   std::unique_lock lock(mutex_);
   install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
   std::error_code ec;
+  if (std::filesystem::is_regular_file(package_path, ec)) {
+    // A package of the content packages list: the player's file is never written.
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
   std::filesystem::create_directories(package_path, ec);
   if (ec) {
     return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
@@ -479,6 +508,10 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
     }
 
     std::error_code ec;
+    if (std::filesystem::is_regular_file(package_path, ec)) {
+      // A package of the content packages list: the player's file is never deleted.
+      return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+    }
     auto dir_removed = std::filesystem::remove_all(package_path, ec);
     if (ec ||
         std::filesystem::status(package_path, ec).type() != std::filesystem::file_type::not_found) {

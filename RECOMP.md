@@ -123,7 +123,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 77 | `49f58467` | upstream | GetActiveDevice and DeviceInfo::gamepad_type, for button prompts |
 | 78 | `d2df38b0` | upstream | ObDereferenceObject releases by the guest object |
 | 79 | `eb1d3eb5` | upstream | STFS under a lock, block lists on first read, runs merged |
-| 80 | `b87347b5` | pending | DLC read in place from a list of package files |
+| 80 | `b87347b5` | ported | DLC read in place from a list of package files |
 | 81 | `20d6f96b` | upstream | exclusive output shared by every audio client, frames mixed |
 | 82 | `b42c495d` | ported (with 39) | callback spacing counted from the previous call's start |
 | 83 | `28cef617` | upstream | the Xbox Live Vision camera's exports built |
@@ -172,7 +172,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 126 | `9c636cf5` | ported (with 112) | Input: the keyboard on GH III's layout also when it is reported as a gamepad |
 | 127 | `4e91e3a8` | pending | Filesystem: game data overlays |
 | 128 | `ad3d1941` | pending | XAM: an on-screen keyboard for XamShowKeyboardUI |
-| 129 | `cab9dfc7` | pending | Content: downloadable content read in place also takes saved games |
+| 129 | `cab9dfc7` | ported (with 80) | Content: downloadable content read in place also takes saved games |
 | 130 | `da8ab544` | ported | XAM: XNetRandom returns random bytes |
 | 131 | `411cbe3a` | ported (with 55) | Audio: a USB microphone's backlog kept at least 40 ms |
 | 132 | `3d9fa372` | ported (with 55) | Audio: USB microphones recorded as a raw stream |

@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -66,6 +67,9 @@ class ContentPackage {
   ~ContentPackage();
 
   void LoadPackageLicenseMask(const std::filesystem::path& header_path);
+
+  /** Sets the license of a package read in place from a listed file, taken from its own header. */
+  void SetPackageLicense(u32 license) { license_ = license; }
 
   const kernel::XCONTENT_AGGREGATE_DATA& GetPackageContentData() const { return content_data_; }
 
@@ -184,6 +188,19 @@ class ContentManager final : public rex::xam::IContentManager {
 
   std::unique_ptr<ContentPackage> DetachPackage(const std::string_view root_name);
 
+  /**
+   * Adds the packages of the content packages list (content_packages.txt beside a title's
+   * downloadable content, one package file per line, written by a launcher) to a listing of the
+   * title's downloadable content. Each is read in place from its file, which is
+   * never written or deleted. A saved game listed there is offered as downloadable content (Rock
+   * Band 2 reads the songs exported from the first Rock Band, each a saved game of that title, as
+   * song packages). A folder of the same name comes first.
+   */
+  void ListContentPackages(u32 device_id, u32 title_id,
+                           std::vector<kernel::XCONTENT_AGGREGATE_DATA>& result);
+  /** The file of a package of the content packages list, empty when the data names none. */
+  std::filesystem::path ListedPackageFile(const kernel::XCONTENT_AGGREGATE_DATA& data) const;
+
   XAMTitle title_;
   std::atomic<int> device_count_{0};
   std::filesystem::path root_path_;
@@ -203,6 +220,13 @@ class ContentManager final : public rex::xam::IContentManager {
   mutable std::condition_variable_any install_done_;
   std::vector<std::pair<u64, std::shared_ptr<rex::MoveOnlyFunction<void()>>>> listeners_;
   u64 listener_serial_ = 0;
+
+  /** Guards the packages of the content packages list, taken alone or under mutex_. */
+  mutable std::mutex listed_mutex_;
+  /** The files of each title's content packages list by the file name the guest knows. */
+  using ListedPackages = std::unordered_map<string::StringKeyIgnoreCase, std::filesystem::path,
+                                            string::StringKeyIgnoreCase::Hash>;
+  std::unordered_map<u32, ListedPackages> listed_packages_;
 };
 
 }  // namespace rex::xam

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -30,6 +31,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/logger.h>
 #include <rex/platform/lock_order.h>
+#include <rex/string/text.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/user_profile.h>
 
@@ -443,4 +445,123 @@ REX_TEST_CASE("A profile name reaches the title as an Xbox 360 gamertag", "[xam]
   CHECK(profile.GetName() == "User");
   profile.SetName("");
   CHECK(profile.GetName() == "User");
+}
+
+namespace {
+
+/** The folder that holds the XUID folders, found after an install made it. */
+std::filesystem::path FindContentRoot(const KernelFixture& fixture) {
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(fixture.GetRoot())) {
+    if (entry.path().filename() == "0000000000000000") {
+      return entry.path().parent_path();
+    }
+  }
+  return {};
+}
+
+void WriteContentPackagesList(const std::filesystem::path& content_root,
+                              const std::vector<std::string>& lines) {
+  const std::filesystem::path folder =
+      content_root / "0000000000000000" / std::format("{:08X}", kPackageTitleId);
+  std::filesystem::create_directories(folder);
+  std::ofstream list(folder / "content_packages.txt", std::ios::binary);
+  REQUIRE(list.is_open());
+  for (const std::string& line : lines) {
+    list << line << '\n';
+  }
+}
+
+std::vector<rex::kernel::XCONTENT_AGGREGATE_DATA> ListDownloadableContent(
+    rex::xam::IContentManager& manager) {
+  return manager.ListContent(1, 0, rex::kernel::XContentType::kMarketplaceContent, kPackageTitleId);
+}
+
+}  // namespace
+
+REX_TEST_CASE("A listed package is downloadable content read in place", "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    REQUIRE(manager.InstallContent(CopyPackage(fixture, "seed.bin"), kAnyTitle));
+    const std::filesystem::path content_root = FindContentRoot(fixture);
+    REQUIRE_FALSE(content_root.empty());
+
+    // The fixture is a saved game: one listed is offered as downloadable content.
+    const std::filesystem::path package = CopyPackage(fixture, "listed.bin");
+    const std::string long_name = std::string(50, 'x') + ".bin";
+    const std::filesystem::path long_package = CopyPackage(fixture, long_name);
+    const std::filesystem::path not_package = fixture.GetRoot() / "notes.txt";
+    {
+      std::ofstream notes(not_package, std::ios::binary);
+      notes << "not a package";
+    }
+    WriteContentPackagesList(
+        content_root, {"# a comment", rex::string::PathToUTF8(package) + "\r",
+                       rex::string::PathToUTF8(fixture.GetRoot() / "missing.bin"),
+                       rex::string::PathToUTF8(not_package), rex::string::PathToUTF8(package),
+                       rex::string::PathToUTF8(long_package)});
+
+    const auto listed = ListDownloadableContent(manager);
+    REQUIRE(listed.size() == 2);
+    const auto data = std::ranges::find_if(
+        listed, [](const auto& entry) { return entry.GetFileName() == "listed.bin"; });
+    REQUIRE(data != listed.end());
+    CHECK(data->content_type == rex::kernel::XContentType::kMarketplaceContent);
+    CHECK(data->title_id == kPackageTitleId);
+    CHECK(data->xuid == 0);
+    const auto cut = std::ranges::find_if(
+        listed, [](const auto& entry) { return entry.GetFileName() != "listed.bin"; });
+    REQUIRE(cut != listed.end());
+    CHECK(cut->GetFileName().size() == 42);
+    CHECK(cut->GetFileName().starts_with(std::string(33, 'x') + "~"));
+
+    CHECK(manager.HasContent(0, *data));
+    REQUIRE(manager.OpenContent("dlc", 0, *data));
+    auto stat = c.GetRuntime().GetFileSystem().Stat("dlc:\\a.txt");
+    REQUIRE(stat);
+    CHECK(stat->size > 0);
+    REQUIRE(manager.CloseContent("dlc"));
+
+    const auto info = manager.InspectPackage(package);
+    REQUIRE(info);
+    const auto thumbnail = manager.GetContentThumbnail(0, *data);
+    CHECK(static_cast<bool>(thumbnail) == !info->thumbnail.empty());
+    const auto set_thumbnail = manager.SetContentThumbnail(0, *data, {1, 2, 3});
+    REQUIRE_FALSE(set_thumbnail);
+    CHECK(rex::kernel::ToXResult(set_thumbnail.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
+    const auto deleted = manager.DeleteContent(0, *data);
+    REQUIRE_FALSE(deleted);
+    CHECK(rex::kernel::ToXResult(deleted.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
+    CHECK(std::filesystem::is_regular_file(package));
+    CHECK(manager.ListInstalledPackages(kPackageTitleId).size() == 1);
+
+    WriteContentPackagesList(content_root, {});
+    CHECK(ListDownloadableContent(manager).empty());
+    CHECK_FALSE(manager.HasContent(0, *data));
+  });
+}
+
+REX_TEST_CASE("A folder of downloadable content comes before a listed package of its name",
+              "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    REQUIRE(manager.InstallContent(CopyPackage(fixture, "seed.bin"), kAnyTitle));
+    const std::filesystem::path content_root = FindContentRoot(fixture);
+    REQUIRE_FALSE(content_root.empty());
+
+    rex::kernel::XCONTENT_AGGREGATE_DATA folder{};
+    folder.title_id = kPackageTitleId;
+    folder.content_type = rex::kernel::XContentType::kMarketplaceContent;
+    folder.SetFileName("listed.bin");
+    REQUIRE(manager.CreateContent("folder", 0, folder));
+    REQUIRE(manager.CloseContent("folder"));
+
+    const std::filesystem::path package = CopyPackage(fixture, "listed.bin");
+    WriteContentPackagesList(content_root, {rex::string::PathToUTF8(package)});
+    const auto listed = ListDownloadableContent(manager);
+    REQUIRE(listed.size() == 1);
+    REQUIRE(manager.DeleteContent(0, listed[0]));
+    CHECK(std::filesystem::is_regular_file(package));
+  });
 }
