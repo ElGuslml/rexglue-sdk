@@ -72,7 +72,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 29 | `acf3cf0b` | pending | gpu: a renderer that presents itself reads the guest's gamma ramp |
 | 30 | `49ee79b5` | ported | gpu: SPIR-V translator reverts a fractional resolution scale |
 | 31 | `677ceef8` | pending | gpu: a renderer on its own thread holds the command processor's signals |
-| 32 | `886447c8` | pending | gpu: keep SharedMemory::RequestRanges' merged ranges between calls |
+| 32 | `886447c8` | ported | gpu: keep SharedMemory::RequestRanges' merged ranges between calls |
 | 33 | `8eae8122` | pending | gpu: count the guest's swaps, tell a renderer when one executes |
 | 34 | `894cc861` | pending | ui: quit prompt offered on the title screen; input: a host input filter |
 | 35 | `61ccef74` | pending | ui: quit prompt through a condition, language set by the game |
