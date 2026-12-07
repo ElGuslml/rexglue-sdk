@@ -458,6 +458,15 @@ Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
           result->supported.buttons =
               static_cast<u16>(result->supported.buttons & ~rex::hid::kPadGuide);
         }
+        // A music game asks for the kind of controller and gives a plain gamepad another part
+        // (Guitar Hero's and Rock Band's band games make it the singer, who needs a microphone).
+        // Reported as a guitar or a drum kit, the pad plays that part with the XInput controls
+        // those instruments use (frets on A, B, Y, X and LB, strumming on the D-pad, the whammy bar
+        // on the right stick).
+        const i32 subtype = settings_.gamepad_subtype.Get();
+        if (result && subtype != 0 && result->subtype == detail::kSubtypeGamepad) {
+          result->subtype = static_cast<u8>(subtype);
+        }
       }
     }
   }
