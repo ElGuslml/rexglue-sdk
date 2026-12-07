@@ -210,6 +210,12 @@ class VirtualNet {
   /** Returns the hub this process joins (kernel.online_host), invalid when it hosts. */
   Endpoint GetHubEndpoint() const;
 
+  /**
+   * Returns the joins of a hub so far (Start or SetHub with a valid one): each is the player's
+   * choice to play with that host.
+   */
+  u64 GetHubJoins() const;
+
   /** Sets the player's name, sent in the hello: a peer's is known once it said hello. */
   void SetSelfName(const std::string& name);
 
@@ -355,6 +361,7 @@ class VirtualNet {
   mutable std::mutex mutex_;
   Endpoint hub_endpoint_;
   u64 hub_ = 0;
+  u64 hub_joins_ = 0;
   Clock::time_point hello_sent_{};
   std::map<u64, Peer> peers_;
   std::map<u32, Association> in_addrs_;

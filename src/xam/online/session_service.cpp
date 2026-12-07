@@ -172,6 +172,11 @@ void SessionService::TryDeliver() {
     if (accepted_invite_ && !KnowsSession(accepted_invite_->info.xnkid)) {
       REXXAM_INFO("online: {:016X}'s party (id {}) is gone, its invite is dropped",
                   accepted_invite_->inviter, KidText(accepted_invite_->info.xnkid));
+      if (followed_party_ == accepted_invite_->info.xnkid) {
+        // The join not served yet: the hub's next party takes its place.
+        followed_join_ = 0;
+      }
+      followed_party_.reset();
       accepted_invite_.reset();
       return;
     }
@@ -904,6 +909,13 @@ bool SessionService::MaybeInvite() {
   if (!net_.GetHubEndpoint().IsValid() || !hub) {
     return false;
   }
+  // Once per join: the joiner is taken to one of the hub's parties, not to every party the hub
+  // makes after it (the host leaving its party, or going online again, makes a new one; the friend
+  // joins it when invited, as on the console).
+  const u64 join = net_.GetHubJoins();
+  if (join == followed_join_) {
+    return false;
+  }
   // In its own online lobby: a party it hosts.
   const bool in_lobby = std::ranges::any_of(sessions_, [](const auto& entry) {
     const LocalSession& s = entry.second;
@@ -928,6 +940,8 @@ bool SessionService::MaybeInvite() {
       continue;
     }
     invited_.insert(party.info.xnkid);
+    followed_join_ = join;
+    followed_party_ = party.info.xnkid;
     AcceptedInvite invite;
     invite.user_index = 0;
     invite.invitee = LocalUserXuid(0);

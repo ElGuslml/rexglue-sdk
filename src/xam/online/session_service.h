@@ -312,6 +312,13 @@ class SessionService {
    */
   std::optional<AcceptedInvite> pending_invite_;
   std::chrono::steady_clock::time_point pending_since_{};
+  /**
+   * MaybeInvite takes a joiner to its hub's party once per join (VirtualNet::GetHubJoins): the
+   * join it served, and the party until the title is told (an invite dropped as its party went
+   * lets the hub's next party stand in).
+   */
+  u64 followed_join_ = 0;
+  std::optional<std::array<u8, kXnKidSize>> followed_party_;
   ExternalFriends external_;
   InvitePrompt invite_prompt_;
   std::function<bool()> invite_gate_;

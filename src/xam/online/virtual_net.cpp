@@ -228,6 +228,7 @@ void VirtualNet::Start(const Endpoint& hub) {
   {
     std::lock_guard lock(mutex_);
     hub_endpoint_ = hub;
+    hub_joins_ += hub.IsValid() ? 1 : 0;
   }
   running_ = true;
   thread_ = std::thread([this] { Run(); });
@@ -267,6 +268,7 @@ void VirtualNet::SetHub(const Endpoint& hub) {
                                           : std::string("hosting (the friends join this title)"));
   hub_endpoint_ = hub;
   hub_ = 0;
+  hub_joins_ += hub.IsValid() ? 1 : 0;
   hello_sent_ = {};
 }
 
@@ -970,6 +972,11 @@ u64 VirtualNet::GetHub() const {
 Endpoint VirtualNet::GetHubEndpoint() const {
   std::lock_guard lock(mutex_);
   return hub_endpoint_;
+}
+
+u64 VirtualNet::GetHubJoins() const {
+  std::lock_guard lock(mutex_);
+  return hub_joins_;
 }
 
 void VirtualNet::SetSelfName(const std::string& name) {
