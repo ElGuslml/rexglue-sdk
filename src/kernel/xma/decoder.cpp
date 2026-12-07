@@ -13,6 +13,7 @@
 
 #include "kernel/xma/context.h"
 #include "kernel/xma/decoder.h"
+#include "kernel/apu.h"
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include <rex/apu/audio_driver.h>
@@ -32,8 +33,10 @@ extern "C" {
 
 namespace rex::kernel {
 
-XMADecoder::XMADecoder(kernel::FunctionDispatcher* function_dispatcher)
-    : memory_(function_dispatcher->GetAddressSpace()), function_dispatcher_(function_dispatcher) {}
+XMADecoder::XMADecoder(kernel::FunctionDispatcher* function_dispatcher, bool raise_priority)
+    : memory_(function_dispatcher->GetAddressSpace()),
+      function_dispatcher_(function_dispatcher),
+      raise_priority_(raise_priority) {}
 
 XMADecoder::~XMADecoder() {
   Shutdown();
@@ -100,6 +103,9 @@ X_STATUS XMADecoder::Setup() {
 }
 
 void XMADecoder::WorkerThreadMain(const std::stop_token& stop) {
+  if (raise_priority_) {
+    RaiseAudioThreadPriority("XMA decoder");
+  }
   while (!stop.stop_requested()) {
     bool did_work = false;
     for (u32 n = 0; n < kContextCount && !stop.stop_requested(); n++) {

@@ -2311,6 +2311,10 @@ void SetCurrentThreadPriority(i32 priority) {
   ApplyThreadPriority(pthread_self(), priority);
 }
 
+AudioThreadPriority RaiseCurrentThreadForAudio() {
+  return AudioThreadPriority::kUnchanged;
+}
+
 static void SignalHandler(int signal, siginfo_t* /*info*/, void* context) {
   switch (GetSystemSignalType(signal)) {
     case SignalType::kThreadSuspend: {

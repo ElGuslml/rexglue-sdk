@@ -39,7 +39,8 @@ struct XMA_CONTEXT_DATA;
  */
 class XMADecoder {
  public:
-  explicit XMADecoder(FunctionDispatcher* function_dispatcher);
+  /** @param raise_priority Raises the worker for real time audio (apu.thread_priority). */
+  explicit XMADecoder(FunctionDispatcher* function_dispatcher, bool raise_priority = false);
   ~XMADecoder();
 
   GuestAddressSpace* GetAddressSpace() const { return memory_; }
@@ -104,6 +105,7 @@ class XMADecoder {
  protected:
   GuestAddressSpace* memory_ = nullptr;
   FunctionDispatcher* function_dispatcher_ = nullptr;
+  bool raise_priority_ = false;
 
   std::unique_ptr<rex::platform::Event> work_event_ = nullptr;
   std::unique_ptr<rex::platform::Event> worker_exited_ = nullptr;

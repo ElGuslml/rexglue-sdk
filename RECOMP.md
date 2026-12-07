@@ -106,7 +106,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 61 | `c57fadb3` | pending | vblank_follows_display, the emulated vertical blank on the display's own |
 | 62 | `29a81d06` | ported | audio_keep_time, the silence played for a late frame made up |
 | 62b | `fa21e394` | ported (with 62) | audio_keep_time's log line outside the frames' lock |
-| 63 | `b4091a55` | pending | audio_thread_priority, the audio threads in "Pro Audio" (MMCSS) |
+| 63 | `b4091a55` | ported | audio_thread_priority, the audio threads in "Pro Audio" (MMCSS) |
 | 64 | `29c06ff0` | pending | audio_wasapi_exclusive, sound through WASAPI in exclusive mode |
 | 65 | `34e1f46d` | ported | NtCancelIoFile succeeds; NtCancelIoFileEx finds nothing to cancel |
 | 66 | `6fd5386c` | ported | the device in use by changes; TakeDeviceKindChange for a game's hook |

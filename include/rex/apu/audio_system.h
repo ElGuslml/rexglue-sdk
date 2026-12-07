@@ -60,6 +60,12 @@ class REX_APU_API AudioSettings final : public SettingOwner {
               "call, in microseconds, 0 to call it as soon as a frame is free. The console calls "
               "it every 5333 us; the device frees frames in bursts",
               Range{0, 5000});
+  REX_SETTING(bool, thread_priority, false,
+              "The audio threads (the audio worker, which runs a title's sound callback, and the "
+              "XMA decoder) in Windows' multimedia class \"Pro Audio\", as the sound device's own "
+              "thread: a busy PC holds them up less, and their lateness is what leaves the sound "
+              "behind (silence, lost blocks). Off: normal priority",
+              kInitOnly);
   REX_SETTING(
       bool, keep_time, false,
       "The sound keeps real time when a title's audio comes late: each frame of silence the "

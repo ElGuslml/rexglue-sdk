@@ -98,6 +98,25 @@ void SetCurrentThreadPriority(i32 priority) {
   SetThreadPriority(GetCurrentThread(), priority);
 }
 
+AudioThreadPriority RaiseCurrentThreadForAudio() {
+  // avrt.dll is loaded at run time: the executable does not import it.
+  using SetCharacteristics = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+  static const SetCharacteristics set_characteristics = [] {
+    HMODULE avrt = LoadLibraryW(L"avrt.dll");
+    return avrt ? reinterpret_cast<SetCharacteristics>(reinterpret_cast<void*>(
+                      GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW")))
+                : nullptr;
+  }();
+  DWORD task = 0;
+  if (set_characteristics && set_characteristics(L"Pro Audio", &task)) {
+    return AudioThreadPriority::kMultimediaClass;
+  }
+  if (SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST)) {
+    return AudioThreadPriority::kHighest;
+  }
+  return AudioThreadPriority::kUnchanged;
+}
+
 void MaybeYield() {
   SwitchToThread();
   MemoryBarrier();

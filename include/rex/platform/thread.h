@@ -74,6 +74,19 @@ REX_API void SetCurrentThreadName(const std::string_view name);
  */
 REX_API void SetCurrentThreadPriority(i32 priority);
 
+/** What RaiseCurrentThreadForAudio got. */
+enum class AudioThreadPriority {
+  kMultimediaClass, /**< Windows' multimedia class "Pro Audio" (MMCSS). */
+  kHighest,         /**< The highest priority, without a multimedia class. */
+  kUnchanged,       /**< Nothing could be raised. */
+};
+
+/**
+ * Raises the calling thread for real time audio: Windows' multimedia class "Pro Audio", as the
+ * sound device's own thread is, or else the highest priority.
+ */
+REX_API AudioThreadPriority RaiseCurrentThreadForAudio();
+
 /** Yields the calling thread to the scheduler and issues a full memory barrier. */
 REX_API void MaybeYield();
 

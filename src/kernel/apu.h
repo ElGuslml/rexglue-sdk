@@ -15,6 +15,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <string_view>
 
 #include <rex/platform.h>
 #include <rex/apu/audio_system.h>
@@ -36,6 +37,12 @@ namespace rex::kernel {
 
 class XMADecoder;
 class UsbMicrophones;
+
+/**
+ * With apu.thread_priority, raises the calling audio thread (named what in the log) for real time
+ * audio.
+ */
+void RaiseAudioThreadPriority(std::string_view what);
 
 /** Owns 8 render client slots, the "Audio Worker" thread and the XMA decoder. */
 class APU : public NonCopyable {

@@ -52,7 +52,9 @@ APU::APU(TitleRuntime& runtime, rex::apu::IAudioSystem* audio)
   }
   shutdown_event_ = platform::Event::CreateAutoResetEvent(false);
   wait_handles_[kMaxClients] = shutdown_event_.get();
-  xma_decoder_ = std::make_unique<XMADecoder>(StateOf(runtime).GetFunctionDispatcher());
+  xma_decoder_ =
+      std::make_unique<XMADecoder>(StateOf(runtime).GetFunctionDispatcher(),
+                                   audio != nullptr && audio->GetSettings().thread_priority.Get());
   resume_event_ = platform::Event::CreateAutoResetEvent(false);
 }
 
@@ -86,7 +88,25 @@ Result<void> APU::Setup() {
   return Ok();
 }
 
+void RaiseAudioThreadPriority(std::string_view what) {
+  switch (platform::RaiseCurrentThreadForAudio()) {
+    case platform::AudioThreadPriority::kMultimediaClass:
+      REXAPU_INFO("thread_priority: the {} thread in the multimedia class \"Pro Audio\"", what);
+      break;
+    case platform::AudioThreadPriority::kHighest:
+      REXAPU_INFO("thread_priority: the {} thread at the highest priority (no multimedia class)",
+                  what);
+      break;
+    case platform::AudioThreadPriority::kUnchanged:
+      REXAPU_WARN("thread_priority: the {} thread's priority could not be raised", what);
+      break;
+  }
+}
+
 void APU::WorkerMain() {
+  if (audio_ && audio_->GetSettings().thread_priority.Get()) {
+    RaiseAudioThreadPriority("audio worker");
+  }
   while (worker_running_) {
     auto result = platform::WaitAny(wait_handles_.data(), wait_handles_.size(), true,
                                     std::chrono::milliseconds(500));
