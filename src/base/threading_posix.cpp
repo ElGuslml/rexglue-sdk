@@ -277,6 +277,15 @@ void SleepFor(std::chrono::microseconds duration) {
   } while (ret == -1 && errno == EINTR);
 }
 
+void SleepOnTimer(std::chrono::microseconds duration) {
+  // nanosleep does not spin: SleepFor is already a sleep on the timer here.
+  if (duration <= std::chrono::microseconds::zero()) {
+    MaybeYield();
+    return;
+  }
+  SleepFor(duration);
+}
+
 std::chrono::milliseconds GetCurrentThreadCPUTime() {
 #if REX_PLATFORM_MAC
   thread_basic_info_data_t info{};

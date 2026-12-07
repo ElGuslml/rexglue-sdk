@@ -88,6 +88,18 @@ void SleepFor(std::chrono::duration<Rep, Period> duration) {
   SleepFor(std::chrono::duration_cast<std::chrono::microseconds>(duration));
 }
 
+/**
+ * Sleeps the calling thread for at least the duration on a high resolution timer, without spinning:
+ * it may wake up about half a millisecond late. For a periodic wait whose precision matters less
+ * than the CPU it costs. A duration of 0 yields.
+ */
+REX_API void SleepOnTimer(std::chrono::microseconds duration);
+
+template <typename Rep, typename Period>
+void SleepOnTimer(std::chrono::duration<Rep, Period> duration) {
+  SleepOnTimer(std::chrono::duration_cast<std::chrono::microseconds>(duration));
+}
+
 /** Returns the CPU time the calling thread has used. It is kernel plus user time. */
 REX_API std::chrono::milliseconds GetCurrentThreadCPUTime();
 

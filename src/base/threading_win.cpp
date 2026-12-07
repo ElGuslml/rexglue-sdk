@@ -180,6 +180,16 @@ void SleepFor(std::chrono::microseconds duration) {
   }
 }
 
+void SleepOnTimer(std::chrono::microseconds duration) {
+  if (duration <= std::chrono::microseconds::zero()) {
+    MaybeYield();
+    return;
+  }
+  if (WaitOnSleepTimer(duration, false) != TimerWait::kElapsed) {
+    ::Sleep(static_cast<DWORD>(std::chrono::ceil<std::chrono::milliseconds>(duration).count()));
+  }
+}
+
 std::chrono::milliseconds GetCurrentThreadCPUTime() {
   FILETIME creation{};
   FILETIME exit{};

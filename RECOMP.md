@@ -36,6 +36,8 @@ The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.1
 - **pending**: not brought over yet.
 - **dropped**: left out on purpose (the reason in the row).
 
+Rows from 138 on are new on this branch: what the old changes need from v0.13.1's code.
+
 ## The changes
 
 | # | Old commit | State | Change |
@@ -177,6 +179,7 @@ The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.1
 | 135 | `c84e35c7` | upstream | Core: config files and the log in a folder whose name is not ASCII |
 | 136 | `78169ba3` | upstream | Kernel: object references and APCs as a game's completion routines need them |
 | 137 | `ecaea82a` | pending | input: leave out a D-pad left held since a controller connected (PS2 guitars) |
+| 138 | new | ported | platform: SleepOnTimer, a sleep on the high resolution timer without SleepFor's spin |
 
 ## Working on this branch
 
