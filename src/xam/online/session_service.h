@@ -334,6 +334,8 @@ class SessionService {
    */
   u64 followed_join_ = 0;
   std::optional<std::array<u8, kXnKidSize>> followed_party_;
+  /** An accepted invite serves the current join too. Under mutex_. */
+  void InviteServedJoin();
   ExternalFriends external_;
   InvitePrompt invite_prompt_;
   std::function<bool()> invite_gate_;

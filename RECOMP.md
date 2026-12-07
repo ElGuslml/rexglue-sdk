@@ -154,7 +154,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 108 | `d8cf2730` | ported | Sockets: without online play a VDP socket has no network |
 | 109 | `829fbd58` | ported | Online play: the game is told when its friends list changes |
 | 110 | `6be0f082` | ported | Input: Xbox One guitars through GameInput's raw reports |
-| 111 | `5ba98915` | pending | Online play: an accepted invite serves the current join |
+| 111 | `5ba98915` | ported | Online play: an accepted invite serves the current join |
 | 112 | `51ac6045` | ported | Input: Guitar Hero III's controller layout, played by the game |
 | 113 | `3b974bbc` | ported (with 112) | Input: a GH III-layout controller's own buttons in a song |
 | 114 | `830bb99a` | ported (with 110) | Input: GameInput's raw reports only with an Xbox One instrument connected |

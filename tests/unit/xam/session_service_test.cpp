@@ -705,3 +705,37 @@ REX_TEST_CASE("Online play: a friend connecting sends the title XN_FRIENDS_PRESE
     friend_.net->Stop();
   });
 }
+
+REX_TEST_CASE("Online play: a friend who joined by an invite is not taken to the host's next party",
+              "[xam][online]") {
+  Player host(0x0009000000000B01ull, "Host");
+  Player friend_(0x0009000000000B02ull, "Friend");
+  host.net->Start({});
+  friend_.net->Start(host.endpoint);
+  REQUIRE(WaitFor([&] { return friend_.net->GetHub() == host.net->GetSelf(); }));
+  friend_.sessions->SetInvitePrompt(
+      [](const std::string&, std::function<void(bool)> answer) { answer(true); });
+
+  // The host's party, the friend not in an online lobby yet; the host invites it, the friend
+  // accepts and joins.
+  SessionInfo party_info, own_info;
+  u64 nonce = 0;
+  host.sessions->Create(0x1000, kParty, 0, 8, 0, &party_info, &nonce);
+  REQUIRE(WaitFor([&] { return friend_.sessions->FindById(party_info.xnkid).has_value(); }));
+  REQUIRE(host.sessions->SendInvite(friend_.net->GetSelf()));
+  REQUIRE(WaitFor([&] { return friend_.invites == 1; }));
+  SessionInfo joined = party_info;
+  friend_.sessions->Create(0x3001, kJoinedParty, 0, 8, 0, &joined, &nonce);
+
+  // The host quits a song: its party deleted and a new one made, the friend's title back in its
+  // own lobby. The join was served by the invite: the friend stays (Guitar Hero: Warriors of Rock
+  // between two PCs took it in unasked).
+  host.sessions->Delete(0x1000);
+  SessionInfo second_info;
+  host.sessions->Create(0x1001, kParty, 0, 8, 0, &second_info, &nonce);
+  friend_.sessions->Delete(0x3001);
+  friend_.sessions->Create(0x3002, kParty, 0, 8, 0, &own_info, &nonce);
+  REQUIRE(WaitFor([&] { return friend_.sessions->FindById(second_info.xnkid).has_value(); }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK(friend_.invites == 1);
+}
