@@ -14,6 +14,7 @@
 #include <atomic>
 #include <bit>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -28,6 +29,7 @@
 #include <rex/platform/exception_handler.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
+#include <rex/memory/endian.h>
 #include <rex/bit.h>
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/heap.h>
@@ -195,6 +197,96 @@ u32 DescribeCrashAddress(u64 host_address, std::span<char> out) {
   return static_cast<u32>(cursor - out.data());
 }
 
+// Whether [address, address + length) of guest virtual memory can be read without faulting. Asks
+// the host OS (no SDK locks: this runs in the access violation handler), and skips the physical
+// heaps, whose pages may be watched for the GPU.
+bool IsGuestRangeReadable(const GuestAddressSpace& memory, u32 address, u32 length) {
+  if (address < 0x10000 || u64{address} + length > (u64{1} << 32)) {
+    return false;
+  }
+  for (u32 probe : {address, address + length - 1}) {
+    const BaseHeap* heap = memory.LookupHeap(probe);
+    if (!heap || heap->GetHeapType() == HeapType::kGuestPhysical) {
+      return false;
+    }
+  }
+  u8* host = memory.TranslateVirtual(address);
+  u8* const host_end = host + length;
+  while (host < host_end) {
+    size_t region_length = 0;
+    rex::memory::PageAccess access;
+    if (!rex::memory::QueryProtect(host, region_length, access) || !region_length ||
+        !(static_cast<u8>(access) & static_cast<u8>(rex::memory::PageAccess::kReadOnly))) {
+      return false;
+    }
+    // region_length counts from the start of host's page.
+    host = std::bit_cast<u8*>(std::bit_cast<uintptr_t>(host) & ~uintptr_t{0xFFF}) + region_length;
+  }
+  return true;
+}
+
+void LogGuestMemory(const GuestAddressSpace& memory, std::string_view name, u32 address,
+                    u32 length) {
+  if (!IsGuestRangeReadable(memory, address, length)) {
+    return;
+  }
+  const u8* host = memory.TranslateVirtual(address);
+  for (u32 offset = 0; offset < length; offset += 32) {
+    std::string line = std::format("[CRASH] {} {:08X} +{:03X}:", name, address, offset);
+    for (u32 i = offset; i < offset + 32 && i < length; i += 4) {
+      std::format_to(std::back_inserter(line), " {:08X}",
+                     rex::memory::load_and_swap<u32>(host + i));
+    }
+    REXSYS_ERROR("{}", line);
+  }
+}
+
+// The crash report has the host stack (the recompiled functions are the guest call chain) but not
+// guest memory. Logs the faulting guest thread's registers, its stack's back chain and the memory
+// its pointer-like registers point to, so the objects involved can be examined from the log. The
+// registers are those stored in the context; one recompiled code keeps in a host register may be
+// newer than what is printed.
+void LogGuestCrashContext(const GuestAddressSpace& memory) {
+  KernelThread* thread = KernelThread::IsInThread() ? KernelThread::GetCallingThread() : nullptr;
+  if (!thread || !thread->GetThreadState() || !thread->GetThreadState()->GetContext()) {
+    return;
+  }
+  const PPCContext& ctx = *thread->GetThreadState()->GetContext();
+  const PPCRegister* gprs[32] = {
+      &ctx.r0,  &ctx.r1,  &ctx.r2,  &ctx.r3,  &ctx.r4,  &ctx.r5,  &ctx.r6,  &ctx.r7,
+      &ctx.r8,  &ctx.r9,  &ctx.r10, &ctx.r11, &ctx.r12, &ctx.r13, &ctx.r14, &ctx.r15,
+      &ctx.r16, &ctx.r17, &ctx.r18, &ctx.r19, &ctx.r20, &ctx.r21, &ctx.r22, &ctx.r23,
+      &ctx.r24, &ctx.r25, &ctx.r26, &ctx.r27, &ctx.r28, &ctx.r29, &ctx.r30, &ctx.r31};
+  REXSYS_ERROR("[CRASH] guest thread {:08X} lr={:08X} ctr={:08X}", thread->GetThreadID(),
+               static_cast<u32>(ctx.lr), ctx.ctr.u32);
+  for (int i = 0; i < 32; i += 8) {
+    REXSYS_ERROR("[CRASH] r{}-r{}: {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}", i,
+                 i + 7, gprs[i]->u32, gprs[i + 1]->u32, gprs[i + 2]->u32, gprs[i + 3]->u32,
+                 gprs[i + 4]->u32, gprs[i + 5]->u32, gprs[i + 6]->u32, gprs[i + 7]->u32);
+  }
+  // The back chain: [sp] is the caller's sp, the saved LR is at the caller's sp - 8 (stw r12,-8(r1)
+  // / __savegprlr). A leaf function without a frame does not appear (its return address is lr).
+  std::string chain;
+  u32 sp = ctx.r1.u32;
+  for (int depth = 0; depth < 24 && IsGuestRangeReadable(memory, sp, 4); ++depth) {
+    const u32 back = rex::memory::load_and_swap<u32>(memory.TranslateVirtual(sp));
+    if (back <= sp || back - sp > 0x100000 || !IsGuestRangeReadable(memory, back - 8, 4)) {
+      break;
+    }
+    std::format_to(std::back_inserter(chain), " {:08X}",
+                   rex::memory::load_and_swap<u32>(memory.TranslateVirtual(back - 8)));
+    sp = back;
+  }
+  REXSYS_ERROR("[CRASH] guest stack (return addresses):{}", chain);
+  for (int i = 3; i < 32; ++i) {
+    if (i == 13) {
+      continue;  // r13 is the KPCR.
+    }
+    LogGuestMemory(memory, std::format("r{}", i), gprs[i]->u32 & ~3u,
+                   (i == 3 || i == 4) ? 256 : 64);
+  }
+}
+
 bool OnAccessViolation(rex::platform::Exception* ex, void* data) {
   if (ex->GetCode() != rex::platform::Exception::Code::kAccessViolation) {
     return false;
@@ -215,8 +307,14 @@ bool OnAccessViolation(rex::platform::Exception* ex, void* data) {
                                  .address = memory->HostToGuestVirtual(host_address),
                                  .is_write = is_write};
       return false;
-    case AccessViolationResult::kUnhandled:
+    case AccessViolationResult::kUnhandled: {
+      const auto host = std::bit_cast<uintptr_t>(host_address);
+      const auto virtual_base = std::bit_cast<uintptr_t>(memory->GetVirtualMembase());
+      if (host >= virtual_base && host - virtual_base < (u64{1} << 32)) {
+        LogGuestCrashContext(*memory);
+      }
       return false;
+    }
   }
   return false;
 }
