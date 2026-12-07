@@ -448,6 +448,14 @@ function (_rexglue_stage_sdl out_var target_name)
   )
 endfunction ()
 
+# Microsoft GameInput's GameInputRedist.msi (the Microsoft.GameInput NuGet package's redist/),
+# staged next to each host for a launcher to offer: Xbox One guitars and drum kits need GameInput's
+# API 3 (thirdparty/gameinput).
+set(REXGLUE_GAMEINPUT_REDIST_MSI
+    ""
+    CACHE FILEPATH "Microsoft GameInput's GameInputRedist.msi to put next to the game"
+)
+
 # rexglue_get_runtime_files(<host_target> <out_var>)
 # Sets out_var to the files rexglue_configure_target stages next to the host, being the SDK
 # libraries the host links, every provider module and the shared SDL3 under its staged
@@ -511,6 +519,27 @@ function (_rexglue_stage_runtime_files target_name)
   _rexglue_stage_modules(stage_commands ${target_name} ${excluded})
   if (NOT "SDL3" IN_LIST excluded)
     _rexglue_stage_sdl(stage_commands ${target_name})
+  endif ()
+
+  # Microsoft GameInput's redistributable, when REXGLUE_GAMEINPUT_REDIST_MSI names it: next to the
+  # host, where a launcher offers it to a player whose PC lacks GameInput's API 3, which SDL needs
+  # for Xbox One guitars and drum kits (thirdparty/gameinput).
+  if (WIN32
+      AND REXGLUE_GAMEINPUT_REDIST_MSI
+      AND EXISTS "${REXGLUE_GAMEINPUT_REDIST_MSI}"
+  )
+    get_filename_component(msi_name "${REXGLUE_GAMEINPUT_REDIST_MSI}" NAME)
+    _rexglue_add_runtime_file(${target_name} "${msi_name}")
+    list(
+      APPEND
+      stage_commands
+      COMMAND
+      ${CMAKE_COMMAND}
+      -E
+      copy_if_different
+      "${REXGLUE_GAMEINPUT_REDIST_MSI}"
+      $<TARGET_FILE_DIR:${target_name}>
+    )
   endif ()
 
   if (APPLE)

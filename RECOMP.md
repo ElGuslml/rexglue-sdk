@@ -153,11 +153,11 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 107 | `c91f26d3` | pending | Sockets: the game is given small positive socket numbers |
 | 108 | `d8cf2730` | pending | Sockets: without online play a VDP socket has no network |
 | 109 | `829fbd58` | pending | Online play: the game is told when its friends list changes |
-| 110 | `6be0f082` | pending | Input: Xbox One guitars through GameInput's raw reports |
+| 110 | `6be0f082` | ported | Input: Xbox One guitars through GameInput's raw reports |
 | 111 | `5ba98915` | pending | Online play: an accepted invite serves the current join |
 | 112 | `51ac6045` | ported | Input: Guitar Hero III's controller layout, played by the game |
 | 113 | `3b974bbc` | ported (with 112) | Input: a GH III-layout controller's own buttons in a song |
-| 114 | `830bb99a` | pending | Input: GameInput's raw reports only with an Xbox One instrument connected |
+| 114 | `830bb99a` | ported (with 110) | Input: GameInput's raw reports only with an Xbox One instrument connected |
 | 115 | `a3136681` | ported (with 112) | Input: each gamepad's own Guitar Hero III layout |
 | 116 | `2f6ca38f` | ported | Graphics: PrimitiveProcessor can skip its next index request |
 | 117 | `54c082db` | upstream | audio: the volume up to 200 % |

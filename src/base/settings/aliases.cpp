@@ -304,6 +304,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"gamepad_song_binds", "hid.sdl.gamepad_song_binds"},
     {"guitar_ps3_protocol", "hid.sdl.guitar_ps3_protocol"},
     {"gamepad_tilt_calibration", "hid.sdl.gamepad_tilt_calibration"},
+    {"gamepad_gameinput", "hid.sdl.gamepad_gameinput"},
     {"usb_microphone_1", "apu.usb_microphone_1"},
     {"usb_microphone_2", "apu.usb_microphone_2"},
     {"usb_microphone_1_channel", "apu.usb_microphone_1_channel"},

@@ -34,6 +34,15 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
  public:
   REX_SETTING(std::filesystem::path, mappings_file, "{app.root}/gamecontrollerdb.txt",
               "SDL gamepad mappings file", kInitOnly);
+  REX_SETTING(bool, gamepad_gameinput, true,
+              "Xbox One guitars and drum kits that are neither XInput nor HID devices (GIP "
+              "instruments such as the PDP Riffmaster, the PDP Jaguar or the Mad Catz "
+              "Stratocaster) read through GameInput's raw reports, which needs the Microsoft "
+              "GameInput redistributable, version 3 or newer (Windows). A guitar's tilt is then "
+              "its report's byte (gip in gamepad_tilt_calibration). Only while one is connected as "
+              "the controllers start (with the raw reports on, SDL also takes Xbox 360 instruments "
+              "through GameInput, as gamepads). False: they go unread",
+              kInitOnly);
   REX_SETTING(std::string, gamepad_ignore, "",
               "Controllers this program leaves alone, for another program or a second instance "
               "of a game on this PC: entries separated by commas, each a serial number, an SDL "
@@ -78,9 +87,10 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   REX_SETTING(
       std::string, gamepad_tilt_calibration, "",
       "Tilts a launcher calibrated: controller=source:rest:full entries separated by "
-      "commas, a controller named as in gamepad_device_remap, source one of lx ly rx ry lt rt "
-      "or ax ay az (the controller's accelerometer, in thousandths of m/s2), rest and full "
-      "its values at rest and tilted. The right stick's Y, a guitar's tilt, is then that "
+      "commas, a controller named as in gamepad_device_remap, source one of lx ly rx ry lt rt, "
+      "ax ay az (the controller's accelerometer, in thousandths of m/s2) or gip (an Xbox One "
+      "guitar's tilt, its GameInput report's byte, 0-255), rest and full its values at rest "
+      "and tilted. The right stick's Y, a guitar's tilt, is then that "
       "source, from 0 at rest to 32767 a fifth short of full");
   REX_SETTING(
       bool, guitar_whammy_rest, false,

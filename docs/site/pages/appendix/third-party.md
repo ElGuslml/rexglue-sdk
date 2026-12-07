@@ -33,6 +33,7 @@ The configure fails when a folder or submodule in `thirdparty` has no row in the
 | pe | vendored | `pe_image.h` as in Xenia | Microsoft, terms not stated | none | header only, compiled into `rexfilesystem` | none stated |
 | renderdoc | vendored | [baldurk/renderdoc](https://github.com/baldurk/renderdoc) `renderdoc_app.h`, API 1.0.1 | MIT | `docs/licenses/renderdoc/LICENSE` | Xenos GPU modules | attribution |
 | stb | vendored | [nothings/stb](https://github.com/nothings/stb) `stb_image.h` v2.29 | MIT OR Unlicense | `docs/licenses/stb/LICENSE` | `rexbase`, `rexui` | none under the Unlicense |
+| gameinput | vendored | `GameInput.h` of Microsoft's [Microsoft.GameInput](https://www.nuget.org/packages/Microsoft.GameInput) NuGet package 3.5.283 (API 3), unmodified | MIT | `docs/licenses/gameinput/LICENSE`, the notice at the top of `GameInput.h` | SDL3 shared library and `rexhid-sdl3`, Windows | attribution |
 
 ## Other Third Party Code
 
@@ -56,7 +57,7 @@ The configure fails when a folder or submodule in `thirdparty` has no row in the
 - FFmpeg is built from the libavutil and libavcodec sources that `thirdparty/CMakeLists.txt` lists, with the configuration headers in the FFmpeg folder. `CONFIG_GPL`, `CONFIG_NONFREE`, `CONFIG_VERSION3` and `CONFIG_POSTPROC` are 0 in every platform header, and `FFMPEG_LICENSE` reads LGPL version 2.1 or later.
 - libmspack and FFmpeg are linked statically into SDK libraries. The SDK source is public, so a user can rebuild those libraries with a changed copy, as the LGPL requires.
 - catch2 is linked into the tests only.
-- tlsf, renderdoc and stb hold their license text in `tlsf.h`, `renderdoc_app.h` and at the end of `stb_image.h`. The files in `licenses` are those lines, unchanged.
+- tlsf, renderdoc, stb and gameinput hold their license text in `tlsf.h`, `renderdoc_app.h`, at the end of `stb_image.h` and at the top of `GameInput.h`. The files in `licenses` are those lines, unchanged.
 - The `rexglue` tool includes the PowerPC disassembler of GNU binutils (`thirdparty/disasm/ppc-dis.c`), which is licensed under the GNU General Public License version 2 or, at your option, any later version. The `rexglue` tool as a whole is distributed under GPL 2.0 or later. The SDK libraries and the runtime stay under the SDK license, and titles built with the SDK do not link this code. The corresponding source is the public repository [rexglue/rexglue-sdk](https://github.com/rexglue/rexglue-sdk) at the release tag. The install puts the license text in `bin/rexglue-COPYING.txt` and `licenses/disasm/COPYING`, and the notice in `bin/rexglue-NOTICE.txt`. The configure fails when a target other than the codegen library, the `rexglue` tool and the test executables links the disassembler or the codegen library, directly or through other targets.
 - `DXBCChecksum.cpp` contains the RSA Data Security, Inc. MD5 Message Digest Algorithm, and its RSA notice stays in the file.
 - dxc holds two headers of DirectXShaderCompiler. Its README names the commit and the license.

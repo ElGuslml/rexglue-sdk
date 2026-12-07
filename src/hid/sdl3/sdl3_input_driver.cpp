@@ -20,6 +20,8 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <format>
+#include <map>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -39,6 +41,8 @@
 #include <rex/platform/file.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
+
+#include "hid/sdl3/gameinput_instruments.h"
 
 namespace rex::hid::sdl3 {
 
@@ -363,9 +367,10 @@ struct WhammyCalibration {
 /** gamepad_whammy_calibration's entry for a controller: its serial number's, else its GUID's. */
 WhammyCalibration WhammyCalibrationFor(std::string_view text, std::string_view serial,
                                        std::string_view guid) {
-  // SDL_GamepadAxis's order, then the accelerometer's axes (kAccelSource on).
-  constexpr std::array<std::string_view, 9> kAxes = {"lx", "ly", "rx", "ry", "lt",
-                                                     "rt", "ax", "ay", "az"};
+  // SDL_GamepadAxis's order, then the accelerometer's axes (kAccelSource on), then an Xbox One
+  // guitar's tilt byte (kGipTiltSource).
+  constexpr std::array<std::string_view, 10> kAxes = {"lx", "ly", "rx", "ry", "lt",
+                                                      "rt", "ax", "ay", "az", "gip"};
   std::optional<WhammyCalibration> by_serial;
   std::optional<WhammyCalibration> by_guid;
   ForEachPiece(text, ',', [&](std::string_view entry) {
@@ -409,6 +414,96 @@ WhammyCalibration WhammyCalibrationFor(std::string_view text, std::string_view s
 
 /** Past SDL_GamepadAxis, the accelerometer's axes, as calibration sources. */
 constexpr i32 kAccelSource = SDL_GAMEPAD_AXIS_COUNT;
+/** Past the accelerometer's, an Xbox One guitar's tilt byte (gameinput_instruments.h). */
+constexpr i32 kGipTiltSource = kAccelSource + 3;
+
+/**
+ * An Xbox One guitar SDL reads through GameInput's raw reports as a Rock Band 4 guitar
+ * (SDL_gameinputjoystick.cpp's GAMEINPUT_GetDeviceRawType): the PDP Riffmaster and Jaguar, the Mad
+ * Catz Stratocaster, the CRKD / RedOctane Stage Tour guitar. SDL gives it an Xbox 360 guitar's
+ * layout (the frets A B X Y LB, the strum on the D-pad, the whammy bar on the right stick's X from
+ * -32768) but its tilt as the right shoulder, on past its report's byte 0xD0, its pickup selector
+ * as the right stick's Y (Guitar Hero's tilt axis) and its lower frets as the left trigger too.
+ */
+bool IsGameInputRockBandGuitar(SDL_Gamepad* gamepad) {
+  SDL_Joystick* joystick = SDL_GetGamepadJoystick(gamepad);
+  if (SDL_GetJoystickType(joystick) != SDL_JOYSTICK_TYPE_GUITAR ||
+      SDL_GetJoystickGUID(joystick).data[14] != 'g') {
+    return false;  // 'g': SDL's GameInput driver
+  }
+  const u16 vendor = SDL_GetGamepadVendor(gamepad);
+  const u16 product = SDL_GetGamepadProduct(gamepad);
+  return (vendor == 0x0E6F &&
+          (product == 0x0248 || product == 0x0170)) ||                   // PDP Riffmaster, Jaguar
+         (vendor == 0x0738 && product == 0x4161) ||                      // Mad Catz Stratocaster
+         ((vendor == 0x3651 || vendor == 0x3958) && product == 0x4161);  // Stage Tour guitar
+}
+
+/**
+ * A controller SDL reads through GameInput that is not an instrument. With GameInput's raw reports
+ * on (for the Xbox One guitars above), SDL's GameInput driver also takes every plain controller
+ * GameInput lists unless another of SDL's drivers has it already, and which comes first varies: the
+ * same controller came twice, one in each of two slots, both played by every press. So such a
+ * controller is open, but left out of the devices (EnumerateDevices) while another driver reads one
+ * of the same USB IDs: GameInput is there for the instruments only it reads.
+ */
+bool IsGameInputGamepad(SDL_Gamepad* gamepad) {
+  SDL_Joystick* joystick = SDL_GetGamepadJoystick(gamepad);
+  const SDL_JoystickType type = SDL_GetJoystickType(joystick);
+  return SDL_GetJoystickGUID(joystick).data[14] == 'g' && type != SDL_JOYSTICK_TYPE_GUITAR &&
+         type != SDL_JOYSTICK_TYPE_DRUM_KIT;
+}
+
+/**
+ * An Xbox One guitar's tilt by default: the report's byte from 0 (the guitar level) to SDL's own
+ * tilted point, 0xD0, so that the right stick's Y is all the way (32767) from four fifths of that
+ * (0xA6) on. A launcher's calibration (gip) still wins.
+ */
+constexpr WhammyCalibration kGipGuitarTilt{.axis = kGipTiltSource, .rest = 0x00, .full = 0xD0};
+
+/**
+ * Xbox One guitars and drum kits: SDL reads them through GameInput's raw reports (with GameInput's
+ * API 3, thirdparty/gameinput), a guitar's tilt through this driver's own GameInput. Only while one
+ * is connected as the controllers start: with the raw reports on, SDL's GameInput driver, which
+ * comes before its XInput one, also takes Xbox 360 instruments and controllers, as gamepads (an
+ * X-plorer guitar connected before the start came as a controller, its guitar subtype lost) or as
+ * well as XInput (a wireless guitar in two slots, its USB IDs differing between the two). Called on
+ * the UI thread before SDL's gamepads start.
+ */
+void StartGameInput(bool enabled) {
+#if REX_PLATFORM_WIN32
+  std::string status;
+  if (!enabled) {
+    SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT_RAW, "0");
+    REXHID_INFO(
+        "GameInput: off (hid.sdl.gamepad_gameinput): Xbox One guitars and drum kits go "
+        "unread.");
+    return;
+  }
+  if (!gameinput::Start(status)) {
+    SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT_RAW, "0");
+    REXHID_INFO(
+        "GameInput 3 not available ({}): Xbox One guitars and drum kits (such as the PDP "
+        "Riffmaster) need the Microsoft GameInput redistributable.",
+        status);
+    return;
+  }
+  std::string names;
+  if (const int instruments = gameinput::CountRawInstruments(&names); instruments > 0) {
+    SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT_RAW, "1");
+    REXHID_INFO("GameInput 3: on: its raw reports for the Xbox One instruments connected ({}: {}).",
+                instruments, names);
+  } else {
+    SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT_RAW, "0");
+    REXHID_INFO(
+        "GameInput 3: on, but no Xbox One guitar or drum kit is connected: its raw reports "
+        "stay off, so that Xbox 360 instruments and controllers are XInput's (an Xbox One "
+        "guitar connected later is read from the next start).");
+  }
+#else
+  (void)enabled;
+#endif
+}
 
 /**
  * A calibrated tilt as the right stick's Y: 0 at rest, 32767 from a fifth short of where it was
@@ -673,6 +768,25 @@ struct SDL3InputDriver::State {
     SongSources song_sources = kDefaultSongSources;
     i32 right_x_still_value = 0;
     std::chrono::steady_clock::time_point right_x_still_since{};
+    /**
+     * An Xbox One guitar SDL reads through GameInput's raw reports (IsGameInputRockBandGuitar). Its
+     * tilt, which SDL gives as the right shoulder past a fixed point, is the report's byte, read
+     * through gip_device (the GameInput device; null: SDL's button stands for it, on or off).
+     */
+    bool gip_guitar = false;
+    void* gip_device = nullptr;
+    /**
+     * A plain controller read through GameInput (IsGameInputGamepad): left out of the devices
+     * while another driver reads one of the same USB IDs, the last answer kept for the log.
+     */
+    bool gameinput_gamepad = false;
+    bool gameinput_left_out = false;
+    /** The tilt's raw values seen so far and those last logged, for the log. */
+    bool gip_tilt_seen = false;
+    u8 gip_tilt_low = 0;
+    u8 gip_tilt_high = 0;
+    u8 gip_tilt_logged_low = 0;
+    u8 gip_tilt_logged_high = 0;
   };
 
   IDriverContext* context = nullptr;
@@ -721,6 +835,9 @@ struct SDL3InputDriver::State {
   void OnSensorLocked(const SDL_Event& event);
   void ResolveRemapLocked(Controller& controller);
   static void ApplyRemap(Controller& controller);
+  /** An Xbox One guitar's tilt from its GameInput report, as the right stick's Y. */
+  static void PollGipTilt(Controller& controller);
+  static void LogGipTiltRange(Controller& controller, std::string_view when);
   Controller* FindByInstance(SDL_JoystickID instance);
   Controller* FindByID(PadDeviceID id);
   void Pump() const;
@@ -790,7 +907,13 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
     song_text = song_binds_text;
     tilt_text_copy = tilt_text;
   }
-  const WhammyCalibration tilt = WhammyCalibrationFor(tilt_text_copy, serial ? serial : "", guid);
+  WhammyCalibration tilt = WhammyCalibrationFor(tilt_text_copy, serial ? serial : "", guid);
+  if (tilt.axis < 0 && controller.gip_guitar) {
+    tilt = kGipGuitarTilt;
+  }
+  if (tilt.axis == kGipTiltSource && !controller.gip_device) {
+    controller.gip_device = gameinput::OpenDevice(SDL_GetGamepadPath(controller.sdl));
+  }
   if (tilt.axis != controller.tilt.axis || tilt.rest != controller.tilt.rest ||
       tilt.full != controller.tilt.full) {
     controller.tilt = tilt;
@@ -800,7 +923,7 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
           "SDL: \"{}\"'s tilt calibrated (hid.sdl.gamepad_tilt_calibration): source {}, {} at "
           "rest, {} tilted.",
           SDL_GetGamepadName(controller.sdl), tilt.axis, tilt.rest, tilt.full);
-      if (tilt.axis >= kAccelSource &&
+      if (tilt.axis >= kAccelSource && tilt.axis < kGipTiltSource &&
           !SDL_SetGamepadSensorEnabled(controller.sdl, SDL_SENSOR_ACCEL, true)) {
         REXHID_WARN("SDL: the accelerometer did not start: {}", SDL_GetError());
       }
@@ -983,7 +1106,31 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
     SDL_CloseGamepad(gamepad);
     return;
   }
+  controller.gameinput_gamepad = IsGameInputGamepad(gamepad);
+  if (controller.gameinput_gamepad) {
+    REXHID_INFO(
+        "SDL GamepadAdded: \"{}\" through GameInput: left out while another driver reads a "
+        "controller of the same USB IDs (its twin), used otherwise.",
+        SDL_GetGamepadName(gamepad));
+  }
+  // Played as an Xbox 360 guitar: its tilt as the right stick's Y (the report's byte, or SDL's
+  // button without this driver's GameInput), its right shoulder, pickup selector and lower frets'
+  // trigger left out.
+  controller.gip_guitar = IsGameInputRockBandGuitar(gamepad);
   ResolveRemapLocked(controller);
+  if (controller.gip_guitar) {
+    const std::optional<u8> tilt = gameinput::ReadGuitarTilt(controller.gip_device);
+    REXHID_INFO(
+        "SDL GamepadAdded: an Xbox One guitar read through GameInput: its tilt as the right "
+        "stick's Y ({}), its right shoulder (SDL's tilt), pickup selector and lower frets' "
+        "trigger left out.",
+        controller.gip_device
+            ? std::format("its report's byte, 0x{:02X} now, from 0x{:02X} level to 0x{:02X} tilted",
+                          tilt.value_or(0), controller.tilt.rest, controller.tilt.full)
+        : controller.tilt.axis == kGipTiltSource
+            ? std::string("SDL's tilt button: the GameInput device was not found")
+            : std::string("hid.sdl.gamepad_tilt_calibration's source"));
+  }
   // A PlayStation 2 guitar through a USB adapter: its D-pad's left already held as it connects (or
   // pressed within kDpadLeftStuckWindow, as the adapter's first reports arrive: OnButtonLocked).
   controller.added_at = std::chrono::steady_clock::now();
@@ -1018,6 +1165,10 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
     REXHID_WARN("SDL GamepadRemoved: ignored, instance {} not in use.", event.gdevice.which);
     return;
   }
+  if (controller->gip_guitar) {
+    LogGipTiltRange(*controller, "when it was removed");
+  }
+  gameinput::CloseDevice(controller->gip_device);
   SDL_CloseGamepad(controller->sdl);
   controllers.erase(controllers.begin() + (controller - controllers.data()));
 }
@@ -1069,6 +1220,9 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
       break;
     // The triggers go through the remap, as the buttons do.
     case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+      if (controller->gip_guitar) {
+        break;  // Its lower frets held, which press their frets too: an Xbox 360 guitar has none.
+      }
       controller->physical_triggers[0] = static_cast<u8>(event.gaxis.value >> 7);
       ApplyRemap(*controller);
       break;
@@ -1108,6 +1262,14 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
                   SDL_GetGamepadName(controller->sdl));
     }
   }
+  // An Xbox One guitar's right shoulder is SDL's tilt, on or off: the tilt's own (the report's
+  // byte) when this driver reads it, else the right stick's Y all the way while it is on.
+  if (controller->gip_guitar && event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+    if (!controller->gip_device && controller->tilt.axis == kGipTiltSource) {
+      controller->state.thumb_ry = event.gbutton.down ? 32767 : 0;
+    }
+    return;
+  }
   // The controller's own button; the guest's follow from the remap (the standard layout by
   // default). Holding two inputs of one control and releasing one keeps it held.
   if (event.gbutton.down) {
@@ -1116,6 +1278,45 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
     controller->physical_buttons &= ~Bit(event.gbutton.button);
   }
   ApplyRemap(*controller);
+}
+
+void SDL3InputDriver::State::PollGipTilt(Controller& controller) {
+  const std::optional<u8> raw = gameinput::ReadGuitarTilt(controller.gip_device);
+  if (!raw) {
+    return;
+  }
+  // The range seen, logged as it widens by a sixteenth, so that a player's log tells where this
+  // guitar's tilt rests and how far it goes.
+  if (!controller.gip_tilt_seen) {
+    controller.gip_tilt_seen = true;
+    controller.gip_tilt_low = controller.gip_tilt_high = *raw;
+    controller.gip_tilt_logged_low = controller.gip_tilt_logged_high = *raw;
+    REXHID_INFO("SDL: \"{}\"'s tilt (its GameInput report's byte) first read 0x{:02X}.",
+                SDL_GetGamepadName(controller.sdl), *raw);
+  } else {
+    controller.gip_tilt_low = std::min(controller.gip_tilt_low, *raw);
+    controller.gip_tilt_high = std::max(controller.gip_tilt_high, *raw);
+    if (controller.gip_tilt_logged_low - controller.gip_tilt_low >= 0x10 ||
+        controller.gip_tilt_high - controller.gip_tilt_logged_high >= 0x10) {
+      LogGipTiltRange(controller, "so far");
+    }
+  }
+  controller.state.thumb_ry = CalibratedTilt(controller.tilt, *raw);
+}
+
+void SDL3InputDriver::State::LogGipTiltRange(Controller& controller, std::string_view when) {
+  if (!controller.gip_tilt_seen) {
+    REXHID_INFO("SDL: \"{}\"'s tilt: no GameInput reading {}.", SDL_GetGamepadName(controller.sdl),
+                when);
+    return;
+  }
+  REXHID_INFO(
+      "SDL: \"{}\"'s tilt read 0x{:02X} to 0x{:02X} {} (the right stick's Y all the way from "
+      "0x{:02X}).",
+      SDL_GetGamepadName(controller.sdl), controller.gip_tilt_low, controller.gip_tilt_high, when,
+      controller.tilt.rest + (controller.tilt.full - controller.tilt.rest) * 4 / 5);
+  controller.gip_tilt_logged_low = controller.gip_tilt_low;
+  controller.gip_tilt_logged_high = controller.gip_tilt_high;
 }
 
 SDL3InputDriver::State::Controller* SDL3InputDriver::State::FindByInstance(
@@ -1204,8 +1405,9 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
   });
 
   std::filesystem::path mappings = mappings_file.Get();
+  const bool use_gameinput = gamepad_gameinput.Get();
   const Result<void> ran =
-      context.RunOnUIThread([state = state_, mappings = std::move(mappings)]() {
+      context.RunOnUIThread([state = state_, mappings = std::move(mappings), use_gameinput]() {
         if (!state->running) {
           return;
         }
@@ -1219,6 +1421,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
         state->pending.reserve(64);
         SDL_AddEventWatch(&State::EventWatch, state.get());
 
+        StartGameInput(use_gameinput);
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
           REXHID_ERROR("SDL: failed to init gamepad subsystem: {}", SDL_GetError());
           return;
@@ -1283,10 +1486,15 @@ void SDL3InputDriver::Shutdown() {
     {
       std::lock_guard<std::mutex> guard(state->mutex);
       for (State::Controller& controller : state->controllers) {
+        if (controller.gip_guitar) {
+          State::LogGipTiltRange(controller, "at the end");
+        }
+        gameinput::CloseDevice(controller.gip_device);
         SDL_CloseGamepad(controller.sdl);
       }
       state->controllers.clear();
     }
+    gameinput::Stop();
     if (state->gamepad_up) {
       SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
       state->gamepad_up = false;
@@ -1317,7 +1525,34 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
   }
   state_->Pump();
   auto guard = state_->DrainAndLock();
+  // GameInput's twins (IsGameInputGamepad): as many of them left out, for each pair of USB IDs, as
+  // other drivers read.
+  std::map<u32, int> others;
+  const auto usb_ids = [](SDL_Gamepad* gamepad) {
+    return (u32(SDL_GetGamepadVendor(gamepad)) << 16) | SDL_GetGamepadProduct(gamepad);
+  };
   for (const State::Controller& controller : state_->controllers) {
+    if (!controller.gameinput_gamepad) {
+      ++others[usb_ids(controller.sdl)];
+    }
+  }
+  for (State::Controller& controller : state_->controllers) {
+    if (controller.gameinput_gamepad) {
+      int& twins = others[usb_ids(controller.sdl)];
+      const bool left_out = twins > 0;
+      if (left_out) {
+        --twins;
+      }
+      if (left_out != controller.gameinput_left_out) {
+        controller.gameinput_left_out = left_out;
+        REXHID_INFO(
+            "SDL: \"{}\" through GameInput {}.", SDL_GetGamepadName(controller.sdl),
+            left_out ? "left out: another driver reads it" : "used: no other driver reads it");
+      }
+      if (left_out) {
+        continue;
+      }
+    }
     SDL_Gamepad* sdl = controller.sdl;
     PadDevice device;
     device.id = controller.id;
@@ -1345,9 +1580,12 @@ Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id) {
   }
   state_->Pump();
   auto guard = state_->DrainAndLock();
-  const State::Controller* controller = state_->FindByID(id);
+  State::Controller* controller = state_->FindByID(id);
   if (!controller) {
     return std::unexpected(NotConnected());
+  }
+  if (controller->gip_device) {
+    State::PollGipTilt(*controller);
   }
   const PadState& pad_state = controller->state;
   // A stick's push: its distance from the centre past a sixth (a stick's drift), 0 to 1.
@@ -1443,6 +1681,9 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   State::Controller* controller = state_->FindByID(id);
   if (!controller) {
     return std::unexpected(NotConnected());
+  }
+  if (controller->gip_device) {
+    State::PollGipTilt(*controller);
   }
   // A right stick found resting at -32768 is a whammy bar already: the device list says so.
   if (controller->right_x_rest == RightXRest::kUnknown &&

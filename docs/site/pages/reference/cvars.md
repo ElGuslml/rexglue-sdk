@@ -153,6 +153,7 @@ These settings exist while the SDL3 input driver is selected. Declared by `SDL3I
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `hid.sdl.mappings_file` | `path` | `"{app.root}/gamecontrollerdb.txt"` | init only | SDL gamepad mappings file. |
+| `hid.sdl.gamepad_gameinput` | `bool` | `true` | init only | Xbox One guitars and drum kits (GIP devices such as the PDP Riffmaster) read through GameInput's raw reports, on Windows with the Microsoft GameInput redistributable 3 or newer, and only while one is connected as the controllers start. A guitar's tilt is its report's byte. |
 | `hid.sdl.gamepad_ignore` | `string` | `""` | | Controllers this program leaves alone, separated by commas: a serial number, an SDL GUID, or `xinputN` for the controller in XInput slot N. Two instances of a game on one PC can each take their own controllers. |
 
 ### gpu
