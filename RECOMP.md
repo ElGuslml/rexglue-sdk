@@ -1,6 +1,7 @@
 # The `feat/sdk-0.13` branch
 
-This branch is the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) at **v0.13.1** (`0834472e`, 2026-12-05) with the
+This branch is the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) at its **nightly of 2026-12-07** (`1067d550`,
+v0.13.1 and 49 fixes after it; first on v0.13.1, `0834472e`, rebased on 2026-12-07) with the
 changes that Gustavo Garcia's recompilation projects need, one commit each. It replaces the `recomp` branch (upstream's
 nightly of 2026-10-02, `bd833a2`, and 139 changes; its last commit for the games was `78169ba`, plus `ecaea82`), which the
 games keep until each one moves.
@@ -11,6 +12,22 @@ games' notes and NativeXRenderer's decisions still point at the right row. A cha
 branch with the old commit's message brought up to date.
 
 The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.13`).
+
+## On the nightly of 2026-12-07
+
+The branch moved from v0.13.1 to upstream's nightly of 2026-12-07 (`1067d550`): the SPIR-V translator's fixes (relative
+indices bounded, the system constants aligned for the standard uniform layout, which NativeXRenderer's driver fills by
+type), a released critical section handed to its queued waiter, a physical heap range released under one lock, STFS
+asynchronous reads, every mount built from layers with VFS overlays, `hid.background_input`, tool actions. Where the
+ported changes met it:
+
+- **127** (game data overlays): `title.game_overlays` is now a list of upstream's VFS overlays (under
+  `title.game_vfs_overlay`), its own `IFileSystem::MergeOverlay` gone with the host provider.
+- **94**: `input_background` is an alias of upstream's `hid.background_input` (it was `hid.sdl.background_events`, now
+  upstream's own alias of it); the SDL3 driver keeps `gamepad_ignore` and, from 110/114, `gamepad_gameinput`.
+- **45, 139**: a device's presses count unless a UI block holds, its release is pending, or upstream's `neutral` (the
+  keyboard without focus or capture, a pad without focus unless `hid.background_input`).
+- **38/44**: TitleApp's actions run before upstream's `CreateGameSource`.
 
 ## What upstream changed that the games see
 
@@ -31,7 +48,7 @@ The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.1
 
 ## States
 
-- **upstream**: v0.13.1 does it; nothing here.
+- **upstream**: v0.13.1 (or the nightly under it) does it; nothing here.
 - **ported**: a commit of this branch.
 - **pending**: not brought over yet.
 - **pending: NativeXRenderer's driver**: a hook only NativeXRenderer uses. NativeXRenderer becomes a Xenos graphics
