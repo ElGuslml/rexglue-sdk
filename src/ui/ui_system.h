@@ -90,6 +90,9 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   ImFont* GetDialogFont(ui::DialogFont font) override;
   f32 GetContentScale() const override;
   bool IsQuitPromptOpen() const override;
+  void ShowInvitePrompt(std::string inviter, MoveOnlyFunction<void(bool)> answer) override;
+  void SetInvitePromptCondition(MoveOnlyFunction<bool()> condition) override;
+  bool IsInvitePromptOpen() const override;
   std::vector<ui::Monitor> GetDisplays() override;
   std::vector<platform::HostLocale> GetPreferredLocales() override;
 

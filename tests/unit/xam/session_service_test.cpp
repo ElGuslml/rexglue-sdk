@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -271,5 +272,171 @@ REX_TEST_CASE("Online play: the XGI session messages fill the title's structures
     // No invite accepted: XInviteGetAcceptedInfo fails.
     const u32 args = c.Alloc(32);
     CHECK(c.XAM("XMsgInProcessCall", {0xFC, 0x00058023, 0, args}) != 0);
+  });
+}
+
+REX_TEST_CASE("Online play: the friends list, and an invite sent from it", "[xam][online]") {
+  Player host(0x0009000000000301ull, "Host");
+  Player friend_(0x0009000000000302ull, "Friend");
+  host.net->Start({});
+  friend_.net->Start(host.endpoint);
+  REQUIRE(WaitFor([&] { return friend_.net->GetHub() == host.net->GetSelf(); }));
+
+  // The friend's prompt: answered at once, yes the first time, no after.
+  std::atomic<int> prompts = 0;
+  std::string inviter;
+  friend_.sessions->SetInvitePrompt([&](const std::string& name, std::function<void(bool)> answer) {
+    inviter = name;
+    answer(prompts++ == 0);
+  });
+
+  // No party yet: nothing to invite to. Not connected: not sent.
+  CHECK_FALSE(host.sessions->SendInvite(friend_.net->GetSelf()));
+  CHECK_FALSE(host.sessions->SendInvite(0x0009000000000399ull));
+
+  SessionInfo party_info;
+  u64 nonce = 0;
+  host.sessions->Create(0x1000, kParty, 0, 8, 0, &party_info, &nonce);
+  // The host in the friend's list, with its party.
+  REQUIRE(WaitFor([&] {
+    const auto friends = friend_.sessions->GetFriends();
+    return friends.size() == 1 && friends[0].has_party;
+  }));
+  const auto friends = friend_.sessions->GetFriends();
+  CHECK(friends[0].xuid == host.net->GetSelf());
+  CHECK(friends[0].name == "Host");
+  CHECK(friends[0].party.xnkid == party_info.xnkid);
+  // The friend has no party: listed without one.
+  const auto host_friends = host.sessions->GetFriends();
+  REQUIRE(host_friends.size() == 1);
+  CHECK(host_friends[0].xuid == friend_.net->GetSelf());
+  CHECK(host_friends[0].name == "Friend");
+  CHECK_FALSE(host_friends[0].has_party);
+
+  // Accepted: the title's invite notification, the host's party as the accepted invite.
+  REQUIRE(host.sessions->SendInvite(friend_.net->GetSelf()));
+  REQUIRE(WaitFor([&] { return friend_.invites == 1; }));
+  CHECK(inviter == "Host");
+  const auto invite = friend_.sessions->GetAcceptedInvite();
+  REQUIRE(invite);
+  CHECK(invite->inviter == host.net->GetSelf());
+  CHECK(invite->info.xnkid == party_info.xnkid);
+  XNADDR host_addr{};
+  host.net->GetTitleXnAddr(&host_addr);
+  CHECK(std::memcmp(&invite->info.host, &host_addr, sizeof(XNADDR)) == 0);
+
+  // Ignored: nothing for the title.
+  REQUIRE(host.sessions->SendInvite(friend_.net->GetSelf()));
+  REQUIRE(WaitFor([&] { return prompts == 2; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  CHECK(friend_.invites == 1);
+}
+
+REX_TEST_CASE("Online play: an invite answered after its service is gone reaches nothing",
+              "[xam][online]") {
+  Player host(0x0009000000000311ull, "Host");
+  std::function<void(bool)> late_answer;
+  std::atomic<bool> asked = false;
+  {
+    Player friend_(0x0009000000000312ull, "Friend");
+    host.net->Start({});
+    friend_.net->Start(host.endpoint);
+    REQUIRE(WaitFor([&] { return friend_.net->GetHub() == host.net->GetSelf(); }));
+    friend_.sessions->SetInvitePrompt([&](const std::string&, std::function<void(bool)> answer) {
+      late_answer = std::move(answer);
+      asked = true;
+    });
+    SessionInfo party_info;
+    u64 nonce = 0;
+    host.sessions->Create(0x1000, kParty, 0, 8, 0, &party_info, &nonce);
+    REQUIRE(WaitFor([&] { return host.sessions->GetFriends().size() == 1; }));
+    REQUIRE(host.sessions->SendInvite(friend_.net->GetSelf()));
+    REQUIRE(WaitFor([&] { return asked.load(); }));
+    friend_.net->Stop();
+  }
+  // The player answers once the title ended: nothing happens.
+  late_answer(true);
+}
+
+REX_TEST_CASE("Online play: a ranked session is made a player match", "[xam][online]") {
+  Player host(0x0009000000000401ull, "Host");
+  host.net->Start({});
+  SessionInfo info;
+  u64 nonce = 0;
+  host.sessions->Create(0x2000, kGame | SessionService::kUsesArbitration, 0, 2, 0, &info, &nonce);
+  const auto details = host.sessions->GetDetails(0x2000);
+  REQUIRE(details);
+  CHECK(details->flags == kGame);
+}
+
+REX_TEST_CASE("Online play: XFriendsCreateEnumerator lists a friend and XInviteSend reaches it",
+              "[xam][online]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto& xam = rex::xam::CurrentXAM();
+    xam.GetUserProfile().SetName("Host");
+    xam.GetUserProfile().SignInOnline({}, "0009000000ABCDEF");
+    u16 port = 0;
+    auto transport = CreateUdpTransport(0, &port, kLoopback);
+    REQUIRE(transport);
+    xam.SetOnlineNet(
+        std::make_unique<VirtualNet>(0x0009000000ABCDEFull, kTitle, std::move(transport)));
+    Player friend_(0x0009000000000502ull, "Friend");
+    friend_.net->Start(Endpoint::Udp(kLoopback, port));
+    REQUIRE(WaitFor([&] { return friend_.net->GetHub() == 0x0009000000ABCDEFull; }));
+    std::atomic<int> prompts = 0;
+    friend_.sessions->SetInvitePrompt([&](const std::string&, std::function<void(bool)> answer) {
+      ++prompts;
+      answer(true);
+    });
+
+    // The friends list: the friend, online and playing this title.
+    const u32 args = c.Alloc(5 * 16);
+    const u32 buffer_size = c.Alloc(4);
+    const u32 handle = c.Alloc(4);
+    const u32 values[] = {0, 0, 4, buffer_size, handle};
+    for (u32 i = 0; i < 5; ++i) {
+      c.Store32(args + 16 * i + 12, values[i]);
+    }
+    REQUIRE(c.XAM("XMsgInProcessCall", {0xFC, 0x00058020, 0, args}) == 0);
+    CHECK(c.Load32(buffer_size) == 4 * 196);
+    const u32 items = c.Alloc(4 * 196);
+    const u32 returned = c.Alloc(4);
+    REQUIRE(c.XAM("XamEnumerate", {c.Load32(handle), 0, items, 4 * 196, returned, 0}) == 0);
+    REQUIRE(c.Load32(returned) == 1);
+    CHECK(c.Load32(items) == 0x00090000);
+    CHECK(c.Load32(items + 4) == 0x00000502);
+    CHECK(c.Load8(items + 8) == 'F');
+    CHECK((c.Load32(items + 24) & 0x3) == 0x3);
+    CHECK(c.Kernel("NtClose", {c.Load32(handle)}) == 0);
+
+    // A party, then XInviteSend (the XLive request of method 1411) to the friend: it accepts.
+    const u32 obj = c.Alloc(16);
+    const u32 info = c.Alloc(60);
+    const u32 create = c.Alloc(28);
+    const u32 fields[] = {obj, kParty, 8, 0, 0, info, c.Alloc(8)};
+    for (u32 i = 0; i < 7; ++i) {
+      c.Store32(create + 4 * i, fields[i]);
+    }
+    REQUIRE(c.XAM("XMsgInProcessCall", {0xFB, 0x000B0010, create, 28}) == 0);
+    const u32 body = c.Alloc(16);
+    c.Store32(body + 4, 1);
+    c.Store32(body + 8, 0x00090000);
+    c.Store32(body + 12, 0x00000502);
+    const u32 request = c.Alloc(32);
+    c.Store32(request, 0x583);
+    c.Store32(request + 24, body);
+    c.Store32(request + 28, 16);
+    const u32 message = c.Alloc(4);
+    c.Store32(message, request);
+    CHECK(c.XAM("XMsgInProcessCall", {0xFC, 0x00050002, message, 0}) == 0);
+    REQUIRE(WaitFor([&] { return friend_.invites == 1; }));
+    CHECK(prompts == 1);
+    const auto invite = friend_.sessions->GetAcceptedInvite();
+    REQUIRE(invite);
+    CHECK(invite->inviter == 0x0009000000ABCDEFull);
+    for (u32 i = 0; i < kXnKidSize; ++i) {
+      CHECK(invite->info.xnkid[i] == c.Load8(info + i));
+    }
   });
 }

@@ -76,7 +76,9 @@ u32 LanguageForCode(std::string_view code) {
 }  // namespace
 
 UISystem::State::State(UISystem& owner_system)
-    : owner(owner_system), quit_prompt(owner_system, owner_system.GetSettings()) {}
+    : owner(owner_system),
+      quit_prompt(owner_system, owner_system.GetSettings()),
+      invite_prompt(owner_system) {}
 
 UISystem::State::~State() = default;
 
@@ -371,6 +373,7 @@ void UISystem::State::OpenWindow() {
     audio->SetFocused(focused.load());
   }
   quit_prompt.Attach(input, [this] { RequestClose(); });
+  invite_prompt.Attach(input);
 }
 
 void UISystem::State::CloseWindow() {
@@ -390,6 +393,7 @@ void UISystem::State::CloseWindow() {
     }
   }
   quit_prompt.Detach();
+  invite_prompt.Detach();
   watches.clear();
   ReleaseToast();
   achievements = nullptr;
@@ -708,6 +712,18 @@ f32 UISystem::GetContentScale() const {
 
 bool UISystem::IsQuitPromptOpen() const {
   return state_->quit_prompt.IsOpen();
+}
+
+void UISystem::ShowInvitePrompt(std::string inviter, MoveOnlyFunction<void(bool)> answer) {
+  state_->invite_prompt.Show(std::move(inviter), std::move(answer));
+}
+
+void UISystem::SetInvitePromptCondition(MoveOnlyFunction<bool()> condition) {
+  state_->invite_prompt.SetCondition(std::move(condition));
+}
+
+bool UISystem::IsInvitePromptOpen() const {
+  return state_->invite_prompt.IsOpen();
 }
 
 void UISystem::State::SyncOverlayBlock() {

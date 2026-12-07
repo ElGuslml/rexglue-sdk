@@ -11,6 +11,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -77,6 +78,15 @@ struct LocalSession {
   std::vector<SessionMember> members;
 };
 
+/** A friend for the title's friends list (XONLINE_FRIEND): a peer connected now. */
+struct Friend {
+  u64 xuid = 0;
+  std::string name;
+  /** The party it hosts, if any: the friend's joinable session. */
+  bool has_party = false;
+  SessionInfo party;
+};
+
 /** An accepted invite (XINVITE_INFO). */
 struct AcceptedInvite {
   u32 user_index = 0;
@@ -96,7 +106,12 @@ struct AcceptedInvite {
  * Invites: a title that joined a host by its address (kernel.online_host) is invited once to each
  * party the host opens (a session with presence and invites), when it is itself in its online
  * lobby (a party of its own): the title's own invite path then leaves its lobby and joins the
- * host's, as when a player accepts a friend's invite on the console.
+ * host's, as when a player accepts a friend's invite on the console. An invite a player sends
+ * from the title's friends list (XInviteSend) reaches the friend's title, which asks its player
+ * (SetInvitePrompt) and joins the inviter's party if accepted.
+ *
+ * The friends list (XFriendsCreateEnumerator): the peers connected now, by their names. Ranked
+ * matches are not offered between friends: there is no arbitration service.
  */
 class SessionService {
  public:
@@ -124,6 +139,9 @@ class SessionService {
    */
   SessionService(VirtualNet& net, u64 self_xuid, std::string self_name,
                  std::function<void(u32 user_index)> invite);
+
+  /** An invite answered after it is gone does nothing. */
+  ~SessionService();
 
   SessionService(const SessionService&) = delete;
   SessionService& operator=(const SessionService&) = delete;
@@ -165,6 +183,27 @@ class SessionService {
   /** XInviteGetAcceptedInfo: the invite last accepted. */
   std::optional<AcceptedInvite> GetAcceptedInvite() const;
 
+  /** XFriendsCreateEnumerator: the peers connected now. */
+  std::vector<Friend> GetFriends() const;
+
+  /**
+   * XInviteSend: invites a connected peer to the party this title is in (hosted or joined).
+   *
+   * @param invitee The peer's online XUID.
+   * @return False when the peer is not connected or there is no party.
+   */
+  bool SendInvite(u64 invitee);
+
+  /**
+   * Asks the player about an invite received from a friend's title: called on the network thread
+   * with the inviter's name and the function to call with the answer (any thread, once).
+   */
+  using InvitePrompt =
+      std::function<void(const std::string& inviter, std::function<void(bool accept)> answer)>;
+
+  /** Sets who asks the player (the UI's invite prompt). None: invites are ignored. */
+  void SetInvitePrompt(InvitePrompt prompt);
+
   /** Decodes an advertisement (tests). */
   static std::vector<AdvertisedSession> DecodeSessions(const u8* data, size_t size, u64 owner);
 
@@ -179,6 +218,9 @@ class SessionService {
   std::vector<u8> EncodeSessions() const;
   void OnControl(u64 peer, const u8* data, size_t size);
   void OnPeer(u64 peer, bool connected);
+  void OnInvite(u64 peer, const u8* data, size_t size);
+  /** Accepts an invite the player answered. */
+  void AcceptInvite(const AcceptedInvite& invite);
   /**
    * A joiner in its own lobby is invited to the hub's open party. Under mutex_.
    *
@@ -200,6 +242,14 @@ class SessionService {
   std::map<u64, std::vector<AdvertisedSession>> remote_;
   std::set<std::array<u8, kXnKidSize>> invited_;
   std::optional<AcceptedInvite> accepted_invite_;
+  InvitePrompt invite_prompt_;
+
+  /** What an answer reaches: the service while it lives, nothing after. */
+  struct AnswerTarget {
+    std::mutex mutex;
+    SessionService* service = nullptr;
+  };
+  std::shared_ptr<AnswerTarget> answer_target_;
 };
 
 }  // namespace rex::xam::online

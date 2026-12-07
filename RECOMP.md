@@ -135,7 +135,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 89 | `1ab42651` | ported | the profile signed in to Xbox Live with an online XUID |
 | 90 | `52966c5c` | ported | the virtual network under XNet |
 | 91 | `27f6394e` | ported | Xbox Live's sessions between friends |
-| 92 | `e8fbca49` | pending | friends list, invites with a prompt, no ranked matches |
+| 92 | `e8fbca49` | ported | friends list, invites with a prompt, no ranked matches |
 | 93 | `b04ee6de` | pending | online play through Steam: helper process, lobbies, friends, invites |
 | 94 | `e2096a89` | ported | Input: two instances on one PC, a controller each |
 | 95 | `132c8fd5` | pending | Online play: leaving reaches the friends; invites told when the game allows |

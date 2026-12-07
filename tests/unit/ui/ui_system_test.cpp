@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -901,4 +902,98 @@ REX_TEST_CASE("RunSynchronous inside a setting change function returns without r
 #endif
   CHECK(ui.RunSynchronous([&] { ran = true; }));
   CHECK(ran);
+}
+
+REX_TEST_CASE("the invite prompt joins on Enter", "[ui][online]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  int calls = 0;
+  bool joined = false;
+  ui.ShowInvitePrompt("Friend", [&](bool accept) {
+    ++calls;
+    joined = accept;
+  });
+  Frames(app, ui, renderer, 3);
+  REQUIRE(ui.IsInvitePromptOpen());
+  CHECK(ui.IsExclusiveInputActive());
+  CHECK(calls == 0);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kReturn);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kReturn);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  REQUIRE(calls == 1);
+  CHECK(joined);
+  CHECK_FALSE(ui.IsInvitePromptOpen());
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the invite prompt waits for the title, a newer invite replaces an older",
+              "[ui][online]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  std::atomic<bool> allowed = false;
+  ui.SetInvitePromptCondition([&] { return allowed.load(); });
+  std::vector<std::pair<int, bool>> answers;
+  ui.ShowInvitePrompt("First", [&](bool accept) { answers.push_back({1, accept}); });
+  Frames(app, ui, renderer, 3);
+  // Waiting unseen: the title keeps its input.
+  CHECK_FALSE(ui.IsInvitePromptOpen());
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  ui.ShowInvitePrompt("Second", [&](bool accept) { answers.push_back({2, accept}); });
+  REQUIRE(answers.size() == 1);
+  CHECK(answers[0] == std::pair{1, false});
+  allowed = true;
+  Frames(app, ui, renderer, 3);
+  REQUIRE(ui.IsInvitePromptOpen());
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kEscape);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kEscape);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
+  REQUIRE(answers.size() == 2);
+  CHECK(answers[1] == std::pair{2, false});
+  CHECK_FALSE(ui.IsInvitePromptOpen());
+  ui.SetInvitePromptCondition({});
+  app.Shutdown();
+}
+
+REX_TEST_CASE("an invite with no window is ignored at once", "[ui][online]") {
+  UIApp app(false);
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  int calls = 0;
+  bool joined = true;
+  ui.ShowInvitePrompt("Friend", [&](bool accept) {
+    ++calls;
+    joined = accept;
+  });
+  CHECK(calls == 1);
+  CHECK_FALSE(joined);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("an invite still waiting at Shutdown is ignored", "[ui][online]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  int calls = 0;
+  bool joined = true;
+  ui.ShowInvitePrompt("Friend", [&](bool accept) {
+    ++calls;
+    joined = accept;
+  });
+  Frames(app, ui, renderer, 3);
+  REQUIRE(ui.IsInvitePromptOpen());
+  app.Shutdown();
+  CHECK(calls == 1);
+  CHECK_FALSE(joined);
 }

@@ -181,9 +181,10 @@ class XAMState : public rex::NonCopyable {
 
   int GetShownPrompts() const { return shown_prompts_; }
 
-  void SetUI(rex::ui::IUISystem* ui) { ui_ = ui; }
+  void SetUI(rex::ui::IUISystem* ui) { ui_.store(ui, std::memory_order_release); }
 
-  rex::ui::IUISystem* GetUI() const { return ui_; }
+  /** Returns the UI system, null for none. Any thread (the online network's asks for invites). */
+  rex::ui::IUISystem* GetUI() const { return ui_.load(std::memory_order_acquire); }
 
   void SetVideoMode(const VideoMode& mode) { video_mode_ = mode; }
 
@@ -253,7 +254,7 @@ class XAMState : public rex::NonCopyable {
   std::unordered_map<u32, u32> heap_blocks_;
   rex::hid::IInputSystem* input_ = nullptr;
   u32 online_schema_address_ = 0;
-  rex::ui::IUISystem* ui_ = nullptr;
+  std::atomic<rex::ui::IUISystem*> ui_{nullptr};
   VideoMode video_mode_;
   rex::kernel::XLanguage user_language_ = rex::kernel::XLanguage::kEnglish;
   XAMLoaderState loader_state_;

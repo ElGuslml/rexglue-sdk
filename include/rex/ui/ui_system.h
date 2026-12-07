@@ -165,7 +165,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 7)
+REX_DECLARE_INTERFACE(IUISystem, 8)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -381,6 +381,31 @@ REX_DECLARE_INTERFACE(IUISystem, 7)
 
   /** Reports whether the quit prompt is open or opening. Any thread. */
   virtual bool IsQuitPromptOpen() const = 0;
+
+  /**
+   * Online play: asks the player about an invite from a friend's title. A dialog over the dimmed
+   * game says "<inviter> invites you to play" in the overlays' language; A or Enter joins, B or
+   * Escape ignores, and the mouse works too. While it shows the title reads the pads at rest. It
+   * shows when SetInvitePromptCondition allows; a newer invite replaces one not answered yet,
+   * which is answered as ignored. Without a window the invite is ignored at once. Any thread.
+   *
+   * @param inviter The friend's name.
+   * @param answer Called once with the player's choice, true to join: on the UI thread, or on the
+   *        calling thread when the invite is ignored at once.
+   */
+  virtual void ShowInvitePrompt(std::string inviter, MoveOnlyFunction<void(bool)> answer) = 0;
+
+  /**
+   * Sets when the title may show the invite prompt (Guitar Hero: not while a song is played).
+   * Asked on the UI thread every frame while an invite waits; it reads the title's state and must
+   * not call back into the prompt. Any thread.
+   *
+   * @param condition The test, or an empty function for at once.
+   */
+  virtual void SetInvitePromptCondition(MoveOnlyFunction<bool()> condition) = 0;
+
+  /** Reports whether the invite prompt shows. Any thread. */
+  virtual bool IsInvitePromptOpen() const = 0;
 
   /**
    * @return The displays, empty when headless.

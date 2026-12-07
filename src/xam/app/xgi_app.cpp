@@ -261,6 +261,14 @@ bool XGIApp::DispatchOnline(u32 message, u32 buffer_ptr, kernel::X_HRESULT* resu
       REXXAM_INFO("XSessionSearchByID: {} found", count);
       return true;
     }
+    case 0x000B001A: {  // XSessionArbitrationRegister: no arbitration, nobody registered
+      const u32 results_size = u32_at(20);
+      const u32 results_ptr = u32_at(24);
+      if (results_ptr && results_size >= 8) {
+        std::memset(membase_.TranslateVirtual<u8*>(results_ptr), 0, 8);
+      }
+      return true;
+    }
     case 0x000B001C: {  // XSessionSearchEx
       const u32 num_results = u32_at(8);
       const u16 num_ctx = memory::load_and_swap<u16>(buffer + 14);

@@ -132,6 +132,8 @@ class VirtualNet {
   void Stop();
 
   u64 GetSelf() const { return self_; }
+  /** Returns the title this network plays: its peers all play it. */
+  u32 GetTitleID() const { return title_id_; }
   u32 GetSelfInAddr() const { return self_in_addr_; }
 
   /** XNetGetTitleXnAddr: this process's XNADDR. */

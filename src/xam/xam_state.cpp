@@ -8,6 +8,7 @@
 #include <rex/module.h>
 #include <rex/logging/log_category.h>
 #include <rex/string/text.h>
+#include <rex/ui/ui_system.h>
 #include <rex/xam/title_lifecycle.h>
 #include <rex/kernel/object/notification_broadcaster.h>
 
@@ -190,6 +191,15 @@ void XAMState::StartOnlineLocked(const online::Endpoint& hub) {
       *online_net_, user_profile_->GetOnlineXUID(), user_profile_->GetName(),
       [&notifier](u32 user_index) {
         notifier.BroadcastNotification(kXNotificationLiveInviteAccepted, user_index);
+      });
+  // A friend's invite asks the player through the UI's invite prompt; without a UI it is ignored.
+  online_sessions_->SetInvitePrompt(
+      [this](const std::string& inviter, std::function<void(bool)> answer) {
+        if (rex::ui::IUISystem* ui = GetUI()) {
+          ui->ShowInvitePrompt(inviter, std::move(answer));
+        } else {
+          answer(false);
+        }
       });
   online_net_->Start(hub);
 }
