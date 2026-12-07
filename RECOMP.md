@@ -150,7 +150,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 104 | `e0ac3390` | upstream | graphics: the SPIR-V translator's exponent bias from the fetch constant's word 3 |
 | 105 | `5efa0d45` | upstream | graphics: the command processor sleeps when the ring is empty |
 | 106 | `e0fb3202` | ported | Online play: XSessionCreate registers the session's key |
-| 107 | `c91f26d3` | pending | Sockets: the game is given small positive socket numbers |
+| 107 | `c91f26d3` | ported | Sockets: the game is given small positive socket numbers |
 | 108 | `d8cf2730` | pending | Sockets: without online play a VDP socket has no network |
 | 109 | `829fbd58` | pending | Online play: the game is told when its friends list changes |
 | 110 | `6be0f082` | ported | Input: Xbox One guitars through GameInput's raw reports |

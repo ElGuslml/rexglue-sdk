@@ -87,8 +87,9 @@ kernel::ICallingThread& CurrentThread() {
   return *CurrentTitle().threads.GetCallingThread();
 }
 
+/** Returns the socket the title names by its number (SocketObject::GuestNumber), or none. */
 Pinned<SocketObject> GetSocket(u32 socket_handle) {
-  auto socket = CurrentTitle().objects.Get<SocketObject>(socket_handle);
+  auto socket = CurrentTitle().objects.Get<SocketObject>(SocketObject::HandleFor(socket_handle));
   if (!socket || socket->closed) {
     CurrentThread().SetLastError(kWSAENOTSOCK);
     return {};
@@ -395,7 +396,8 @@ u32 NetDll_WSARecvFrom_entry([[maybe_unused]] u32 caller, u32 socket_handle,
         CompleteReceive(overlapped, from_ptr, from_len, event_handle, outcome);
       };
       const bool started =
-          socket->StartReceive(CurrentTitle().objects, CurrentTitle().objects.Get(socket_handle),
+          socket->StartReceive(CurrentTitle().objects,
+                               CurrentTitle().objects.Get(SocketObject::HandleFor(socket_handle)),
                                buf, buf_len, 0, std::move(complete));
       CurrentThread().SetLastError(started ? kWSAIOPending : kWSAEWOULDBLOCK);
       return -1;
@@ -1047,7 +1049,7 @@ u32 NetDll_socket_entry([[maybe_unused]] u32 caller, u32 af, u32 type, u32 proto
     return -1;
   }
 
-  return *added;
+  return SocketObject::GuestNumber(*added);
 }
 
 u32 NetDll_closesocket_entry([[maybe_unused]] u32 caller, u32 socket_handle) {
@@ -1057,7 +1059,7 @@ u32 NetDll_closesocket_entry([[maybe_unused]] u32 caller, u32 socket_handle) {
   }
 
   socket->CancelReceive();
-  if (!socket->Cancel() || !CurrentTitle().objects.Close(socket_handle)) {
+  if (!socket->Cancel() || !CurrentTitle().objects.Close(SocketObject::HandleFor(socket_handle))) {
     CurrentThread().SetLastError(kWSAENOTSOCK);
     return -1;
   }
@@ -1240,7 +1242,7 @@ u32 NetDll_accept_entry([[maybe_unused]] u32 caller, u32 socket_handle,
                     std::clamp(native_len - 2, 0, static_cast<int>(sizeof(native_addr.sa_data)))));
     *addrlen_ptr = native_len;
   }
-  return new_socket;
+  return SocketObject::GuestNumber(new_socket);
 }
 
 struct x_fd_set {
@@ -1261,7 +1263,8 @@ struct HostSet {
       return true;
     }
     for (const u32 socket_handle : GetEntries(guest_set)) {
-      auto socket = CurrentTitle().objects.Get<SocketObject>(socket_handle);
+      auto socket =
+          CurrentTitle().objects.Get<SocketObject>(SocketObject::HandleFor(socket_handle));
       if (!socket || socket->closed) {
         return false;
       }
@@ -1287,7 +1290,7 @@ struct HostSet {
     u32 count = 0;
     for (size_t i = 0; i < sockets.size(); ++i) {
       if (ready[i] != rex::platform::SocketReady::kNone) {
-        entries[count++] = sockets[i].GetHandle();
+        entries[count++] = SocketObject::GuestNumber(sockets[i].GetHandle());
       }
     }
     guest_set->fd_count = count;

@@ -357,7 +357,8 @@ REX_TEST_CASE("net: closesocket keeps the native socket open while a call holds 
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
     const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
     REQUIRE(datagram != kSocketError);
-    auto pinned = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(datagram);
+    auto pinned = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(
+        rex::xam::SocketObject::HandleFor(datagram));
     REQUIRE(pinned);
     const rex::platform::SocketHandle native = pinned->socket.GetHandle();
     REQUIRE(NativeOpen(native));
@@ -376,9 +377,12 @@ REX_TEST_CASE("net: a call through another handle of a closed socket fails with 
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
     const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
     REQUIRE(datagram != kSocketError);
+    // Another handle of the socket object, and the socket number it stands for.
     const u32 copy_ptr = c.Alloc(4);
-    REQUIRE(c.Kernel("NtDuplicateObject", {datagram, copy_ptr, 0}) == 0);
-    const u32 copy = c.Load32(copy_ptr);
+    REQUIRE(c.Kernel("NtDuplicateObject",
+                     {rex::xam::SocketObject::HandleFor(datagram), copy_ptr, 0}) == 0);
+    const u32 copy_handle = c.Load32(copy_ptr);
+    const u32 copy = rex::xam::SocketObject::GuestNumber(copy_handle);
     CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
     c.XAM("NetDll_WSASetLastError", {0});
     CHECK(c.XAM("NetDll_recv", {0, copy, c.Alloc(16), 16, 0}) == kSocketError);
@@ -386,7 +390,7 @@ REX_TEST_CASE("net: a call through another handle of a closed socket fails with 
     c.XAM("NetDll_WSASetLastError", {0});
     CHECK(c.XAM("NetDll_closesocket", {0, copy}) == kSocketError);
     CHECK(c.XAM("NetDll_WSAGetLastError") == kWSAENOTSOCK);
-    c.Kernel("NtClose", {copy});
+    c.Kernel("NtClose", {copy_handle});
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
 }
@@ -833,7 +837,8 @@ REX_TEST_CASE("net: select takes a socket whose host descriptor is above 1023",
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
     const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
     REQUIRE(datagram != kSocketError);
-    auto pinned = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(datagram);
+    auto pinned = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(
+        rex::xam::SocketObject::HandleFor(datagram));
     REQUIRE(pinned);
     CHECK(pinned->socket.GetHandle() >= 1024);
     pinned = {};
@@ -1572,7 +1577,8 @@ REX_TEST_CASE("net: an accepted stream socket disables Nagle on the host",
     const u32 client = c.XAM("NetDll_socket", {0, 2, 1, 6});
     REQUIRE(listener != kSocketError);
     REQUIRE(client != kSocketError);
-    auto pinned = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(listener);
+    auto pinned = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(
+        rex::xam::SocketObject::HandleFor(listener));
     REQUIRE(pinned);
     SetHostNoDelay(pinned->socket.GetHandle(), 0);
     REQUIRE(GetHostNoDelay(pinned->socket.GetHandle()) == 0);
@@ -1584,7 +1590,8 @@ REX_TEST_CASE("net: an accepted stream socket disables Nagle on the host",
     c.Store32(length, 16);
     const u32 peer = c.XAM("NetDll_accept", {0, listener, c.Alloc(16), length});
     REQUIRE(peer != kSocketError);
-    auto accepted = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(peer);
+    auto accepted = c.GetRuntime().GetObjectTable().Get<rex::xam::SocketObject>(
+        rex::xam::SocketObject::HandleFor(peer));
     REQUIRE(accepted);
     CHECK(GetHostNoDelay(accepted->socket.GetHandle()) == 1);
     u32 value = 0;
@@ -1618,5 +1625,50 @@ REX_TEST_CASE("net: XNetXnAddrToInAddr writes the online address, else the LAN a
 
     c.Store32(xn_addr, 0);
     CHECK(c.XAM("NetDll_XNetXnAddrToInAddr", {0, xn_addr, 0, in_addr}) != 0);
+  });
+}
+
+REX_TEST_CASE("net: a socket's number is small and positive, and names its socket back",
+              "[kernel][net]") {
+  // Demonware 2.3 (Guitar Hero: Warriors of Rock) takes a negative SOCKET for a failed socket().
+  for (const u32 slot : {1u, 2u, 57u, 16383u, 1u << 20}) {
+    const rex::kernel::X_HANDLE handle = rex::kernel::kHandleBase + (slot << 2);
+    const u32 number = rex::xam::SocketObject::GuestNumber(handle);
+    CHECK(static_cast<rex::i32>(number) > 0);
+    CHECK(rex::xam::SocketObject::HandleFor(number) == handle);
+  }
+  // INVALID_SOCKET, 0 and numbers no socket has name no object.
+  CHECK(rex::xam::SocketObject::HandleFor(0xFFFFFFFFu) == 0);
+  CHECK(rex::xam::SocketObject::HandleFor(0) == 0);
+  CHECK(rex::xam::SocketObject::HandleFor(0x08000000u) == 0);
+
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 listener = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    const u32 client = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(listener != kSocketError);
+    REQUIRE(client != kSocketError);
+    CHECK(static_cast<rex::i32>(listener) > 0);
+    CHECK(static_cast<rex::i32>(client) > 0);
+    const u32 port = BindAny(c, listener);
+    REQUIRE(c.XAM("NetDll_listen", {0, listener, 1}) == 0);
+    REQUIRE(c.XAM("NetDll_connect", {0, client, LoopbackAddress(c, port), 16}) == 0);
+    const u32 peer = c.XAM("NetDll_accept", {0, listener, 0, 0});
+    REQUIRE(peer != kSocketError);
+    CHECK(static_cast<rex::i32>(peer) > 0);
+    // select names the ready socket by its number.
+    REQUIRE(c.XAM("NetDll_send", {0, client, c.Alloc(4), 4, 0}) == 4);
+    const u32 readable = SocketSet(c, {peer});
+    REQUIRE(c.XAM("NetDll_select", {0, 0, readable, 0, 0, Timeval(c, 1, 0)}) == 1);
+    CHECK(c.Load32(readable + 4) == peer);
+    CHECK(c.XAM("NetDll___WSAFDIsSet", {peer, readable}) == 1);
+    // Not a socket's number: WSAENOTSOCK.
+    CHECK(c.XAM("NetDll_closesocket", {0, kSocketError}) == kSocketError);
+    CHECK(c.XAM("NetDll_WSAGetLastError") == kWSAENOTSOCK);
+    CHECK(c.XAM("NetDll_closesocket", {0, peer}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, client}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, listener}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
 }

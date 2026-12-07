@@ -140,6 +140,25 @@ using ReceiveCompletion = rex::MoveOnlyFunction<void(const ReceiveResult&)>;
 struct SocketObject final : kernel::IXAMObject {
   static constexpr u32 kTag = 0x534F434B;
 
+  /**
+   * Returns the SOCKET the title is given for a socket object: its handle less kHandleBase, a
+   * small positive number (4, 8, ...), as a console's XNet numbers its sockets. Kernel handles
+   * (0xF8......) are negative as signed numbers, and Demonware 2.3 takes a negative socket for a
+   * failed socket() (Guitar Hero: Warriors of Rock's bdSocket::create): its network layer never
+   * had a socket.
+   */
+  static constexpr u32 GuestNumber(kernel::X_HANDLE handle) { return handle - kernel::kHandleBase; }
+
+  /**
+   * Returns the handle of the socket the title names by its number; anything that is not a socket
+   * number (INVALID_SOCKET, 0) gives a handle no object has.
+   */
+  static constexpr kernel::X_HANDLE HandleFor(u32 guest_number) {
+    return guest_number != 0 && guest_number < (0u - kernel::kHandleBase)
+               ? guest_number + kernel::kHandleBase
+               : 0;
+  }
+
   SocketObject(SocketAddressFamily af_in, SocketType type_in, SocketProtocol proto_in);
 
   ~SocketObject() override;
