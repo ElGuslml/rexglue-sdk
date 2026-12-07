@@ -968,3 +968,33 @@ REX_TEST_CASE("a gamepad played as a guitar rests its whammy bar and strums with
     REQUIRE(settings.gamepad_whammy_rest.Set(false));
   });
 }
+
+REX_TEST_CASE("a pad resting off centre does not take a shared user from the one in play",
+              "[hid]") {
+  Run(
+      "fake_a",
+      [](rex::hid::IInputSystem& input) {
+        g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+        g_fake[0].states[1] = Buttons(0);
+        // A whammy bar at rest: past the dead zone at every read.
+        g_fake[0].states[2] = Buttons(0);
+        g_fake[0].states[2].thumb_rx = INT16_MIN;
+        g_fake[0].subtypes[2] = 0x06;
+        REQUIRE(input.GetState(0).has_value());
+        g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+        REQUIRE(input.GetState(0).has_value());
+        // The pad pressed answers (its kind, a gamepad), not the guitar at rest.
+        CHECK(input.GetCapabilities(0)->subtype == 0x01);
+        REQUIRE(input.GetState(0).has_value());
+        CHECK(input.GetCapabilities(0)->subtype == 0x01);
+        CHECK_FALSE(input.TakeDeviceKindChange(0));
+        // The guitar played: it answers, and the title is told its kind changed, once.
+        g_fake[0].states[2].buttons = rex::hid::kPadA;
+        REQUIRE(input.GetState(0).has_value());
+        CHECK(input.TakeDeviceKindChange(0));
+        CHECK_FALSE(input.TakeDeviceKindChange(0));
+        CHECK(input.GetCapabilities(0)->subtype == 0x06);
+        g_fake[0].subtypes.clear();
+      },
+      true);
+}

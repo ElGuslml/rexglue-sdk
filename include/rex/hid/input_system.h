@@ -99,7 +99,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * reads neutral. Without focus the pads read neutral unless background_input is on.
  * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 11)
+REX_DECLARE_INTERFACE(IInputSystem, 12)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -236,6 +236,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 11)
 
   /** Reports whether a controller (or the keyboard's pad) that counts is assigned to a user. */
   virtual bool UserHasDevice(u32 user) = 0;
+
+  /**
+   * Reports whether the device that speaks for a user now is of another kind than the title was
+   * last told of (GetCapabilities): the keyboard's pad shares user 0 with the first controller, and
+   * which of them answers follows the one in the player's hands. A title that asks for the kind
+   * only when a controller connects (Guitar Hero's instruments and singer) keeps its first answer;
+   * a title's hook makes it ask again where that is safe. True once per change. Any thread.
+   */
+  virtual bool TakeDeviceKindChange(u32 user) = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;
 

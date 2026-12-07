@@ -106,7 +106,11 @@ void ApplyDeadzones(rex::hid::PadState& state, f64 left, f64 right);
  */
 bool IsSamePad(const rex::hid::PadIdentity& a, const rex::hid::PadIdentity& b);
 
-/** Tracks the device of each user that last moved its pad off rest. */
+/**
+ * Tracks the device of each user that last changed: a button newly pressed, a trigger or a stick
+ * leaving its rest. A device that rests off centre (pedals, a throttle, a whammy bar at -32768)
+ * does not take over at every read, nor stick drift within the dead zone.
+ */
 class ActiveDeviceTracker {
  public:
   void Observe(u32 user, const DeviceKey& key, const rex::hid::PadState& state);
@@ -116,6 +120,8 @@ class ActiveDeviceTracker {
  private:
   std::array<DeviceKey, kMaxUsers> active_{};
   std::array<bool, kMaxUsers> has_{};
+  /** Each device's previous read, what a change is told from. */
+  std::vector<std::pair<DeviceKey, rex::hid::PadState>> previous_;
 };
 
 /**

@@ -180,6 +180,20 @@ struct InputSystem::State {
   std::array<u16, detail::kMaxUsers> window_buttons{};
   /** The connection changes of a swap (MakePrimaryLocked), fired by the reader after the read. */
   std::vector<ConnectionEvent> swap_events;
+  /**
+   * Per user: the kind GetCapabilities last told the title (its device and subtype), the device
+   * the user's reads came from since, and whether that one is of another kind.
+   */
+  struct ToldKind {
+    bool told = false;
+    detail::DeviceKey told_device;
+    u8 subtype = 0;
+    detail::DeviceKey device;
+    bool changed = false;
+  };
+  std::array<ToldKind, detail::kMaxUsers> told_kinds{};
+  /** The user's device changed since the title was told its kind: is it of another kind? */
+  void CheckToldKindLocked(u32 user);
 
   std::atomic<bool> focused{true};
   std::atomic<bool> captured{true};
@@ -501,12 +515,35 @@ bool InputSystem::State::PlayAsGuitarLocked(detail::Device& device, rex::hid::Pa
   return whammy_rest;
 }
 
+void InputSystem::State::CheckToldKindLocked(u32 user) {
+  ToldKind& kind = told_kinds[user];
+  detail::DeviceKey chosen;
+  if (!kind.told || !ChooseDeviceLocked(user, chosen) || chosen == kind.device) {
+    return;
+  }
+  kind.device = chosen;
+  const detail::Device* device = FindDeviceLocked(chosen);
+  if (!device) {
+    kind.changed = false;
+    return;
+  }
+  const u8 subtype = ReportedSubtype(*device, device->subtype);
+  kind.changed = subtype != kind.subtype;
+  if (kind.changed) {
+    REXHID_INFO(
+        "User {} is played on another kind of controller now: subtype {} ({}), the title was "
+        "told {}.",
+        user, subtype, device->pad.name.empty() ? "?" : device->pad.name, kind.subtype);
+  }
+}
+
 Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
   bool blocked = false;
   auto raw = ReadRawLocked(user, &blocked);
   if (!raw) {
     return std::unexpected(raw.error());
   }
+  CheckToldKindLocked(user);
   rex::hid::PadState state = *raw;
   bool taken = false;
   {
@@ -759,11 +796,23 @@ Result<rex::hid::PadCapabilities> InputSystem::GetCapabilities(u32 user) {
         // those instruments use (frets on A, B, Y, X and LB, strumming on the D-pad, the whammy bar
         // on the right stick); a pad named in hid.gamepad_device_subtypes plays its own (the singer
         // stays a gamepad while the others play guitars), with the capability flags it adds.
-        // The kind the title is told (ReportedSubtype).
+        // The kind the title is told (ReportedSubtype), noted for TakeDeviceKindChange.
         if (result) {
-          if (const detail::Device* device = state.FindDeviceLocked(chosen)) {
+          const detail::Device* device = state.FindDeviceLocked(chosen);
+          if (device) {
             result->subtype = state.ReportedSubtype(*device, result->subtype, &result->flags);
           }
+          State::ToldKind& kind = state.told_kinds[user];
+          if (!kind.told || !(kind.told_device == chosen) || kind.subtype != result->subtype) {
+            REXHID_INFO("User {}'s kind of controller, as the title is told: subtype {} ({}).",
+                        user, result->subtype,
+                        device && !device->pad.name.empty() ? device->pad.name : "?");
+          }
+          kind = {.told = true,
+                  .told_device = chosen,
+                  .subtype = result->subtype,
+                  .device = chosen,
+                  .changed = false};
         }
       }
     }
@@ -938,6 +987,16 @@ void InputSystem::SetPrimaryPressWindow(bool open) {
   state.primary_window = open;
   // Opening: whatever is held now is not a new press until it is released.
   state.window_buttons.fill(0xFFFF);
+}
+
+bool InputSystem::TakeDeviceKindChange(u32 user) {
+  State& state = *state_;
+  std::lock_guard lock(state.mutex);
+  if (user >= detail::kMaxUsers || !state.told_kinds[user].changed) {
+    return false;
+  }
+  state.told_kinds[user].changed = false;
+  return true;
 }
 
 bool InputSystem::UserHasDevice(u32 user) {
