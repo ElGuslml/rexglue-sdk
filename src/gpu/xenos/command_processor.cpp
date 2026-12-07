@@ -321,6 +321,7 @@ void CommandProcessor::WorkerThreadMain() {
     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
 
     if (read_ptr_writeback_ptr_) {
+      PassSignal(GuestSignal::kReadPointer);
       StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, read_ptr_index_);
     }
   }
@@ -336,6 +337,11 @@ bool CommandProcessor::SetupContext() {
 void CommandProcessor::ShutdownContext() {}
 
 void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
+  {
+    // A new ring buffer: submissions of the old one would name positions of another ring.
+    std::lock_guard lock(submissions_mutex_);
+    submissions_.clear();
+  }
   CallInThreadNoWait([this, ptr, size_log2]() {
     read_ptr_index_ = 0;
     primary_buffer_ptr_ = ptr;
@@ -354,8 +360,51 @@ void CommandProcessor::EnableReadPointerWriteBack(u32 ptr, u32 block_size_log2) 
 }
 
 void CommandProcessor::UpdateWritePointer(u32 value) {
+  if (submission_tags_.load(std::memory_order_acquire)) {
+    // The submission's tag, on the thread that submits, before the command processor can see its
+    // packets.
+    const u64 tag = TagSubmission();
+    std::lock_guard lock(submissions_mutex_);
+    // Bounded: a command processor that took none for this long (not running) starts over.
+    if (submissions_.size() >= 65536) {
+      submissions_.clear();
+    }
+    submissions_.push_back({value, tag});
+  }
   write_ptr_index_ = value;
   write_ptr_index_event_->Set();
+}
+
+void CommandProcessor::TrackSubmissions(u32 start, u32 end, u32 position) {
+  // Positions as distances from the run's start along the ring: the run covers (start, end]; the
+  // submissions it took are in order, each ending where the next begins.
+  const u32 size = primary_buffer_size_ / sizeof(u32);
+  if (!size) {
+    current_tag_ = kSignalTagUnknown;
+    return;
+  }
+  auto distance = [&](u32 index) { return (index % size + size - start % size) % size; };
+  const u32 at = distance(position);
+  const u32 to = distance(end);
+  while (!pending_submissions_.empty()) {
+    const u32 ends = distance(pending_submissions_.front().write_index);
+    // Still to come (its packets reach past this one), or a later run's.
+    if (ends > at || ends > to) {
+      break;
+    }
+    passed_tag_ = pending_submissions_.front().tag;
+    passed_index_ = pending_submissions_.front().write_index;
+    pending_submissions_.pop_front();
+  }
+  // The packet's submission: the first not passed, if it ends within this run. Otherwise none of
+  // the submissions taken covers it (they came before tags were on): unknown.
+  current_tag_ = kSignalTagUnknown;
+  if (!pending_submissions_.empty()) {
+    const u32 ends = distance(pending_submissions_.front().write_index);
+    if (ends > at && ends <= to) {
+      current_tag_ = pending_submissions_.front().tag;
+    }
+  }
 }
 
 u32 CommandProcessor::ReadRegisterValue(u32 index) const {
@@ -388,6 +437,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
       index <= std::to_underlying(xenos::Register::SCRATCH_REG7)) {
     u32 scratch_reg = index - std::to_underlying(xenos::Register::SCRATCH_REG0);
     if ((1 << scratch_reg) & regs.values[std::to_underlying(xenos::Register::SCRATCH_UMSK)]) {
+      PassSignal(GuestSignal::kScratch);
       u32 scratch_addr = regs.values[std::to_underlying(xenos::Register::SCRATCH_ADDR)];
       u32 mem_addr = scratch_addr + (scratch_reg * 4);
       StoreReleaseHost(physical_memory_, mem_addr, value);
@@ -634,13 +684,40 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
   memory::RingBuffer reader(primary_buffer, primary_buffer_size_);
   reader.SetReadOffset(read_index * sizeof(u32));
   reader.SetWriteOffset(write_index * sizeof(u32));
+  // The submissions this run covers (SetSubmissionTags): taken now, all added before the write
+  // pointer was read.
+  const bool tagged = submission_tags_.load(std::memory_order_acquire);
+  if (tagged) {
+    std::lock_guard lock(submissions_mutex_);
+    pending_submissions_.insert(pending_submissions_.end(), submissions_.begin(),
+                                submissions_.end());
+    submissions_.clear();
+  } else {
+    pending_submissions_.clear();
+  }
+  passed_tag_ = kSignalTagUnknown;
+  passed_index_ = UINT32_MAX;
   do {
+    if (tagged) {
+      TrackSubmissions(read_index, write_index,
+                       static_cast<u32>(reader.GetReadOffset() / sizeof(u32)));
+    }
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("primary ring buffer failed to execute a packet");
       REX_ASSERT_ALWAYS();
       break;
     }
   } while (reader.GetReadCount());
+  // Every submission up to the write pointer passed: the read pointer's write-back gets the tag of
+  // the one that ends there, unknown if none does. A tag only grows from one submission to the
+  // next, so a later submission's is always safe and an earlier one's never.
+  if (tagged) {
+    TrackSubmissions(read_index, write_index, write_index);
+    if (passed_index_ != write_index) {
+      passed_tag_ = kSignalTagUnknown;
+    }
+  }
+  current_tag_ = kSignalTagUnknown;
 
   OnPrimaryBufferEnd();
 
@@ -773,9 +850,11 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = ExecutePacketType3_NOP(reader, packet, count);
       break;
     case PM4_INTERRUPT:
+      PassSignal(GuestSignal::kInterrupt);
       result = ExecutePacketType3_INTERRUPT(reader, packet, count);
       break;
     case PM4_XE_SWAP:
+      PassSignal(GuestSignal::kSwap);
       result = ExecutePacketType3_XE_SWAP(reader, packet, count);
       break;
     case PM4_INDIRECT_BUFFER:
@@ -789,24 +868,30 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = ExecutePacketType3_REG_RMW(reader, packet, count);
       break;
     case PM4_REG_TO_MEM:
+      PassSignal(GuestSignal::kMemoryWrite);
       result = ExecutePacketType3_REG_TO_MEM(reader, packet, count);
       break;
     case PM4_MEM_WRITE:
+      PassSignal(GuestSignal::kMemoryWrite);
       result = ExecutePacketType3_MEM_WRITE(reader, packet, count);
       break;
     case PM4_COND_WRITE:
+      PassSignal(GuestSignal::kMemoryWrite);
       result = ExecutePacketType3_COND_WRITE(reader, packet, count);
       break;
     case PM4_EVENT_WRITE:
       result = ExecutePacketType3_EVENT_WRITE(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_SHD:
+      PassSignal(GuestSignal::kMemoryWrite);
       result = ExecutePacketType3_EVENT_WRITE_SHD(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_EXT:
+      PassSignal(GuestSignal::kMemoryWrite);
       result = ExecutePacketType3_EVENT_WRITE_EXT(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_ZPD:
+      PassSignal(GuestSignal::kOcclusionQuery);
       result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
       break;
     case PM4_DRAW_INDX:

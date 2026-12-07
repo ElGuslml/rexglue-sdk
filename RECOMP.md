@@ -73,7 +73,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 28 | `8ff7a968` | pending: NativeXRenderer's driver | gpu: a sync-only consumer answers occlusion queries |
 | 29 | `acf3cf0b` | pending: NativeXRenderer's driver | gpu: a renderer that presents itself reads the guest's gamma ramp |
 | 30 | `49ee79b5` | ported | gpu: SPIR-V translator reverts a fractional resolution scale |
-| 31 | `677ceef8` | pending: NativeXRenderer's driver | gpu: a renderer on its own thread holds the command processor's signals |
+| 31 | `677ceef8` | ported: CommandProcessor::OnGuestSignal | gpu: a renderer on its own thread holds the command processor's signals |
 | 32 | `886447c8` | ported | gpu: keep SharedMemory::RequestRanges' merged ranges between calls |
 | 33 | `8eae8122` | pending: NativeXRenderer's driver | gpu: count the guest's swaps, tell a renderer when one executes |
 | 34 | `894cc861` | ported | ui: quit prompt offered on the title screen; input: a host input filter |
@@ -131,7 +131,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 85 | `5fcc8462` | ported | the player's output settings: device, channels, volume, silence in the background |
 | 86 | `1e394fc4` | ported | gpu_adapter, the GPU to draw with by PCI vendor and device IDs |
 | 87 | `fd94ce3c` | ported (with 56) | gamepad_device_subtypes takes capability flags after the subtype |
-| 88 | `899b78c1` | pending | the signal gate told which submission each signal came in |
+| 88 | `899b78c1` | ported (with 31) | the signal gate told which submission each signal came in |
 | 89 | `1ab42651` | pending | the profile signed in to Xbox Live with an online XUID |
 | 90 | `52966c5c` | pending | the virtual network under XNet |
 | 91 | `27f6394e` | pending | Xbox Live's sessions between friends |

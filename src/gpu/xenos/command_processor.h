@@ -15,6 +15,7 @@
 #include <bit>
 #include <cstring>
 #include <memory>
+#include <deque>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -291,6 +292,52 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   virtual void ReturnFromWait(bool is_memory = false, u32 address = 0, u32 attempt = 0);
 
+  /** A signal the guest sees from the GPU (OnGuestSignal). */
+  enum class GuestSignal : u8 {
+    kMemoryWrite, /**< EVENT_WRITE_SHD fences, EVENT_WRITE_EXT, MEM_WRITE, COND_WRITE, REG_TO_MEM.
+                   */
+    kScratch,     /**< A scratch register's write-back. */
+    kInterrupt,   /**< INTERRUPT. */
+    kSwap,        /**< XE_SWAP. */
+    kOcclusionQuery, /**< EVENT_WRITE_ZPD. */
+    kReadPointer,    /**< The read pointer's write-back after a run of the ring buffer. */
+  };
+
+  /** The tag of a signal whose submission is not known (outside a run, or no tag covers it). */
+  static constexpr u64 kSignalTagUnknown = ~u64(0);
+
+  /**
+   * Called on the command processor's thread before every signal the guest can see from the GPU:
+   * the packets that write guest memory, the scratch register and read pointer write-backs, the
+   * interrupts and swaps. A renderer that draws the guest's frames on a thread of its own reads
+   * the guest's buffers later than the guest submitted them, and the guest must not reuse that
+   * memory before the renderer is done: it waits here until it has consumed what the guest
+   * submitted before, so the guest never sees the GPU further along than the renderer. No lock is
+   * held. Nothing by default.
+   *
+   * @param kind The signal.
+   * @param tag With submission tags (SetSubmissionTags), the tag of the submission the signal
+   *        came in (TagSubmission's value), else kSignalTagUnknown. A tag only grows from one
+   *        submission to the next, so where one is missing a later submission's is given.
+   */
+  virtual void OnGuestSignal(GuestSignal kind, u64 tag) {
+    static_cast<void>(kind);
+    static_cast<void>(tag);
+  }
+
+  /**
+   * With submission tags on, called on the thread that submits at every write of the ring
+   * buffer's write pointer, before the command processor can see its packets.
+   *
+   * @return The submission's tag, growing from one submission to the next.
+   */
+  virtual u64 TagSubmission() { return kSignalTagUnknown; }
+
+  /** Turns submission tags on or off (TagSubmission, OnGuestSignal's tag). */
+  void SetSubmissionTags(bool enabled) {
+    submission_tags_.store(enabled, std::memory_order_release);
+  }
+
   u32 ExecutePrimaryBuffer(u32 start_index, u32 end_index);
   virtual void OnPrimaryBufferEnd() {}
   void ExecuteIndirectBuffer(u32 ptr, u32 length);
@@ -436,6 +483,37 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   const Setting<bool>* driver_readback_memexport_ = nullptr;
 
  private:
+  /** Before a signal the guest sees: OnGuestSignal with the tag of the packet's submission. */
+  void PassSignal(GuestSignal kind) {
+    OnGuestSignal(kind, kind == GuestSignal::kReadPointer ? passed_tag_ : current_tag_);
+  }
+  /**
+   * At a primary packet at position of a run from start to end (ring indices): the submissions
+   * passed by then popped, current_tag_ the one the packet belongs to.
+   */
+  void TrackSubmissions(u32 start, u32 end, u32 position);
+
+  /** A write of the write pointer with its tag (SetSubmissionTags). */
+  struct Submission {
+    u32 write_index;
+    u64 tag;
+  };
+  std::atomic<bool> submission_tags_{false};
+  /**
+   * Added by the submitting thread (UpdateWritePointer, before it stores the write pointer); taken
+   * by the command processor at the start of each run of the ring buffer.
+   */
+  std::mutex submissions_mutex_;
+  std::vector<Submission> submissions_;
+  /**
+   * The command processor thread's: the submissions taken and not yet passed, the tag of the one
+   * whose packets it executes, the tag and write pointer of the last one it passed.
+   */
+  std::deque<Submission> pending_submissions_;
+  u64 current_tag_ = kSignalTagUnknown;
+  u64 passed_tag_ = kSignalTagUnknown;
+  u32 passed_index_ = UINT32_MAX;
+
   xenos::reg::DC_LUT_30_COLOR gamma_ramp_256_entry_table_[256] = {};
   xenos::reg::DC_LUT_PWL_DATA gamma_ramp_pwl_rgb_[128][3] = {};
   u32 gamma_ramp_rw_component_ = 0;
