@@ -126,9 +126,17 @@ bool XMAContext::Work() {
     }
   }
 
+  // Read == write is a full buffer only if this pass wrote into it; a buffer the guest has drained
+  // and that got nothing (no input left) is empty and stays valid. Marked invalid, it reads as
+  // full: FMOD (Guitar Hero: Aerosmith) then took the same stale frame again every mix, through to
+  // the sound's declared length, instead of seeing the end of its data, so each loop of a streamed
+  // sound ended in about 80 ms of its last frame repeated.
+  const bool wrote = output_rb.GetWriteOffset() !=
+                         initial_data.output_buffer_write_offset * kOutputBytesPerBlock ||
+                     remaining_subframe_blocks_in_output_buffer_ <= 0;
   data.output_buffer_write_offset = output_rb.GetWriteOffset() / kOutputBytesPerBlock;
 
-  if (output_rb.IsEmpty()) {
+  if (output_rb.IsEmpty() && wrote) {
     data.output_buffer_valid = 0;
   }
 
@@ -274,21 +282,40 @@ const u8* XMAContext::GetNextPacket(XMA_CONTEXT_DATA* data, u32 next_packet_inde
     REXAPU_FAIL(nullptr, "XMAContext {}: Buffer marked valid but has null pointer!", GetID());
   }
 
-  return GetAddressSpace()->TranslatePhysical(next_buffer_address);
+  // In a multichannel file each stream's packets are interleaved with the other streams' ones, and
+  // a packet's skip count is how many packets of the others follow it. A skip that runs past the
+  // end of this buffer continues into the next one: the stream's next packet is that many packets
+  // into it, not its first packet (which belongs to another stream when several contexts share the
+  // buffers).
+  const u32 packets_into_next = next_packet_index - current_input_packet_count;
+  if (packets_into_next >= data->GetInputBufferPacketCount(next_buffer_index)) {
+    return nullptr;
+  }
+  return GetAddressSpace()->TranslatePhysical(next_buffer_address) +
+         size_t{packets_into_next} * kBytesPerPacket;
 }
 
 u32 XMAContext::GetNextPacketReadOffset(u8* buffer, u32 next_packet_index,
-                                        u32 current_input_packet_count) {
+                                        u32 current_input_packet_count, u32* packets_past_end) {
   while (next_packet_index < current_input_packet_count) {
     u8* next_packet = buffer + size_t{next_packet_index} * kBytesPerPacket;
     const u32 packet_frame_offset = xma::GetPacketFrameOffset(next_packet);
 
     if (packet_frame_offset <= kMaxFrameSizeInBits) {
+      if (packets_past_end) {
+        *packets_past_end = 0;
+      }
       return (next_packet_index * kBitsPerPacket) + packet_frame_offset;
     }
-    next_packet_index++;
+    // No frame starts in this packet: the stream continues after the other streams' packets.
+    const u8 skip_count = xma::GetPacketSkipCount(next_packet);
+    next_packet_index += (skip_count == 0xFF ? 0 : skip_count) + 1;
   }
 
+  // The stream's next packet is in the next buffer, this many packets into it (see GetNextPacket).
+  if (packets_past_end) {
+    *packets_past_end = next_packet_index - current_input_packet_count;
+  }
   return kBitsPerPacketHeader;
 }
 
@@ -329,6 +356,19 @@ PacketFrame XMAContext::GetPacketInfo(u8* packet, u32 frame_offset) {
 
   while (true) {
     if (stream.GetBitsRemaining() < kBitsPerFrameHeader) {
+      // A frame starts here (the packet's first frame offset, or the previous frame's last bit said
+      // another follows) but its 15-bit length runs into the next packet. XMA2 packets count it in
+      // their header (below); XMA1 packets (Guitar Hero: Aerosmith's FMOD) have no frame count.
+      // Left out, the frame before it was taken for the packet's last and the decoder went on at
+      // the next packet's first frame, dropping this one: a frame in a few hundred, so a song's
+      // stems drifted apart. Counted, it is decoded through the split header path in Decode.
+      if (stream.GetBitsRemaining() > 0) {
+        if (stream.GetOffsetBits() == frame_offset) {
+          packet_info.current_frame = packet_info.frame_count;
+          packet_info.current_frame_size = 0;
+        }
+        packet_info.frame_count++;
+      }
       break;
     }
 
@@ -671,19 +711,25 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
     return;
   }
 
-  u32 next_input_offset =
-      GetNextPacketReadOffset(current_input_buffer, next_packet_index, current_input_packet_count);
+  u32 packets_past_end = 0;
+  u32 next_input_offset = GetNextPacketReadOffset(current_input_buffer, next_packet_index,
+                                                  current_input_packet_count, &packets_past_end);
 
   if (next_input_offset == kBitsPerPacketHeader) {
     SwapInputBuffer(data);
     if (data->IsAnyInputBufferValid()) {
-      next_input_offset = xma::GetPacketFrameOffset(
-          GetAddressSpace()->TranslatePhysical(data->GetCurrentInputBufferAddress()));
+      // The stream goes on that many packets into the new buffer (see GetNextPacket).
+      const u32 first_packet =
+          packets_past_end < data->GetCurrentInputBufferPacketCount() ? packets_past_end : 0;
+      const u32 frame_offset = xma::GetPacketFrameOffset(
+          GetAddressSpace()->TranslatePhysical(data->GetCurrentInputBufferAddress()) +
+          size_t{first_packet} * kBytesPerPacket);
 
-      if (next_input_offset > kMaxFrameSizeInBits) {
+      if (frame_offset > kMaxFrameSizeInBits) {
         SwapInputBuffer(data);
         return;
       }
+      next_input_offset = first_packet * kBitsPerPacket + frame_offset;
     }
   }
   data->input_buffer_read_offset = next_input_offset;

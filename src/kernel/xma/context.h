@@ -244,7 +244,15 @@ class XMAContext {
   u32 GetAmountOfBitsToRead(u32 remaining_stream_bits, u32 frame_size);
   const u8* GetNextPacket(XMA_CONTEXT_DATA* data, u32 next_packet_index,
                           u32 current_input_packet_count) const;
-  u32 GetNextPacketReadOffset(u8* buffer, u32 next_packet_index, u32 current_input_packet_count);
+  /**
+   * Returns the read offset, in bits, of the next frame in the current buffer from a packet on, or
+   * kBitsPerPacketHeader when the stream's next frame is in the next buffer.
+   *
+   * @param packets_past_end Set to how many packets into the next buffer the stream's next packet
+   *        is (a skip count that runs past this buffer's end), 0 when it is in this one.
+   */
+  u32 GetNextPacketReadOffset(u8* buffer, u32 next_packet_index, u32 current_input_packet_count,
+                              u32* packets_past_end = nullptr);
   u8* GetCurrentInputBuffer(XMA_CONTEXT_DATA* data) const;
 
   /**
