@@ -2240,9 +2240,15 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   u32 normalized_color_mask =
       pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
                    : 0;
+  bool draw_done_as_clear = false;
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
-                                    normalized_color_mask, *vertex_shader, pixel_shader)) {
+                                    normalized_color_mask, *vertex_shader, pixel_shader,
+                                    &draw_done_as_clear)) {
     return false;
+  }
+  if (draw_done_as_clear) {
+    // Written as clears of the render targets owning the EDRAM, nothing to draw.
+    return true;
   }
 
   // Translation precedes the pipeline, which needs the used textures and render target formats.

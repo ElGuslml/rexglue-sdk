@@ -3625,9 +3625,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   texture_cache_->RequestTextures(used_texture_mask);
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
+  bool draw_done_as_clear = false;
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
-                                    normalized_color_mask, *vertex_shader, pixel_shader)) {
+                                    normalized_color_mask, *vertex_shader, pixel_shader,
+                                    &draw_done_as_clear)) {
     return draw_fail("render_target_update");
+  }
+  if (draw_done_as_clear) {
+    // Written as clears of the render targets owning the EDRAM, nothing to draw.
+    return true;
   }
 
   // The pipeline needs the render target cache render pass and translates the shaders.

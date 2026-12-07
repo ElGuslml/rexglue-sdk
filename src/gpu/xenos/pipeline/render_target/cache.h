@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -131,14 +132,17 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param normalized_depth_control Depth control with the register normalization applied.
    * @param normalized_color_mask Color write mask, 4 bits per render target.
    * @param vertex_shader Vertex shader of the draw, used to estimate the extent.
-   * @param pixel_shader Pixel shader of the draw, null without one; only used to find out whether
-   * the draw replaces every sample of the render targets it covers.
+   * @param pixel_shader Pixel shader of the draw, null without one; used to find out whether the
+   * draw replaces every sample of the render targets it covers, and what it writes.
+   * @param draw_done_as_clear_out If given, the draw may be performed entirely here as clears of
+   * the host render targets that own the EDRAM it covers (gpu.xenos.render_target_draw_clears); it
+   * is then set to true and the caller must not draw.
    * @return False when a required render target could not be created or the surface is unsupported.
    */
   virtual bool Update(bool is_rasterization_done,
                       xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                       u32 normalized_color_mask, const Shader& vertex_shader,
-                      const Shader* pixel_shader);
+                      const Shader* pixel_shader, bool* draw_done_as_clear_out = nullptr);
 
   /**
    * Returns a mask where bit 0 is set when a depth render target is bound on the host and bits 1
@@ -576,6 +580,30 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                        xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                        u32 normalized_color_mask, const Shader* pixel_shader) const;
   /**
+   * Performs a draw that writes constant values to every sample of the coverage rectangle of all
+   * its used render targets as writes of those values into the host render targets that own that
+   * EDRAM, without changing the ownership (so no transfers are needed in either direction).
+   *
+   * @param rt_keys Keys of the used render targets, indexed by their bit.
+   * @param coverage Covered rectangle in pixels of the draw's surface configuration.
+   * @return False, having done nothing, when the values aren't constant or the EDRAM region can't
+   * be expressed as rectangles of the current owners.
+   */
+  bool TryDrawAsClear(u32 depth_and_color_rts_used_bits, const RenderTargetKey* rt_keys,
+                      const Transfer::Rectangle& coverage, const std::optional<f32>& constant_z,
+                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                      const Shader& vertex_shader, const Shader* pixel_shader);
+  /**
+   * Writes a guest-packed value to every sample of a rectangle of a host render target.
+   *
+   * @param rectangle The rectangle in unscaled pixels.
+   * @param guest_value Depth in bits 8:31 and stencil in 0:7, or the color in the render target's
+   * format, 32 or 64 bits.
+   */
+  virtual void ClearHostRenderTargetRectangle(RenderTarget* render_target,
+                                              const Transfer::Rectangle& rectangle,
+                                              u64 guest_value) = 0;
+  /**
    * Updates ownership_ranges_ and adds the transfers needed for the change to transfers_append_out
    * when it is not null.
    *
@@ -598,6 +626,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * represented by empty render target keys.
    */
   std::map<u32, OwnershipRange> ownership_ranges_;
+
+  /** Scratch of TryDrawAsClear: a render target, a rectangle and a value per clear. */
+  struct DrawClearScratch {
+    RenderTarget* render_target;
+    Transfer::Rectangle rectangle;
+    u64 value;
+  };
+  std::vector<DrawClearScratch> draw_clear_scratch_;
 
   /**
    * Render targets of the last successful update draw. Index 0 is depth, colors start from 1.

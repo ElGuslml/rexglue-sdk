@@ -61,8 +61,12 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   Path GetPath() const override { return path_; }
 
   bool Update(bool is_rasterization_done, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-              u32 normalized_color_mask, const Shader& vertex_shader,
-              const Shader* pixel_shader) override;
+              u32 normalized_color_mask, const Shader& vertex_shader, const Shader* pixel_shader,
+              bool* draw_done_as_clear_out = nullptr) override;
+
+  void ClearHostRenderTargetRectangle(RenderTarget* render_target,
+                                      const Transfer::Rectangle& rectangle,
+                                      u64 guest_value) override;
 
   void InvalidateCommandListRenderTargets() {
     are_current_command_list_render_targets_valid_ = false;

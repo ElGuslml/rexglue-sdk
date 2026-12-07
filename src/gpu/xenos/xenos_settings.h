@@ -106,6 +106,12 @@ class XenosSettings : public SettingOwner {
               "Don't copy the previous contents of an EDRAM range into a render target when the "
               "draw replaces every sample of it (clears done with a full-screen triangle or "
               "rectangle, often with another MSAA / pitch than the scene)");
+  REX_SETTING(bool, render_target_draw_clears, false,
+              "Perform a draw that writes constant values to every sample of a rectangle of its "
+              "render targets (a clear done with a full-screen triangle, rectangle or quad, "
+              "often with another MSAA / pitch than the scene) as a clear of the host render "
+              "targets that hold that EDRAM, so that nothing has to be copied into an alias "
+              "render target and back");
   REX_SETTING(bool, depth_clamp, false,
               "Never clip primitives against the near and far planes; clamp depth to the viewport "
               "range instead. Xenos appears to behave this way: Ghost Recon Advanced Warfighter "

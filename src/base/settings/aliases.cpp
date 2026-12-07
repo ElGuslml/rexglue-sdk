@@ -246,6 +246,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"gpu_depth_clamp", "gpu.xenos.depth_clamp"},
     {"render_target_skip_transfers_on_overwrite",
      "gpu.xenos.render_target_skip_transfers_on_overwrite"},
+    {"render_target_draw_clears", "gpu.xenos.render_target_draw_clears"},
     {"audio_callback_min_interval_us", "apu.callback_min_interval_us"},
     {"gamepad_subtype", "hid.gamepad_subtype"},
 };

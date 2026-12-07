@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <optional>
 
 #include "gpu/xenos/pipeline/shader/interpreter.h"
@@ -48,18 +49,43 @@ class DrawExtentEstimator {
    */
   u32 EstimateMaxY(bool try_to_estimate_vertex_max_y, const Shader& vertex_shader);
 
+  struct CoverageRectangle {
+    u32 x;
+    u32 y;
+    u32 width;
+    u32 height;
+  };
   /**
-   * Returns how many rows from the top of the render target the draw certainly covers.
+   * Finds a rectangle of pixels the draw certainly covers.
    *
    * If the draw is a single convex primitive (a triangle or a rectangle with 3 indices, or a convex
-   * quad as a strip, fan or quad list with 4), the largest height (up to max_height) such that
-   * every sample of the pixels [0, width) x [0, height) of the render target is covered,
-   * considering the scissor, the viewport, clipping and vertex killing: only the geometry, not the
-   * pixel shader or the output state. Conservative: 0 whenever coverage cannot be proven.
+   * quad as a strip, fan or quad list with 4), a rectangle of pixels within [0, width) x [0,
+   * height) of the render target whose every sample is covered, considering the scissor, the
+   * viewport, clipping and vertex killing: only the geometry, not the pixel shader or the output
+   * state. The primitive itself if it is an axis-aligned rectangle, otherwise the widest band from
+   * the top of the scissor.
    *
    * @param vertex_shader Vertex shader with analyzed ucode.
+   * @param constant_z_out Receives the screen-space depth if all vertices have the same one.
+   * @return False whenever coverage cannot be proven.
    */
-  u32 GetFullCoverageHeight(const Shader& vertex_shader, u32 width, u32 max_height);
+  bool GetCoverageRectangle(const Shader& vertex_shader, u32 width, u32 height,
+                            CoverageRectangle& rectangle_out, std::optional<f32>& constant_z_out);
+
+  /**
+   * Runs a pixel shader whose color outputs don't depend on the pixel on the CPU.
+   *
+   * Possible without the position, texture fetches or discarding, and with only interpolators the
+   * last GetCoverageRectangle found equal in every vertex; it runs with the current constants and
+   * those interpolators.
+   *
+   * @param pixel_shader Pixel shader with analyzed ucode.
+   * @param colors_out Receives the colors written, colors_out[i] for color target i.
+   * @param written_mask_out Receives bit i set when all four components of target i were written.
+   * @return False when the outputs may depend on the pixel.
+   */
+  bool GetConstantPixelShaderOutputs(const Shader& pixel_shader, f32 colors_out[4][4],
+                                     u32& written_mask_out);
 
  private:
   class PositionYExportSink : public ShaderInterpreter::ExportSink {
@@ -94,17 +120,37 @@ class DrawExtentEstimator {
     void Reset() {
       position_mask_ = 0;
       vertex_kill_.reset();
+      std::memset(interpolator_masks_, 0, sizeof(interpolator_masks_));
     }
 
     /** Bits of the x, y, z and w components written. */
     u32 GetPositionMask() const { return position_mask_; }
     const f32* GetPosition() const { return position_; }
     const std::optional<u32>& GetVertexKill() const { return vertex_kill_; }
+    u32 GetInterpolatorMask(u32 index) const { return interpolator_masks_[index]; }
+    const f32* GetInterpolator(u32 index) const { return interpolators_[index]; }
 
    private:
     f32 position_[4] = {};
     u32 position_mask_ = 0;
     std::optional<u32> vertex_kill_;
+    f32 interpolators_[16][4] = {};
+    u32 interpolator_masks_[16] = {};
+  };
+
+  class ColorExportSink : public ShaderInterpreter::ExportSink {
+   public:
+    void Export(xenos::ucode::ExportRegister export_register, const f32* value,
+                u32 value_mask) override;
+
+    const f32* GetColor(u32 index) const { return colors_[index]; }
+    /** Bit i set when all four components of color target i were written. */
+    u32 GetWrittenMask() const { return written_mask_; }
+
+   private:
+    f32 colors_[4][4] = {};
+    u32 component_masks_[4] = {};
+    u32 written_mask_ = 0;
   };
 
   const xenos::RegisterFile& register_file_;
@@ -112,6 +158,13 @@ class DrawExtentEstimator {
   IPhysicalMemory& physical_memory_;
 
   ShaderInterpreter shader_interpreter_;
+
+  /**
+   * Interpolators the last GetCoverageRectangle found fully written and equal in every vertex, for
+   * GetConstantPixelShaderOutputs.
+   */
+  u32 constant_interpolator_mask_ = 0;
+  f32 constant_interpolators_[16][4] = {};
 };
 
 }  // namespace rex::gpu

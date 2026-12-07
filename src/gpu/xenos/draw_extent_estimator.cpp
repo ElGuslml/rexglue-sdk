@@ -291,17 +291,48 @@ void DrawExtentEstimator::PositionExportSink::Export(xenos::ucode::ExportRegiste
     if (value_mask & 0b0100) {
       vertex_kill_ = std::bit_cast<u32>(value[2]);
     }
+  } else if (export_register >= xenos::ucode::ExportRegister::kVSInterpolator0 &&
+             export_register <= xenos::ucode::ExportRegister::kVSInterpolator15) {
+    u32 index = static_cast<u32>(export_register) -
+                static_cast<u32>(xenos::ucode::ExportRegister::kVSInterpolator0);
+    for (u32 i = 0; i < 4; ++i) {
+      if (value_mask & (static_cast<u32>(1) << i)) {
+        interpolators_[index][i] = value[i];
+      }
+    }
+    interpolator_masks_[index] |= value_mask & 0b1111;
   }
 }
 
-u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 width,
-                                               u32 max_height) {
+void DrawExtentEstimator::ColorExportSink::Export(xenos::ucode::ExportRegister export_register,
+                                                  const f32* value, u32 value_mask) {
+  u32 index =
+      static_cast<u32>(export_register) - static_cast<u32>(xenos::ucode::ExportRegister::kPSColor0);
+  if (index >= 4) {
+    return;
+  }
+  for (u32 i = 0; i < 4; ++i) {
+    if (value_mask & (static_cast<u32>(1) << i)) {
+      colors_[index][i] = value[i];
+    }
+  }
+  component_masks_[index] |= value_mask & 0b1111;
+  if (component_masks_[index] == 0b1111) {
+    written_mask_ |= static_cast<u32>(1) << index;
+  }
+}
+
+bool DrawExtentEstimator::GetCoverageRectangle(const Shader& vertex_shader, u32 width, u32 height,
+                                               CoverageRectangle& rectangle_out,
+                                               std::optional<f32>& constant_z_out) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = register_file_;
 
-  if (!width || !max_height) {
-    return 0;
+  constant_z_out.reset();
+  constant_interpolator_mask_ = 0;
+  if (!width || !height) {
+    return false;
   }
 
   // One triangle, rectangle or quad, with indices from memory or generated.
@@ -314,63 +345,63 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
     if (!is_rectangle && prim_type != xenos::PrimitiveType::kTriangleList &&
         prim_type != xenos::PrimitiveType::kTriangleStrip &&
         prim_type != xenos::PrimitiveType::kTriangleFan) {
-      return 0;
+      return false;
     }
   } else if (vertex_count == 4) {
     if (prim_type != xenos::PrimitiveType::kTriangleStrip &&
         prim_type != xenos::PrimitiveType::kTriangleFan &&
         prim_type != xenos::PrimitiveType::kQuadList) {
-      return 0;
+      return false;
     }
   } else {
-    return 0;
+    return false;
   }
   if (vgt_draw_initiator.source_select != xenos::SourceSelect::kDMA &&
       vgt_draw_initiator.source_select != xenos::SourceSelect::kAutoIndex) {
-    return 0;
+    return false;
   }
   if (xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, prim_type) &&
       regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
           xenos::VGTOutputPath::kTessellationEnable) {
-    return 0;
+    return false;
   }
   REX_ASSERT(vertex_shader.GetType() == xenos::ShaderType::kVertex);
   REX_ASSERT(vertex_shader.IsUcodeAnalyzed());
   if (!ShaderInterpreter::CanInterpretShader(vertex_shader)) {
-    return 0;
+    return false;
   }
 
-  // The scissor limits the height, and must contain the width (not clamped to the surface pitch:
-  // the width may be the EDRAM tile-aligned one, slightly larger than the pitch).
+  // The rectangle that can be covered at all: the render target, the scissor (not clamped to the
+  // surface pitch: the width may be the EDRAM tile-aligned one, slightly larger than the pitch),
+  // and the viewport when clipping is on.
   draw_state::Scissor scissor;
   draw_state::GetScissor(regs, scissor, false);
-  if (scissor.offset[0] || scissor.offset[1] || scissor.extent[0] < width) {
-    return 0;
-  }
-  max_height = std::min(max_height, scissor.extent[1]);
-  if (!max_height) {
-    return 0;
-  }
+  f64 clip_left = static_cast<f64>(scissor.offset[0]);
+  f64 clip_top = static_cast<f64>(scissor.offset[1]);
+  f64 clip_right =
+      std::min(static_cast<f64>(scissor.offset[0] + scissor.extent[0]), static_cast<f64>(width));
+  f64 clip_bottom =
+      std::min(static_cast<f64>(scissor.offset[1] + scissor.extent[1]), static_cast<f64>(height));
 
   // Culling and polygon mode can leave the primitive undrawn or drawn as lines or points.
   auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
   if (!is_rectangle) {
     if (pa_su_sc_mode_cntl.cull_front || pa_su_sc_mode_cntl.cull_back) {
-      return 0;
+      return false;
     }
     if (pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode &&
         (pa_su_sc_mode_cntl.polymode_front_ptype != xenos::PolygonType::kTriangles ||
          pa_su_sc_mode_cntl.polymode_back_ptype != xenos::PolygonType::kTriangles)) {
-      return 0;
+      return false;
     }
   }
 
-  // With clipping, only what's inside the viewport and the depth range is drawn: the viewport must
-  // contain the rectangle and each vertex's depth is checked; no user clip planes.
+  // With clipping, only what's inside the viewport and the depth range is drawn; no user clip
+  // planes.
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
   bool clipping = !pa_cl_clip_cntl.clip_disable;
   if (pa_cl_clip_cntl.value & 0b111111) {
-    return 0;
+    return false;
   }
   auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
   f32 viewport_x_scale =
@@ -383,22 +414,27 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
   f32 viewport_y_offset = pa_cl_vte_cntl.vport_y_offset_ena
                               ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_YOFFSET)
                               : 0.0f;
+  f32 viewport_z_scale =
+      pa_cl_vte_cntl.vport_z_scale_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_ZSCALE) : 1.0f;
+  f32 viewport_z_offset = pa_cl_vte_cntl.vport_z_offset_ena
+                              ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_ZOFFSET)
+                              : 0.0f;
   if (clipping) {
     if (pa_cl_vte_cntl.vtx_xy_fmt) {
-      return 0;
+      return false;
     }
-    // Normalized device coordinates -1...1 must map to at least 0...width, and the viewport limits
-    // the height.
-    if (!(viewport_x_offset - std::fabs(viewport_x_scale) <= 0.0f &&
-          viewport_x_offset + std::fabs(viewport_x_scale) >= static_cast<f32>(width) &&
-          viewport_y_offset - std::fabs(viewport_y_scale) <= 0.0f)) {
-      return 0;
-    }
-    f32 viewport_bottom = viewport_y_offset + std::fabs(viewport_y_scale);
-    if (!(viewport_bottom >= 1.0f)) {
-      return 0;
-    }
-    max_height = std::min(max_height, static_cast<u32>(std::min(viewport_bottom, 65536.0f)));
+    // Normalized device coordinates -1...1 map to the viewport rectangle.
+    clip_left =
+        std::max(clip_left, static_cast<f64>(viewport_x_offset - std::fabs(viewport_x_scale)));
+    clip_right =
+        std::min(clip_right, static_cast<f64>(viewport_x_offset + std::fabs(viewport_x_scale)));
+    clip_top =
+        std::max(clip_top, static_cast<f64>(viewport_y_offset - std::fabs(viewport_y_scale)));
+    clip_bottom =
+        std::min(clip_bottom, static_cast<f64>(viewport_y_offset + std::fabs(viewport_y_scale)));
+  }
+  if (!(clip_right > clip_left && clip_bottom > clip_top)) {
+    return false;
   }
   f32 vertex_x_offset = 0.0f, vertex_y_offset = 0.0f;
   if (pa_su_sc_mode_cntl.vtx_window_offset_enable) {
@@ -437,7 +473,7 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
     }
     index_buffer = GetPhysicalToEndForRead(physical_memory_, index_buffer_base);
     if (!index_buffer) {
-      return 0;
+      return false;
     }
   }
   u32 reset_index = regs.Get<xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX>().reset_indx;
@@ -445,8 +481,10 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
   u32 min_index = regs.Get<xenos::reg::VGT_MIN_VTX_INDX>().min_indx;
   u32 max_index = regs.Get<xenos::reg::VGT_MAX_VTX_INDX>().max_indx;
 
-  // The vertex shader run for the vertices, giving their screen-space positions.
+  // The vertex shader run for the vertices, giving their screen-space positions and depths.
   f64 vertices[4][2];
+  bool z_constant = true;
+  f32 z_value = 0.0f;
   shader_interpreter_.SetShader(vertex_shader);
   PositionExportSink position_export_sink;
   shader_interpreter_.SetExportSink(&position_export_sink);
@@ -483,6 +521,22 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
       vertices_ok = false;
       break;
     }
+    // Interpolators written entirely and equal in every vertex are constant across the primitive.
+    for (u32 j = 0; j < 16; ++j) {
+      bool written = position_export_sink.GetInterpolatorMask(j) == 0b1111;
+      if (i == 0) {
+        if (written) {
+          constant_interpolator_mask_ |= static_cast<u32>(1) << j;
+          std::memcpy(constant_interpolators_[j], position_export_sink.GetInterpolator(j),
+                      sizeof(f32) * 4);
+        }
+      } else if ((constant_interpolator_mask_ & (static_cast<u32>(1) << j)) &&
+                 (!written ||
+                  std::memcmp(constant_interpolators_[j], position_export_sink.GetInterpolator(j),
+                              sizeof(f32) * 4) != 0)) {
+        constant_interpolator_mask_ &= ~(static_cast<u32>(1) << j);
+      }
+    }
     u32 position_mask = position_export_sink.GetPositionMask();
     const f32* position = position_export_sink.GetPosition();
     if ((position_mask & 0b0011) != 0b0011) {
@@ -490,8 +544,9 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
       break;
     }
     f32 x = position[0], y = position[1];
+    bool w_positive = (position_mask & 0b1000) && position[3] > 0.0f;
     if (!pa_cl_vte_cntl.vtx_xy_fmt) {
-      if (!(position_mask & 0b1000) || !(position[3] > 0.0f)) {
+      if (!w_positive) {
         // At or behind the eye: no coverage can be proven.
         vertices_ok = false;
         break;
@@ -499,16 +554,33 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
       x /= position[3];
       y /= position[3];
     }
+    // The depth: needed for clipping, and reported if constant across the vertices.
+    bool z_known = false;
+    f32 z = 0.0f;
+    if (position_mask & 0b0100) {
+      if (pa_cl_vte_cntl.vtx_z_fmt) {
+        z = position[2];
+        z_known = true;
+      } else if (w_positive) {
+        z = position[2] / position[3];
+        z_known = true;
+      }
+    }
     if (clipping) {
-      if (!(position_mask & 0b0100)) {
+      if (!z_known || !(z >= (pa_cl_clip_cntl.dx_clip_space_def ? 0.0f : -1.0f) && z <= 1.0f)) {
         vertices_ok = false;
         break;
       }
-      f32 z = pa_cl_vte_cntl.vtx_z_fmt ? position[2] : position[2] / position[3];
-      if (!(z >= (pa_cl_clip_cntl.dx_clip_space_def ? 0.0f : -1.0f) && z <= 1.0f)) {
-        vertices_ok = false;
-        break;
+    }
+    if (z_known) {
+      z = z * viewport_z_scale + viewport_z_offset;
+      if (i == 0) {
+        z_value = z;
+      } else if (z != z_value) {
+        z_constant = false;
       }
+    } else {
+      z_constant = false;
     }
     x = x * viewport_x_scale + viewport_x_offset + vertex_x_offset;
     y = y * viewport_y_scale + viewport_y_offset + vertex_y_offset;
@@ -521,7 +593,8 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
   }
   shader_interpreter_.SetExportSink(nullptr);
   if (!vertices_ok) {
-    return 0;
+    constant_interpolator_mask_ = 0;
+    return false;
   }
 
   // The polygon: the triangle; for a rectangle, the parallelogram completed by mirroring the vertex
@@ -568,47 +641,127 @@ u32 DrawExtentEstimator::GetFullCoverageHeight(const Shader& vertex_shader, u32 
     }
     if (!(cross_min >= 0.0 || cross_max <= 0.0)) {
       // Concave or self-intersecting (or NaN).
-      return 0;
+      return false;
     }
   }
 
-  // The convex polygon contains the rectangle [0, width] x [0, height] if it contains its four
-  // corners (and isn't degenerate). Sample positions are strictly inside the pixel rectangle, so
-  // the corners being on the polygon's edges is fine regardless of the fill rules. For each edge (a
-  // half-plane), the top corners (x, 0) must be inside, and the bottom corners (x, height) give a
-  // linear bound on the height.
   f64 area2 = 0.0;
+  bool axis_aligned = vertex_count == 4;
   for (u32 i = 0; i < vertex_count; ++i) {
     const f64* p0 = vertices[i];
     const f64* p1 = vertices[(i + 1) % vertex_count];
     area2 += p0[0] * p1[1] - p1[0] * p0[1];
+    if (p1[0] != p0[0] && p1[1] != p0[1]) {
+      axis_aligned = false;
+    }
   }
   if (!(std::fabs(area2) > 0.0)) {
-    return 0;
+    return false;
   }
-  f64 orientation = area2 > 0.0 ? 1.0 : -1.0;
-  f64 height = static_cast<f64>(max_height);
-  const f64 corner_xs[2] = {0.0, static_cast<f64>(width)};
-  for (u32 i = 0; i < vertex_count; ++i) {
-    const f64* p0 = vertices[i];
-    const f64* p1 = vertices[(i + 1) % vertex_count];
-    f64 ex = p1[0] - p0[0], ey = p1[1] - p0[1];
-    for (f64 corner_x : corner_xs) {
-      // Inside if (ex * (y - p0.y) - ey * (x - p0.x)) * orientation >= 0, or a * y + b >= 0.
-      f64 a = ex * orientation;
-      f64 b = (-ex * p0[1] - ey * (corner_x - p0[0])) * orientation;
-      if (!(b >= 0.0)) {
-        return 0;
-      }
-      if (a < 0.0) {
-        height = std::min(height, -b / a);
+
+  // Sample positions are strictly inside the pixel squares, so a closed convex polygon containing
+  // the corners of a rectangle of pixels covers all their samples regardless of the fill rules.
+  f64 covered_left, covered_top, covered_right, covered_bottom;
+  if (axis_aligned) {
+    // The rectangle itself, within the clip rectangle.
+    covered_left = covered_right = vertices[0][0];
+    covered_top = covered_bottom = vertices[0][1];
+    for (u32 i = 1; i < vertex_count; ++i) {
+      covered_left = std::min(covered_left, vertices[i][0]);
+      covered_right = std::max(covered_right, vertices[i][0]);
+      covered_top = std::min(covered_top, vertices[i][1]);
+      covered_bottom = std::max(covered_bottom, vertices[i][1]);
+    }
+    covered_left = std::max(covered_left, clip_left);
+    covered_top = std::max(covered_top, clip_top);
+    covered_right = std::min(covered_right, clip_right);
+    covered_bottom = std::min(covered_bottom, clip_bottom);
+  } else {
+    // The band from the top of the clip rectangle at its full width: for each edge (a half-plane),
+    // the top corners must be inside, and the bottom corners give a linear bound on the bottom.
+    f64 orientation = area2 > 0.0 ? 1.0 : -1.0;
+    covered_left = clip_left;
+    covered_right = clip_right;
+    covered_top = clip_top;
+    covered_bottom = clip_bottom;
+    const f64 corner_xs[2] = {clip_left, clip_right};
+    for (u32 i = 0; i < vertex_count; ++i) {
+      const f64* p0 = vertices[i];
+      const f64* p1 = vertices[(i + 1) % vertex_count];
+      f64 ex = p1[0] - p0[0], ey = p1[1] - p0[1];
+      for (f64 corner_x : corner_xs) {
+        // Inside if (ex * (y - p0.y) - ey * (x - p0.x)) * orientation >= 0, or a * y + b >= 0.
+        f64 a = ex * orientation;
+        f64 b = (-ex * p0[1] - ey * (corner_x - p0[0])) * orientation;
+        if (!(a * covered_top + b >= 0.0)) {
+          return false;
+        }
+        if (a < 0.0) {
+          covered_bottom = std::min(covered_bottom, -b / a);
+        }
       }
     }
   }
-  if (!(height >= 1.0)) {
-    return 0;
+  if (!std::isfinite(covered_left) || !std::isfinite(covered_top) ||
+      !std::isfinite(covered_right) || !std::isfinite(covered_bottom)) {
+    return false;
   }
-  return static_cast<u32>(std::floor(height));
+  // A pixel is covered if its whole square is: the first fully inside column and row, and the last.
+  f64 left = std::ceil(covered_left), top = std::ceil(covered_top);
+  f64 right = std::floor(covered_right), bottom = std::floor(covered_bottom);
+  if (!(right > left && bottom > top && left >= 0.0 && top >= 0.0 &&
+        right <= static_cast<f64>(width) && bottom <= static_cast<f64>(height))) {
+    return false;
+  }
+  rectangle_out.x = static_cast<u32>(left);
+  rectangle_out.y = static_cast<u32>(top);
+  rectangle_out.width = static_cast<u32>(right - left);
+  rectangle_out.height = static_cast<u32>(bottom - top);
+  if (z_constant) {
+    constant_z_out = z_value;
+  }
+  return true;
+}
+
+bool DrawExtentEstimator::GetConstantPixelShaderOutputs(const Shader& pixel_shader,
+                                                        f32 colors_out[4][4],
+                                                        u32& written_mask_out) {
+  REX_PROFILE_SCOPE("gpu");
+
+  const xenos::RegisterFile& regs = register_file_;
+
+  written_mask_out = 0;
+  REX_ASSERT(pixel_shader.GetType() == xenos::ShaderType::kPixel);
+  REX_ASSERT(pixel_shader.IsUcodeAnalyzed());
+  if (!ShaderInterpreter::CanInterpretShader(pixel_shader) || pixel_shader.DoesKillPixels() ||
+      pixel_shader.GetMemExportEMWritten()) {
+    return false;
+  }
+  // Nothing varying from the rasterizer may be read: only interpolators that are constant across
+  // the primitive, which go to the input registers of the same index.
+  u32 param_gen_pos = UINT32_MAX;
+  u32 interpolator_mask =
+      pixel_shader.GetInterpolatorInputMask(regs.Get<xenos::reg::SQ_PROGRAM_CNTL>(),
+                                            regs.Get<xenos::reg::SQ_CONTEXT_MISC>(), param_gen_pos);
+  if ((interpolator_mask & ~constant_interpolator_mask_) || param_gen_pos != UINT32_MAX) {
+    return false;
+  }
+  shader_interpreter_.SetShader(pixel_shader);
+  f32* temp_registers = shader_interpreter_.GetTempRegisters();
+  for (u32 i = 0; i < 16; ++i) {
+    if (interpolator_mask & (static_cast<u32>(1) << i)) {
+      std::memcpy(temp_registers + i * 4, constant_interpolators_[i], sizeof(f32) * 4);
+    }
+  }
+  ColorExportSink color_export_sink;
+  shader_interpreter_.SetExportSink(&color_export_sink);
+  shader_interpreter_.Execute();
+  shader_interpreter_.SetExportSink(nullptr);
+  for (u32 i = 0; i < 4; ++i) {
+    std::memcpy(colors_out[i], color_export_sink.GetColor(i), sizeof(f32) * 4);
+  }
+  written_mask_out = color_export_sink.GetWrittenMask();
+  return true;
 }
 
 }  // namespace rex::gpu
