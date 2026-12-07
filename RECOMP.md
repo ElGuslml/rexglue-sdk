@@ -1,0 +1,186 @@
+# The `feat/sdk-0.13` branch
+
+This branch is the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) at **v0.13.1** (`0834472e`, 2026-12-05) with the
+changes that Gustavo Garcia's recompilation projects need, one commit each. It replaces the `recomp` branch (upstream's
+nightly of 2026-10-02, `bd833a2`, and 139 changes; its last commit for the games was `78169ba`, plus `ecaea82`), which the
+games keep until each one moves.
+
+The changes are brought over one by one in the old branch's order: dropped where upstream already does the same thing,
+rewritten where the code moved, ported as they were otherwise. The table below keeps the old branch's numbers so that the
+games' notes and NativeXRenderer's decisions still point at the right row. A change ported here becomes a commit of this
+branch with the old commit's message brought up to date.
+
+The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.13`).
+
+## What upstream changed that the games see
+
+- **The app**: `rex::app::TitleApp` and `REX_TITLE_APP` replace `ReXApp`; the SDK is a set of modules (DLLs on Windows)
+  that a project selects; the GPU, audio, input and UI drivers are chosen by settings (`gpu.driver = d3d12 | vulkan |
+  null`).
+- **The settings**: `REX_SETTING` in classes that own them, with scoped names (`gpu.xenos.readback_resolve`,
+  `apu.max_queued_frames`) and layers (default, title, file, environment, command line, runtime, lock). The cvars and
+  their flat names are gone; `REX_SETTINGS().AddAlias` keeps an old name working.
+- **The build**: `rexglue_project(<name>)` in the game's CMakeLists.txt instead of `generated/rexglue.cmake`; the game's
+  code in an OBJECT library set up with `rexglue_setup_host_library`.
+- **Upstream already does**: the masked FP control word, `vpkd3d128`, the idle timers and repaints, the asynchronous
+  pipelines without a frame wait, the type-0 register ranges, the GPU driver setting, `XGetLanguage` from
+  `kernel.user_language`, the profile in UTF-8, controllers read on several threads, the active device and its pad type,
+  the guest object's dereference, STFS under a lock, the Vision camera's exports, overlapped socket calls, the guest
+  clock, the audio's volume to 200 %, config files in a folder whose name is not ASCII, the kernel's object references
+  and APCs.
+
+## States
+
+- **upstream**: v0.13.1 does it; nothing here.
+- **ported**: a commit of this branch.
+- **pending**: not brought over yet.
+- **dropped**: left out on purpose (the reason in the row).
+
+## The changes
+
+| # | Old commit | State | Change |
+|---|---|---|---|
+| 1 | `a636b43b` | upstream | ppc: keep host FP exceptions masked when updating the FPSCR |
+| 2 | `0026e6e2` | pending | memory: invalidate GPU copies of newly allocated physical memory |
+| 3 | `27d2e5d8` | upstream | codegen: fix vpkd3d128 losing the sign when vD aliases vB |
+| 4 | `572b2047` | pending | gpu: gpu_depth_clamp, clamp depth instead of clipping in Z |
+| 6 | `bd200032` | upstream | ui: gpu_backend cvar to choose the GPU plugin backend |
+| 7 | `452896a0` | upstream | xam: XGetLanguage honors user_language |
+| 8 | `72df9ed9` | upstream | core, ui: stop burning CPU while there is no work |
+| 9 | `b8917789` | upstream | gpu/d3d12: gpu_async_pipelines_no_frame_wait |
+| 10 | `de3a453a` | upstream | gpu: only look up register info for writes when the debug log is on |
+| 11 | `c2856d12` | pending | gpu/d3d12: copy runs of used float constants with one memcpy each |
+| 12 | `ba271545` | pending | gpu: store side-effect-free type-0 register writes directly |
+| 13 | `528d2545` | upstream | gpu: write type-0 shader constant ranges in bulk |
+| 14 | `cd5e9b8e` | pending | memory: log guest context on unhandled guest access violations |
+| 15 | `5c8a347a` | dropped: no project uses it | gpu: gpu_guest_fps_limit to cap the guest frame rate |
+| 16 | `922c804c` | pending | xam: no overrun of the title's buffer in XamUserReadProfileSettings |
+| 17 | `7024f9c1` | pending | gpu: skip ownership transfers into render targets a draw fully overwrites |
+| 18 | `9f572feb` | pending | gpu: constant full-coverage draws as clears of the owning render targets |
+| 19 | `21744e65` | dropped: no project uses it | gpu: d3d12: keep color resolves as host render target copies (lazy resolves) |
+| 20 | `8a616de8` | pending | gpu: pair occlusion query ends with the active begin |
+| 21 | `26a59569` | pending | gpu: sample cube maps at a LOD computed in the SPIR-V shader |
+| 22 | `8443c9ea` | pending | codegen: keep the return address in the frame when eliding __savegprlr |
+| 23 | `698f896a` | pending | gpu: poll WAIT_REG_MEM every 100 us, not every millisecond |
+| 24 | `63082119` | pending | cmake: stage the runtime DLLs and GPU plugins on every build |
+| 25 | `bdafbcab` | pending | codegen: keep a share_registers function's registers across calls |
+| 26 | `d542e5cf` | pending | gpu: optional draw observer in the command processor |
+| 27 | `ac4e8afa` | pending | gpu: switch to turn host rendering off (sync-only command processor) |
+| 28 | `8ff7a968` | pending | gpu: a sync-only consumer answers occlusion queries |
+| 29 | `acf3cf0b` | pending | gpu: a renderer that presents itself reads the guest's gamma ramp |
+| 30 | `49ee79b5` | pending | gpu: SPIR-V translator reverts a fractional resolution scale |
+| 31 | `677ceef8` | pending | gpu: a renderer on its own thread holds the command processor's signals |
+| 32 | `886447c8` | pending | gpu: keep SharedMemory::RequestRanges' merged ranges between calls |
+| 33 | `8eae8122` | pending | gpu: count the guest's swaps, tell a renderer when one executes |
+| 34 | `894cc861` | pending | ui: quit prompt offered on the title screen; input: a host input filter |
+| 35 | `61ccef74` | pending | ui: quit prompt through a condition, language set by the game |
+| 36 | `5a61aaf0` | pending | input: gamepad_remap, a controller's buttons moved to other Xbox 360 controls |
+| 37 | `de85e581` | pending | ui: ImGui textures on request, Barlow and a common style for the SDK's dialogs |
+| 38 | `7818452f` | pending | achievements: toast and list in the dialogs' style, icons on any drawer, cache for launchers |
+| 39 | `8b911bd9` | pending | audio: audio_callback_min_interval_us |
+| 40 | `0a3adc6b` | pending | xma: a packet's skip count carries into the next input buffer |
+| 41 | `c9bcbd86` | pending | input: gamepad_subtype, a gamepad reported as a guitar or drum kit |
+| 42 | `c7fe68ab` | pending | codegen: non_volatile_vectors_as_local |
+| 43 | `6d68732f` | pending | xam: signin_ui_cancel |
+| 44 | `6be9f6b5` | pending | ui: install_content, a content package installed as the title's DLC |
+| 45 | `9e3bff50` | pending | mnk_tap_target: a control the keyboard pad presses as other keys are pressed |
+| 46 | `03219c2f` | pending | a guitar's whammy bar at rest until the guitar reports a position |
+| 47 | `57597ad0` | pending | profile_root and profile_name, a launcher's profiles |
+| 48 | `d3acf886` | pending | guitar_whammy_rest, 46's whammy rest only where a game asks |
+| 49 | `704a9bd8` | upstream | profile_root in UTF-8, the achievement files through wide paths |
+| 50 | `3e4ada31` | pending | the profile follows the controller that starts the game; the others are its guests |
+| 51 | `19052996` | pending | guitar_subtype, the XInput subtype reported for a guitar |
+| 52 | `c0f5645a` | pending | the achievement cache also writes the title's own icon |
+| 53 | `0706d3e9` | pending | xma: an output buffer whose offsets meet is full only if the decoder wrote into it |
+| 54 | `a7540642` | pending | xma: a frame whose length straddles an XMA1 packet's end is decoded |
+| 55 | `a2fa06a8` | pending | USB microphones answered with the host's recording devices |
+| 56 | `d1eb73df` | pending | gamepad_device_subtypes, the XInput subtype of particular gamepads |
+| 57 | `2b0e3196` | pending | a gamepad or the keyboard played as a guitar: frets strumming, whammy at rest |
+| 58 | `0ba73268` | upstream | the controllers read on several threads at once |
+| 59 | `78f84376` | pending | gamepad_device_remap, the layout of particular controllers |
+| 60 | `95a42ba7` | pending | whammy bars that rest elsewhere: calibration, a guitar reporting itself as a gamepad |
+| 61 | `c57fadb3` | pending | vblank_follows_display, the emulated vertical blank on the display's own |
+| 62 | `29a81d06` | pending | audio_keep_time, the silence played for a late frame made up |
+| 62b | `fa21e394` | pending | audio_keep_time's log line outside the frames' lock |
+| 63 | `b4091a55` | pending | audio_thread_priority, the audio threads in "Pro Audio" (MMCSS) |
+| 64 | `29c06ff0` | pending | audio_wasapi_exclusive, sound through WASAPI in exclusive mode |
+| 65 | `34e1f46d` | pending | NtCancelIoFile succeeds; NtCancelIoFileEx finds nothing to cancel |
+| 66 | `6fd5386c` | pending | the device in use by changes; TakeDeviceKindChange for a game's hook |
+| 67 | `04f9b256` | pending | Shift, Ctrl and Alt as keys of their own for the keyboard's controller |
+| 68 | `4474b94d` | pending | debug_hotkeys, and a key the keyboard's controller plays fires no bind |
+| 69 | `a8221050` | pending | audio_keep_time never drops a frame the device is about to take |
+| 70 | `df341f97` | pending | a precise vblank timer; just under a VRR display's top rate |
+| 71 | `71362845` | pending | guitar_ps3_protocol, a PS3 Guitar Hero guitar as an Xbox 360 guitar |
+| 72 | `0a7c86cc` | pending | gamepad_tilt_calibration, the tilt from any axis or the accelerometer |
+| 73 | `bb609c09` | pending | SPIR-V translator reads the resolution scale from the system constants |
+| 74 | `4023cbf0` | pending | ReXApp::OnToolMode, an app's own tool mode before any window or guest |
+| 75 | `af2afc06` | upstream | critical_section_spin_us, a guest lock watched before its waiter sleeps |
+| 76 | `8feed3a3` | pending | sync_only_lean: no shader loads or presenter refresh when the CP only synchronizes |
+| 77 | `49f58467` | upstream | GetActiveDevice and DeviceInfo::gamepad_type, for button prompts |
+| 78 | `d2df38b0` | upstream | ObDereferenceObject releases by the guest object |
+| 79 | `eb1d3eb5` | upstream | STFS under a lock, block lists on first read, runs merged |
+| 80 | `b87347b5` | pending | DLC read in place from a list of package files |
+| 81 | `20d6f96b` | upstream | exclusive output shared by every audio client, frames mixed |
+| 82 | `b42c495d` | pending | callback spacing counted from the previous call's start |
+| 83 | `28cef617` | upstream | the Xbox Live Vision camera's exports built |
+| 84 (its message says 82) | `9982a899` | pending | shared memory requests of valid pages without the global lock |
+| 85 | `5fcc8462` | pending | the player's output settings: device, channels, volume, silence in the background |
+| 86 | `1e394fc4` | pending | gpu_adapter, the GPU to draw with by PCI vendor and device IDs |
+| 87 | `fd94ce3c` | pending | gamepad_device_subtypes takes capability flags after the subtype |
+| 88 | `899b78c1` | pending | the signal gate told which submission each signal came in |
+| 89 | `1ab42651` | pending | the profile signed in to Xbox Live with an online XUID |
+| 90 | `52966c5c` | pending | the virtual network under XNet |
+| 91 | `27f6394e` | pending | Xbox Live's sessions between friends |
+| 92 | `e8fbca49` | pending | friends list, invites with a prompt, no ranked matches |
+| 93 | `b04ee6de` | pending | online play through Steam: helper process, lobbies, friends, invites |
+| 94 | `e2096a89` | pending | Input: two instances on one PC, a controller each |
+| 95 | `132c8fd5` | pending | Online play: leaving reaches the friends; invites told when the game allows |
+| 96 | `59c369a7` | pending | Online play: an invite is a card, START held to join |
+| 97 | `6ffd5a15` | pending | Online play: a closed connection is renewed with an address of its own |
+| 98 | `53a53240` | pending | Online play: an invite whose party is gone before the game is told is dropped |
+| 99 | `951c8d45` | pending | Online play: the host's port opened on its router by UPnP |
+| 100 | `1c5766b1` | pending | Input: a host UI's filter sees the controller as held |
+| 101 | `9da90892` | pending | Online play through Steam: a friend in this game is listed even when Steam hides its game |
+| 102 | `53d80d6b` | pending | Online play: a friend is taken to its host's party once per join |
+| 103 | `4348a344` | upstream | UI: the mouse cursor hidden over the game while it is not moved |
+| 104 | `e0ac3390` | upstream | graphics: the SPIR-V translator's exponent bias from the fetch constant's word 3 |
+| 105 | `5efa0d45` | pending | graphics: the command processor sleeps when the ring is empty |
+| 106 | `e0fb3202` | pending | Online play: XSessionCreate registers the session's key |
+| 107 | `c91f26d3` | pending | Sockets: the game is given small positive socket numbers |
+| 108 | `d8cf2730` | pending | Sockets: without online play a VDP socket has no network |
+| 109 | `829fbd58` | pending | Online play: the game is told when its friends list changes |
+| 110 | `6be0f082` | pending | Input: Xbox One guitars through GameInput's raw reports |
+| 111 | `5ba98915` | pending | Online play: an accepted invite serves the current join |
+| 112 | `51ac6045` | pending | Input: Guitar Hero III's controller layout, played by the game |
+| 113 | `3b974bbc` | pending | Input: a GH III-layout controller's own buttons in a song |
+| 114 | `830bb99a` | pending | Input: GameInput's raw reports only with an Xbox One instrument connected |
+| 115 | `a3136681` | pending | Input: each gamepad's own Guitar Hero III layout |
+| 116 | `2f6ca38f` | pending | Graphics: PrimitiveProcessor can skip its next index request |
+| 117 | `54c082db` | upstream | audio: the volume up to 200 % |
+| 118 | `b7e00f72` | pending | Kernel: XeKeysSetKey and XeKeysAesCbc keep and use a title's AES keys |
+| 119 | `26494135` | upstream | Sockets: overlapped WSARecvFrom and WSASendTo, and WSAGetOverlappedResult |
+| 120 | `a125d46c` | upstream | Sockets: WSAWaitForMultipleEvents waits for its timeout and names the event |
+| 121 | `8823c730` | upstream | Audio: the game told the speakers it plays on |
+| 122 | `10a7a7cf` | pending | Display: refresh rates up to 1000 Hz, the vblank spin a quarter of a tick |
+| 123 | `cd2bb217` | upstream | Clock: the guest's clock no longer gains on the host's |
+| 124 | `a764adcd` | pending | Audio: a gap in the device's own output is made up |
+| 125 | `a9a11b99` | pending | Input: the keyboard's pad on Guitar Hero III's controller layout too |
+| 126 | `9c636cf5` | pending | Input: the keyboard on GH III's layout also when it is reported as a gamepad |
+| 127 | `4e91e3a8` | pending | Filesystem: game data overlays |
+| 128 | `ad3d1941` | pending | XAM: an on-screen keyboard for XamShowKeyboardUI |
+| 129 | `cab9dfc7` | pending | Content: downloadable content read in place also takes saved games |
+| 130 | `da8ab544` | pending | XAM: XNetRandom returns random bytes |
+| 131 | `411cbe3a` | pending | Audio: a USB microphone's backlog kept at least 40 ms |
+| 132 | `3d9fa372` | pending | Audio: USB microphones recorded as a raw stream |
+| 133 | `31d39939` | pending | Net: without online play, a socket bound to every network takes the loopback |
+| 134 | `5aa58df0` | upstream | Graphics: the "invalid" texture fetch constant line is a debug line |
+| 135 | `c84e35c7` | upstream | Core: config files and the log in a folder whose name is not ASCII |
+| 136 | `78169ba3` | upstream | Kernel: object references and APCs as a game's completion routines need them |
+| 137 | `ecaea82a` | pending | input: leave out a D-pad left held since a controller connected (PS2 guitars) |
+
+## Working on this branch
+
+- **A change**: commit it on `feat/sdk-0.13` with a message that explains it (author
+  `Gustavo Garcia <44309076+ElGuslml@users.noreply.github.com>`), set its row here, push when Gustavo says so, then
+  move each game's `thirdparty/rexglue-sdk` submodule to the new commit and test it there.
+- **Debug instrumentation** never goes on this branch: keep it on a local branch on top of it.
