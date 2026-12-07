@@ -223,6 +223,7 @@ add_executable(
   kernel/call_test.cpp
   xam/language_test.cpp
   xam/xam_info_test.cpp
+  xam/online_profile_test.cpp
   kernel/thread_wait_test.cpp
   kernel/runtime_error_test.cpp
   kernel/runtime_interfaces_test.cpp

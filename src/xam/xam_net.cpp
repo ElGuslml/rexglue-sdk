@@ -697,6 +697,12 @@ struct XEthernetStatus {
 };
 
 u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
+  // Online play: a cable in (a title may drop its online match without one: Guitar Hero:
+  // Metallica checks it every frame of a client or server match). Offline: none.
+  if (CurrentXAM().GetUserProfile().IsOnline()) {
+    return XEthernetStatus::kXNetEthernetLinkActive | XEthernetStatus::kXNetEthernetLink100Mbps |
+           XEthernetStatus::kXNetEthernetLinkFullDuplex;
+  }
   return 0;
 }
 

@@ -310,6 +310,8 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 | `kernel.license_mask` | `u32` | `0` | locked in game | The license bits that `XamContentGetLicenseMask` returns to the game, combined with OR. |
 | `kernel.command_line` | `string` | `""` | locked in game | Command line arguments that the game sees after `default.xex`. |
 | `kernel.debug_text_encoding` | `string` | `"utf8"` |  | Encoding of the narrow [debug text of the title](../runtime/kernel.md#debug-text-of-the-title), `utf8` or `shift_jis`. |
+| `kernel.online_play` | `bool` | `false` | locked in game | Online play between friends, experimental. The profile is signed in to Xbox Live with an online XUID of its own, kept in its folder in `online_xuid.txt`, or in the user data folder without a profile. It has the multiplayer privileges but voice chat and buying content, and the console reports a network cable. The offline XUID, and so the saves, stay the same. |
+| `kernel.online_xuid` | `string` | `""` | locked in game | Online play: the online XUID to use instead of the profile's, as 16 hexadecimal digits beginning `0009`, for two instances of a game on one PC with copies of one profile. Empty uses the profile's. |
 
 ### title
 
@@ -565,6 +567,8 @@ Console commands run from the console overlay. They have dotted names like setti
 | `video_mode_height` | `ui.video_mode_height` |
 | `resolution` | `ui.resolution` |
 | `video_mode_refresh_rate` | `ui.video_mode_refresh_rate` |
+| `online_play` | `kernel.online_play` |
+| `online_xuid` | `kernel.online_xuid` |
 
 ### Removed Names
 

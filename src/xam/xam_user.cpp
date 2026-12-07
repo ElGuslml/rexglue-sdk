@@ -47,21 +47,51 @@ using namespace rex::kernel;
 
 namespace {
 
-/** XUSER_SIGNIN_INFO's info flags: the user is a guest. */
+/**
+ * XUSER_SIGNIN_INFO's info flags: the user can play on Xbox Live (XUSER_INFO_FLAG_LIVE_ENABLED),
+ * the user is a guest.
+ */
+constexpr u32 kUserInfoFlagLiveEnabled = 0x1;
 constexpr u32 kUserInfoFlagGuest = 0x2;
 
-/** A guest's XUID: the profile's with the guest's number in its high word, one per user. */
-u64 GuestXuid(u32 user_index) {
-  return CurrentXAM().GetUserProfile().GetXUID() ^ (static_cast<u64>(user_index) << 32);
+/** XamUserGetSigninInfo's flags: the offline XUID even when signed in to Xbox Live. */
+constexpr u32 kSigninInfoOfflineXuidOnly = 0x2;
+
+/**
+ * A guest's XUID: the profile's (the offline one, or the online one with online play) with the
+ * guest's number in its high word, one per user.
+ */
+u64 GuestXuid(u32 user_index, bool online = false) {
+  const auto& user_profile = CurrentXAM().GetUserProfile();
+  const u64 xuid =
+      online && user_profile.IsOnline() ? user_profile.GetOnlineXUID() : user_profile.GetXUID();
+  return xuid ^ (static_cast<u64>(user_index) << 32);
 }
 
 bool IsGuestXuid(u64 xuid) {
   for (u32 user_index = 1; user_index < 4; ++user_index) {
-    if (xuid == GuestXuid(user_index)) {
+    if (xuid == GuestXuid(user_index) || xuid == GuestXuid(user_index, true)) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * The privileges (XPRIVILEGE_*) a profile signed in to Xbox Live does not have with online play:
+ * voice and video chat (friends talk elsewhere) and buying content (there is no marketplace).
+ */
+bool IsPrivilegeWithheld(u32 privilege) {
+  switch (privilege) {
+    case 252:  // XPRIVILEGE_COMMUNICATIONS
+    case 251:  // XPRIVILEGE_COMMUNICATIONS_FRIENDS_ONLY
+    case 235:  // XPRIVILEGE_VIDEO_COMMUNICATIONS
+    case 234:  // XPRIVILEGE_VIDEO_COMMUNICATIONS_FRIENDS_ONLY
+    case 245:  // XPRIVILEGE_PURCHASE_CONTENT
+      return true;
+    default:
+      return false;
+  }
 }
 
 /** "Name (1)": the profile's name, cut so that the number fits in its 15 characters. */
@@ -98,12 +128,16 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
     if (user_index == 0) {
       auto& user_profile = CurrentXAM().GetUserProfile();
       auto type = user_profile.GetType() & type_mask;
-      if (type & (1 | 2 | 4)) {
+      if (type & (2 | 4)) {
+        // The online types: the online XUID while signed in to Xbox Live (online play).
+        xuid = user_profile.GetSigninXUID();
+        result = kernel::X_E_SUCCESS;
+      } else if (type & 1) {
         xuid = user_profile.GetXUID();
         result = kernel::X_E_SUCCESS;
       }
     } else if (IsGuestUser(user_index)) {
-      xuid = GuestXuid(user_index);
+      xuid = GuestXuid(user_index, (type_mask & (2 | 4)) != 0);
       result = kernel::X_E_SUCCESS;
     }
   } else {
@@ -134,17 +168,19 @@ struct X_USER_SIGNIN_INFO {
 };
 REX_STATIC_ASSERT_SIZE(X_USER_SIGNIN_INFO, 40);
 
-i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
-                               GuestPtrT<X_USER_SIGNIN_INFO> info) {
+i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags, GuestPtrT<X_USER_SIGNIN_INFO> info) {
   if (!info) {
     return static_cast<i32>(kernel::X_E_INVALIDARG);
   }
 
   std::memset(info, 0, sizeof(X_USER_SIGNIN_INFO));
   auto& user_profile = CurrentXAM().GetUserProfile();
+  // Online play: signed in to Xbox Live, the online XUID unless the offline one is asked for.
+  const bool online_xuid = user_profile.IsOnline() && !(flags & kSigninInfoOfflineXuidOnly);
+  const u32 live_flag = user_profile.IsOnline() ? kUserInfoFlagLiveEnabled : 0;
   if (IsGuestUser(user_index)) {
-    info->xuid = GuestXuid(user_index);
-    info->info_flags = kUserInfoFlagGuest;
+    info->xuid = GuestXuid(user_index, online_xuid);
+    info->info_flags = kUserInfoFlagGuest | live_flag;
     info->signin_state = user_profile.GetSigninState();
     info->guest_number = user_index;
     info->sponsor_user_index = 0;
@@ -155,7 +191,8 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
     return static_cast<i32>(kernel::X_E_NO_SUCH_USER);
   }
 
-  info->xuid = user_profile.GetXUID();
+  info->xuid = online_xuid ? user_profile.GetOnlineXUID() : user_profile.GetXUID();
+  info->info_flags = live_flag;
   info->signin_state = user_profile.GetSigninState();
   rex::string::CopyTruncating(info->name, user_profile.GetName(), rex::CountOf(info->name));
   return kernel::X_E_SUCCESS;
@@ -288,7 +325,10 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
       CurrentTitle().membase.HostToGuestVirtual(buffer), buffer, buffer_size, needed_header_size);
   for (u32 x = 0; x < xuid_entries; ++x) {
     const u64 xuid = by_xuid ? static_cast<u64>(xuids[x]) : 0;
-    const bool own_profile = by_xuid ? xuid == user_profile.GetXUID() : !guest_user;
+    // The profile by either of its XUIDs (the online one with online play).
+    const bool own_profile =
+        by_xuid ? xuid == user_profile.GetXUID() || xuid == user_profile.GetSigninXUID()
+                : !guest_user;
     if (by_xuid && !own_profile && !IsGuestXuid(xuid)) {
       REX_XAM_STUB("XamUserReadProfileSettingsEx of XUID {:016X}", xuid);
     }
@@ -423,7 +463,7 @@ u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_in
   return kernel::X_ERROR_SUCCESS;
 }
 
-u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, MappedU32 out_value) {
+u32 XamUserCheckPrivilege_entry(u32 user_index, u32 mask, MappedU32 out_value) {
   // 0xFF is XUSER_INDEX_ANY.
   if (user_index != 0xFF) {
     if (user_index >= 4) {
@@ -435,7 +475,10 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, Mappe
     }
   }
 
-  *out_value = 0;
+  // Denied while offline, so that titles do not try to go online. Online play: a profile signed
+  // in to Xbox Live has every privilege but those withheld (voice, buying content).
+  const bool granted = CurrentXAM().GetUserProfile().IsOnline() && !IsPrivilegeWithheld(mask);
+  *out_value = granted ? 1 : 0;
   return kernel::X_ERROR_SUCCESS;
 }
 
@@ -481,9 +524,11 @@ u32 XamUserGetMembershipTier_entry(u32 user_index) {
   if (user_index >= 4) {
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
-  if (user_index) {
+  // A guest of a profile signed in to Xbox Live (online play) plays online with it, Gold too.
+  if (user_index && !(CurrentXAM().GetUserProfile().IsOnline() && IsGuestUser(user_index))) {
     return kernel::X_ERROR_NO_SUCH_USER;
   }
+  // Gold.
   return 6;
 }
 

@@ -12,6 +12,7 @@
 #include <sstream>
 
 #include <format>
+#include <random>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -19,12 +20,42 @@
 
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
+#include <rex/string/text.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/user_profile.h>
 
 namespace rex::xam {
 
 namespace {
+
+/** Online XUIDs on Xbox Live begin with 0009: the rest of a profile's is random. */
+constexpr u64 kOnlineXUIDPrefix = 0x0009000000000000ull;
+constexpr u64 kOnlineXUIDPrefixMask = 0xFFFF000000000000ull;
+
+/** The file in a profile's folder that keeps its online XUID. */
+constexpr std::string_view kOnlineXUIDFile = "online_xuid.txt";
+
+/** An online XUID written as 16 hexadecimal digits, spaces around ignored, else 0. */
+u64 ParseOnlineXUID(std::string_view text) {
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' ||
+                           text.back() == '\n')) {
+    text.remove_suffix(1);
+  }
+  if (text.size() != 16 || text.find_first_not_of("0123456789abcdefABCDEF") != text.npos) {
+    return 0;
+  }
+  u64 xuid = 0;
+  for (const char c : text) {
+    const u64 digit =
+        c <= '9' ? static_cast<u64>(c - '0') : static_cast<u64>((c | 0x20) - 'a' + 10);
+    xuid = (xuid << 4) | digit;
+  }
+  return (xuid & kOnlineXUIDPrefixMask) == kOnlineXUIDPrefix && xuid != kOnlineXUIDPrefix ? xuid
+                                                                                          : 0;
+}
 
 /**
  * A profile name for the title: ASCII, at most 15 characters. Latin letters with accents (U+00C0
@@ -87,6 +118,55 @@ std::string GamerName(std::string_view utf8) {
 void UserProfile::SetName(std::string_view utf8) {
   std::string name = GamerName(utf8);
   name_ = name.empty() ? "User" : std::move(name);
+}
+
+void UserProfile::SignInOnline(const std::filesystem::path& folder, std::string_view chosen_xuid) {
+  u64 xuid = 0;
+  if (!chosen_xuid.empty()) {
+    xuid = ParseOnlineXUID(chosen_xuid);
+    if (!xuid) {
+      REXSYS_WARN(
+          "Online play: kernel.online_xuid \"{}\" is not an online XUID (16 hexadecimal digits "
+          "beginning 0009), the profile's is used",
+          chosen_xuid);
+    }
+  }
+  const std::filesystem::path file =
+      folder.empty() ? std::filesystem::path() : folder / kOnlineXUIDFile;
+  if (!xuid && !file.empty()) {
+    std::error_code ec;
+    if (std::filesystem::exists(file, ec)) {
+      if (auto bytes = rex::platform::ReadHostFile(file)) {
+        const std::string text(bytes->begin(), bytes->end());
+        xuid = ParseOnlineXUID(text.substr(0, text.find('\n')));
+      }
+      if (!xuid) {
+        REXSYS_WARN("Online play: {} does not hold an online XUID, a new one is made",
+                    rex::string::PathToUTF8(file));
+      }
+    }
+  }
+  if (!xuid) {
+    // 48 random bits under the 0009 prefix: two friends' profiles never share one in practice.
+    std::random_device random;
+    do {
+      xuid =
+          kOnlineXUIDPrefix |
+          (((static_cast<u64>(random()) << 16) ^ static_cast<u64>(random())) & 0xFFFFFFFFFFFFull);
+    } while (xuid == kOnlineXUIDPrefix);
+    if (file.empty()) {
+      REXSYS_WARN("Online play: no profile folder, the online XUID {:016X} lasts this session only",
+                  xuid);
+    } else if (auto written = rex::platform::WriteHostFile(file, std::format("{:016X}\n", xuid));
+               !written) {
+      REXSYS_WARN(
+          "Online play: {} is not written ({}), the online XUID {:016X} lasts this session "
+          "only",
+          rex::string::PathToUTF8(file), written.error().message, xuid);
+    }
+  }
+  online_xuid_ = xuid;
+  REXSYS_INFO("Online play: \"{}\" signed in to Xbox Live, online XUID {:016X}", name_, xuid);
 }
 
 UserProfile::UserProfile() {

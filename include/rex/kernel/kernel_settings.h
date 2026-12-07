@@ -46,6 +46,16 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
       kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",
               "Encoding of narrow debug text of the title", Allowed("utf8", "shift_jis"));
+  REX_SETTING(bool, online_play, false,
+              "Online play between friends (experimental): the profile is signed in to Xbox Live "
+              "with an online XUID of its own (kept in its folder, online_xuid.txt), has the "
+              "multiplayer privileges and a network cable. Off: offline, as before",
+              kLockedInGame);
+  REX_SETTING(std::string, online_xuid, "",
+              "The online XUID to use instead of the profile's (16 hexadecimal digits beginning "
+              "0009), for two instances of a title on one PC with copies of one profile. Empty: "
+              "the profile's",
+              kLockedInGame);
 
   KernelSettings();
 };

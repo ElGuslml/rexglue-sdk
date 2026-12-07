@@ -42,6 +42,10 @@ struct XAMSettings {
   Setting<std::filesystem::path>* profile_root = nullptr;
   /** The signed-in profile's name, UTF-8, empty for User. */
   Setting<std::string>* profile_name = nullptr;
+  /** Online play: the profile is signed in to Xbox Live with an online XUID of its own. */
+  Setting<bool>* online_play = nullptr;
+  /** Online play: the online XUID in place of the profile's, empty for the profile's. */
+  Setting<std::string>* online_xuid = nullptr;
 };
 
 /** Returns the settings the XAM exports read. */

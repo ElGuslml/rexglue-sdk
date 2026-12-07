@@ -132,7 +132,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 86 | `1e394fc4` | ported | gpu_adapter, the GPU to draw with by PCI vendor and device IDs |
 | 87 | `fd94ce3c` | ported (with 56) | gamepad_device_subtypes takes capability flags after the subtype |
 | 88 | `899b78c1` | ported (with 31) | the signal gate told which submission each signal came in |
-| 89 | `1ab42651` | pending | the profile signed in to Xbox Live with an online XUID |
+| 89 | `1ab42651` | ported | the profile signed in to Xbox Live with an online XUID |
 | 90 | `52966c5c` | pending | the virtual network under XNet |
 | 91 | `27f6394e` | pending | Xbox Live's sessions between friends |
 | 92 | `e8fbca49` | pending | friends list, invites with a prompt, no ranked matches |

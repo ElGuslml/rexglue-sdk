@@ -107,6 +107,16 @@ Result<void> XAMModule::Init() {
     return Err(profile_name.error());
   }
   found.profile_name = *profile_name;
+  auto online_play = FindSetting<bool>(*settings_, "kernel.online_play");
+  if (!online_play) {
+    return Err(online_play.error());
+  }
+  found.online_play = *online_play;
+  auto online_xuid = FindSetting<std::string>(*settings_, "kernel.online_xuid");
+  if (!online_xuid) {
+    return Err(online_xuid.error());
+  }
+  found.online_xuid = *online_xuid;
   g_settings = found;
   return {};
 }

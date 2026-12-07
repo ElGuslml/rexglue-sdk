@@ -314,6 +314,8 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"usb_microphone_raw", "apu.usb_microphone_raw"},
     {"profile_root", "kernel.profile_root"},
     {"profile_name", "kernel.profile_name"},
+    {"online_play", "kernel.online_play"},
+    {"online_xuid", "kernel.online_xuid"},
 };
 
 }  // namespace

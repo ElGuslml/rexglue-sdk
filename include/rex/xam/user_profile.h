@@ -267,7 +267,38 @@ class UserProfile {
     title_id_ = std::move(title_id);
   }
 
+  /**
+   * Returns the offline XUID: the same in every profile, so the content folders
+   * (<root>/<XUID>/...) and a save bound to its owner's XUID are the same whichever profile plays.
+   */
   u64 GetXUID() const { return xuid_; }
+
+  /**
+   * Returns the profile's online XUID while it is signed in to Xbox Live (kernel.online_play), 0
+   * otherwise.
+   */
+  u64 GetOnlineXUID() const { return online_xuid_; }
+
+  /** Reports whether the profile is signed in to Xbox Live (kernel.online_play). */
+  bool IsOnline() const { return online_xuid_ != 0; }
+
+  /**
+   * Returns the XUID a title gets when it does not ask for the offline one (XamUserGetXUID's
+   * online types, XamUserGetSigninInfo without XUSER_GET_SIGNIN_INFO_OFFLINE_XUID_ONLY): the
+   * online XUID while signed in to Xbox Live, else the offline XUID.
+   */
+  u64 GetSigninXUID() const { return IsOnline() ? online_xuid_ : xuid_; }
+
+  /**
+   * Signs the profile in to Xbox Live for online play: its online XUID is chosen_xuid when that is
+   * one (16 hexadecimal digits beginning 0009), else the one kept in folder (online_xuid.txt),
+   * else a new one, 0009 and 48 random bits, written there. Without a folder a new one lasts this
+   * session only.
+   *
+   * @param folder The profile's folder, empty for none.
+   * @param chosen_xuid The kernel.online_xuid text, empty for the profile's.
+   */
+  REX_XAM_API void SignInOnline(const std::filesystem::path& folder, std::string_view chosen_xuid);
 
   std::string GetName() const { return name_; }
 
@@ -281,9 +312,9 @@ class UserProfile {
   REX_XAM_API void SetName(std::string_view utf8);
 
   /**
-   * @return Always 1.
+   * @return 1, signed in locally, or 2, signed in to Xbox Live (online play).
    */
-  u32 GetSigninState() const { return 1; }
+  u32 GetSigninState() const { return IsOnline() ? 2 : 1; }
 
   /**
    * Returns the profile type bits that the XUID query matches against its type mask. It is always
@@ -306,6 +337,7 @@ class UserProfile {
 
  private:
   u64 xuid_;
+  u64 online_xuid_ = 0;
   std::string name_;
   std::vector<std::unique_ptr<Setting>> setting_list_;
   std::unordered_map<u32, Setting*> settings_;

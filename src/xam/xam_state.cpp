@@ -61,7 +61,8 @@ XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
   // its saves and settings. Every profile keeps the one XUID, so a save bound to its owner loads in
   // any profile.
   std::filesystem::path profile_root;
-  if (const XAMSettings& settings = GetXAMSettings(); settings.profile_name) {
+  const XAMSettings& settings = GetXAMSettings();
+  if (settings.profile_name) {
     user_profile_->SetName(settings.profile_name->Get());
     profile_root = settings.profile_root->Get();
     if (!profile_root.empty()) {
@@ -70,6 +71,12 @@ XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
       REXXAM_INFO("Profile \"{}\", folder {}", user_profile_->GetName(),
                   rex::string::PathToUTF8(profile_root));
     }
+  }
+  // Online play (kernel.online_play): the profile signed in to Xbox Live, its online XUID kept in
+  // its folder, or in the user data folder without a profile.
+  if (settings.online_play && settings.online_play->Get()) {
+    user_profile_->SignInOnline(!profile_root.empty() ? profile_root : title_.user_data_root,
+                                settings.online_xuid->Get());
   }
   content_manager_ =
       std::make_unique<ContentManager>(title_, *user_profile_, std::move(profile_root));
