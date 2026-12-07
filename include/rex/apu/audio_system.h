@@ -11,7 +11,9 @@
 #pragma once
 
 #include <span>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include <rex/apu/audio_driver.h>
 #include <rex/platform.h>
@@ -58,6 +60,31 @@ class REX_APU_API AudioSettings final : public SettingOwner {
               "call, in microseconds, 0 to call it as soon as a frame is free. The console calls "
               "it every 5333 us; the device frees frames in bursts",
               Range{0, 5000});
+  REX_SETTING(std::string, usb_microphone_1, "",
+              "Recording device that answers for the title's USB microphone 1: a device's name as "
+              "the system lists it, \"default\" for the system's default recording device, empty "
+              "for none");
+  REX_SETTING(
+      std::string, usb_microphone_2, "",
+      "Recording device that answers for the title's USB microphone 2, as usb_microphone_1");
+  REX_SETTING(i32, usb_microphone_1_channel, 0,
+              "The channel of microphone 1's recording device the title hears: 0 = all of them "
+              "mixed, 1 = the first (an interface's input 1), 2 = the second, ...",
+              Range{0, 8});
+  REX_SETTING(i32, usb_microphone_2_channel, 0,
+              "The channel of microphone 2's recording device the title hears, as "
+              "usb_microphone_1_channel",
+              Range{0, 8});
+  REX_SETTING(f64, usb_microphone_1_gain, 0.0,
+              "Gain applied to microphone 1's recording, in dB (negative: quieter)",
+              Range{-40.0, 20.0});
+  REX_SETTING(f64, usb_microphone_2_gain, 0.0,
+              "Gain applied to microphone 2's recording, in dB (negative: quieter)",
+              Range{-40.0, 20.0});
+  REX_SETTING(bool, usb_microphone_raw, true,
+              "Record the microphones without the system's processing of a voice (automatic gain, "
+              "noise suppression, echo cancellation: a raw stream where the driver offers one), as "
+              "a title's pitch detector expects");
 };
 
 /**
@@ -68,7 +95,7 @@ class REX_APU_API AudioSettings final : public SettingOwner {
  * A sample that is not finite becomes silence. With apu.peak_limit above 0, a stream whose peak
  * stays above it for two periods ramps to silence until a frame comes back under it.
  */
-REX_DECLARE_INTERFACE(IAudioSystem, 4)
+REX_DECLARE_INTERFACE(IAudioSystem, 5)
   static constexpr u32 kMaxStreams = 8;
 
   virtual AudioSettings& GetSettings() = 0;
@@ -107,6 +134,17 @@ REX_DECLARE_INTERFACE(IAudioSystem, 4)
 
   /** Notifies the mix whether the window has focus. The UI system calls it. */
   virtual void SetFocused(bool focused) = 0;
+
+  /** Returns the names of the host's recording devices, empty without a driver that records. */
+  virtual std::vector<std::string> ListRecordingDevices() = 0;
+
+  /**
+   * Opens a recording from a host recording device (a title's USB microphone).
+   *
+   * @return The recording, started, or an error.
+   */
+  [[nodiscard]] virtual Result<std::unique_ptr<IAudioRecording>> OpenRecording(
+      RecordingConfig config) = 0;
 };
 
 }  // namespace rex::apu

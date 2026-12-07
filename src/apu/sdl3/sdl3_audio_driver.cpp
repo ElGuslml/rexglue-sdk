@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include <SDL3/SDL.h>
 
@@ -24,6 +27,118 @@ std::unique_ptr<IDriver> CreateDriver() {
 void SDLCALL OnPull(void* userdata, SDL_AudioStream* stream, int additional_amount, int) {
   static_cast<SDL3AudioDriver*>(userdata)->Pull(stream, additional_amount);
 }
+
+/** The recording device a name gives, 0 when the system has none of that name. */
+SDL_AudioDeviceID FindRecordingDevice(const std::string& device) {
+  int count = 0;
+  SDL_AudioDeviceID* ids = SDL_GetAudioRecordingDevices(&count);
+  SDL_AudioDeviceID found = 0;
+  if (device == "default") {
+    found = count > 0 ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING : 0;
+  } else {
+    for (int i = 0; ids && i < count; ++i) {
+      const char* name = SDL_GetAudioDeviceName(ids[i]);
+      if (name && device == name) {
+        found = ids[i];
+        break;
+      }
+    }
+  }
+  SDL_free(ids);
+  return found;
+}
+
+/** A recording through an SDL audio stream bound to a recording device. */
+class SDL3Recording final : public IAudioRecording {
+ public:
+  explicit SDL3Recording(MoveOnlyFunction<void()> on_recorded)
+      : on_recorded_(std::move(on_recorded)) {}
+  ~SDL3Recording() override {
+    if (stream_) {
+      SDL_DestroyAudioStream(stream_);
+    }
+  }
+
+  Result<void> Open(SDL_AudioDeviceID device, u32 rate, bool raw) {
+    SDL_AudioSpec device_spec = {};
+    int device_frames = 0;
+    if (!SDL_GetAudioDeviceFormat(device, &device_spec, &device_frames)) {
+      device_spec.channels = 1;
+    }
+    channels_ = static_cast<u32>(std::clamp(device_spec.channels, 1, 8));
+    // The device's own channels, so that one of them can be taken alone (a microphone on one
+    // input of an interface); SDL converts the format and the rate.
+    SDL_AudioSpec spec = {};
+    spec.format = SDL_AUDIO_S16;
+    spec.channels = static_cast<int>(channels_);
+    spec.freq = static_cast<int>(rate);
+    // The raw stream (WASAPI's AUDCLNT_STREAMOPTIONS_RAW) only for this device: SDL reads the
+    // hint when it opens one, and the output keeps the system's processing.
+    const char* previous = SDL_GetHint(SDL_HINT_AUDIO_DEVICE_RAW_STREAM);
+    const std::string previous_value = previous ? previous : "";
+    if (raw) {
+      SDL_SetHint(SDL_HINT_AUDIO_DEVICE_RAW_STREAM, "1");
+    }
+    stream_ = SDL_OpenAudioDeviceStream(device, &spec, &OnRecorded, this);
+    if (raw) {
+      if (previous) {
+        SDL_SetHint(SDL_HINT_AUDIO_DEVICE_RAW_STREAM, previous_value.c_str());
+      } else {
+        SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_RAW_STREAM);
+      }
+    }
+    if (!stream_) {
+      return Err(ErrorCategory::kPlatform,
+                 std::format("SDL_OpenAudioDeviceStream() failed: {}", SDL_GetError()));
+    }
+    const char* name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(stream_));
+    name_ = name ? name : "";
+    SDL_ResumeAudioStreamDevice(stream_);
+    REXAPU_INFO("Recording from {} ({} Hz, {} channels, {} frames a period){}", name_,
+                device_spec.freq, channels_, device_frames, raw ? ", raw" : "");
+    return Ok();
+  }
+
+  u32 GetChannels() const override { return channels_; }
+  const std::string& GetDeviceName() const override { return name_; }
+
+  u32 GetAvailableFrames() override {
+    const int bytes = SDL_GetAudioStreamAvailable(stream_);
+    return bytes > 0 ? static_cast<u32>(bytes) / (2 * channels_) : 0;
+  }
+
+  u32 Read(std::span<i16> samples) override {
+    const u32 frames = static_cast<u32>(samples.size()) / channels_;
+    if (frames == 0) {
+      return 0;
+    }
+    const int got =
+        SDL_GetAudioStreamData(stream_, samples.data(), static_cast<int>(frames * 2 * channels_));
+    return got > 0 ? static_cast<u32>(got) / (2 * channels_) : 0;
+  }
+
+  void SetRate(u32 rate) override {
+    SDL_AudioSpec spec = {};
+    spec.format = SDL_AUDIO_S16;
+    spec.channels = static_cast<int>(channels_);
+    spec.freq = static_cast<int>(rate);
+    SDL_SetAudioStreamFormat(stream_, nullptr, &spec);
+    SDL_ClearAudioStream(stream_);
+  }
+
+ private:
+  static void SDLCALL OnRecorded(void* userdata, SDL_AudioStream*, int, int) {
+    auto* self = static_cast<SDL3Recording*>(userdata);
+    if (self->on_recorded_) {
+      self->on_recorded_();
+    }
+  }
+
+  MoveOnlyFunction<void()> on_recorded_;
+  SDL_AudioStream* stream_ = nullptr;
+  u32 channels_ = 1;
+  std::string name_;
+};
 
 constexpr std::array<DriverRegistration, 1> kDrivers = {
     DriverRegistration{DriverType::kAudio, "sdl3", {}, &CreateDriver}};
@@ -108,6 +223,32 @@ void SDL3AudioDriver::CloseDevice() {
 
 bool SDL3AudioDriver::IsDeviceLost() const {
   return stream_ && SDL_GetAudioStreamDevice(stream_) == 0;
+}
+
+std::vector<std::string> SDL3AudioDriver::ListRecordingDevices() {
+  std::vector<std::string> names;
+  int count = 0;
+  SDL_AudioDeviceID* ids = SDL_GetAudioRecordingDevices(&count);
+  for (int i = 0; ids && i < count; ++i) {
+    if (const char* name = SDL_GetAudioDeviceName(ids[i])) {
+      names.emplace_back(name);
+    }
+  }
+  SDL_free(ids);
+  return names;
+}
+
+Result<std::unique_ptr<IAudioRecording>> SDL3AudioDriver::OpenRecording(RecordingConfig config) {
+  const SDL_AudioDeviceID device = FindRecordingDevice(config.device);
+  if (!device) {
+    return Err<std::unique_ptr<IAudioRecording>>(
+        ErrorCategory::kNotFound, std::format("no recording device named {}", config.device));
+  }
+  auto recording = std::make_unique<SDL3Recording>(std::move(config.on_recorded));
+  if (auto opened = recording->Open(device, config.rate, config.raw); !opened) {
+    return Err<std::unique_ptr<IAudioRecording>>(opened.error());
+  }
+  return std::unique_ptr<IAudioRecording>(std::move(recording));
 }
 
 void SDL3AudioDriver::Pull(SDL_AudioStream* stream, int additional_amount) {

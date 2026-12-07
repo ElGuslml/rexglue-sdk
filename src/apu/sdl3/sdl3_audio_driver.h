@@ -33,6 +33,9 @@ class SDL3AudioDriver final : public IAudioDriver {
   [[nodiscard]] Result<u32> OpenDevice(u32 channels, AudioFill fill) override;
   void CloseDevice() override;
   bool IsDeviceLost() const override;
+  std::vector<std::string> ListRecordingDevices() override;
+  [[nodiscard]] Result<std::unique_ptr<IAudioRecording>> OpenRecording(
+      RecordingConfig config) override;
 
   /** Runs on the SDL audio thread when the stream needs more data. */
   void Pull(SDL_AudioStream* stream, int additional_amount);

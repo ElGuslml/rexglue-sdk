@@ -10,7 +10,10 @@
 
 #pragma once
 
+#include <memory>
 #include <span>
+#include <string>
+#include <vector>
 
 #include <rex/driver.h>
 #include <rex/memory/host.h>
@@ -37,6 +40,45 @@ inline constexpr u32 kAudioFrameSamples = kAudioFrameChannels * kAudioChannelSam
 using AudioFill = MoveOnlyFunction<void(std::span<f32> samples, u32 channels)>;
 
 /** An audio device that pulls samples through its AudioFill. The mix thread makes the calls. */
+/**
+ * A recording from one of the host's recording devices, such as the one that answers for a title's
+ * USB microphone. 16-bit frames in the device's own channels, at the rate asked for. Any thread,
+ * one at a time.
+ */
+class IAudioRecording {
+ public:
+  virtual ~IAudioRecording() = default;
+
+  /** Returns the channels of each frame, the device's own. */
+  virtual u32 GetChannels() const = 0;
+
+  /** Returns the name of the device opened. */
+  virtual const std::string& GetDeviceName() const = 0;
+
+  /** Returns the frames recorded and not read yet. */
+  virtual u32 GetAvailableFrames() = 0;
+
+  /**
+   * Reads whole frames, interleaved.
+   *
+   * @return The frames read.
+   */
+  virtual u32 Read(std::span<i16> samples) = 0;
+
+  /** Changes the rate of the frames, dropping what was recorded. */
+  virtual void SetRate(u32 rate) = 0;
+};
+
+/** How to open a recording. */
+struct RecordingConfig {
+  std::string device; /**< A device's name as the system lists it, or "default". */
+  u32 rate = 48000;
+  /** Without the system's processing of a voice (automatic gain, noise suppression), if offered. */
+  bool raw = true;
+  /** Called on the driver's thread when frames arrive. It must not block. */
+  MoveOnlyFunction<void()> on_recorded;
+};
+
 class IAudioDriver : public IDriver {
  public:
   /**
@@ -52,6 +94,21 @@ class IAudioDriver : public IDriver {
   virtual void CloseDevice() = 0;
 
   virtual bool IsDeviceLost() const = 0;
+
+  /** Returns the names of the host's recording devices, empty without recording. */
+  virtual std::vector<std::string> ListRecordingDevices() { return {}; }
+
+  /**
+   * Opens a recording from a host recording device, started.
+   *
+   * @return The recording, or an error when the device is absent or the driver does not record.
+   */
+  [[nodiscard]] virtual Result<std::unique_ptr<IAudioRecording>> OpenRecording(
+      RecordingConfig config) {
+    static_cast<void>(config);
+    return Err<std::unique_ptr<IAudioRecording>>(ErrorCategory::kNotImplemented,
+                                                 "the audio driver does not record");
+  }
 };
 
 }  // namespace rex::apu

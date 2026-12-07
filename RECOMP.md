@@ -97,7 +97,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 52 | `c0f5645a` | ported (with 38) | the achievement cache also writes the title's own icon |
 | 53 | `0706d3e9` | ported (with 40) | xma: an output buffer whose offsets meet is full only if the decoder wrote into it |
 | 54 | `a7540642` | ported (with 40) | xma: a frame whose length straddles an XMA1 packet's end is decoded |
-| 55 | `a2fa06a8` | pending | USB microphones answered with the host's recording devices |
+| 55 | `a2fa06a8` | ported | USB microphones answered with the host's recording devices |
 | 56 | `d1eb73df` | pending | gamepad_device_subtypes, the XInput subtype of particular gamepads |
 | 57 | `2b0e3196` | pending | a gamepad or the keyboard played as a guitar: frets strumming, whammy at rest |
 | 58 | `0ba73268` | upstream | the controllers read on several threads at once |
@@ -174,8 +174,8 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 128 | `ad3d1941` | pending | XAM: an on-screen keyboard for XamShowKeyboardUI |
 | 129 | `cab9dfc7` | pending | Content: downloadable content read in place also takes saved games |
 | 130 | `da8ab544` | ported | XAM: XNetRandom returns random bytes |
-| 131 | `411cbe3a` | pending | Audio: a USB microphone's backlog kept at least 40 ms |
-| 132 | `3d9fa372` | pending | Audio: USB microphones recorded as a raw stream |
+| 131 | `411cbe3a` | ported (with 55) | Audio: a USB microphone's backlog kept at least 40 ms |
+| 132 | `3d9fa372` | ported (with 55) | Audio: USB microphones recorded as a raw stream |
 | 133 | `31d39939` | pending | Net: without online play, a socket bound to every network takes the loopback |
 | 134 | `5aa58df0` | upstream | Graphics: the "invalid" texture fetch constant line is a debug line |
 | 135 | `c84e35c7` | upstream | Core: config files and the log in a folder whose name is not ASCII |

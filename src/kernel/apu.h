@@ -35,6 +35,7 @@ class TitleRuntime;
 namespace rex::kernel {
 
 class XMADecoder;
+class UsbMicrophones;
 
 /** Owns 8 render client slots, the "Audio Worker" thread and the XMA decoder. */
 class APU : public NonCopyable {
@@ -105,6 +106,9 @@ class APU : public NonCopyable {
 
   XMADecoder& GetXMADecoder() { return *xma_decoder_; }
 
+  /** The title's USB microphones (MicDeviceRequest), null without an audio system. */
+  UsbMicrophones* GetMicrophones() { return microphones_.get(); }
+
   /**
    * Returns the channel count of the audio device. The count is 6 or 2, and 2 with no audio system.
    */
@@ -138,6 +142,7 @@ class APU : public NonCopyable {
   rex::apu::IAudioSystem* audio_;
   u32 queued_frames_;
   std::unique_ptr<XMADecoder> xma_decoder_;
+  std::unique_ptr<UsbMicrophones> microphones_;
   std::atomic<bool> worker_running_{false};
   X_HANDLE worker_thread_ = 0;
   platform::RankedMutex mutex_{rex::platform::lock_rank::kObjectState};

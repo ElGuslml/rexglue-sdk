@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <rex/kernel/usb_microphones.h>
+
 #include <filesystem>
 #include <memory>
 
@@ -55,11 +57,13 @@ struct XAMKernelInterfaces {
   filesystem::IFileSystem& file_system;
   filesystem::IFileSystemFactory& file_system_factory; /**< Opens content packages and XDBF data. */
   rex::memory::GuestMembase membase;
+  /** The title's USB microphones, for XamUserGetDeviceContext. */
+  kernel::IUsbMicrophones& microphones;
   std::filesystem::path user_data_root; /**< Root of the per user data, empty when there is none. */
 };
 
 /** Title load and unload calls from the kernel to XAM. */
-REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 3)
+REX_DECLARE_INTERFACE(IXAMTitleLifecycle, 4)
   virtual ~IXAMTitleLifecycle() = default;
 
   /**

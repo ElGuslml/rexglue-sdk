@@ -36,6 +36,9 @@ class AudioSystem final : public rex::apu::IAudioSystem {
   u32 GetOutputChannels() const override;
   rex::apu::AudioStats GetStats() const override;
   void SetFocused(bool focused) override;
+  std::vector<std::string> ListRecordingDevices() override;
+  [[nodiscard]] Result<std::unique_ptr<rex::apu::IAudioRecording>> OpenRecording(
+      rex::apu::RecordingConfig config) override;
 
   /**
    * Starts the mix thread.

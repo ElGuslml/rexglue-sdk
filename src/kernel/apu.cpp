@@ -19,6 +19,7 @@
 #include <rex/platform/sync.h>
 
 #include "kernel/thread_wait.h"
+#include "kernel/usb_microphones.h"
 #include "kernel/xma/decoder.h"
 #include "kernel/title_state.h"
 
@@ -62,6 +63,13 @@ APU::~APU() {
 Result<void> APU::Setup() {
   if (X_STATUS status = xma_decoder_->Setup(); status != X_STATUS_SUCCESS) {
     return Err(StatusError(status));
+  }
+  if (audio_) {
+    microphones_ = std::make_unique<UsbMicrophones>(runtime_, *audio_);
+    if (auto set = microphones_->Setup(); !set) {
+      REXAPU_ERROR("USB microphones: {}", set.error().GetDescription());
+      microphones_.reset();
+    }
   }
   worker_running_ = true;
   auto thread = std::make_unique<KernelThread>(runtime_, 128 * 1024, 0, [this]() {
@@ -184,6 +192,9 @@ void APU::StopWorker() {
 }
 
 void APU::Shutdown() {
+  if (microphones_) {
+    microphones_->Shutdown();
+  }
   StopWorker();
   std::lock_guard lock(mutex_);
   for (Client& client : clients_) {

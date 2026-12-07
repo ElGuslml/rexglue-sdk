@@ -51,6 +51,8 @@
 #include "kernel/dispatcher.h"
 #include "kernel/title_state.h"
 #include "kernel/achievement_cache.h"
+#include "kernel/apu.h"
+#include "kernel/usb_microphones.h"
 #include <rex/platform/file.h>
 #include "kernel/module_registry.h"
 #include "kernel/notification_broadcaster.h"
@@ -878,6 +880,12 @@ Result<void> TitleState::WriteAchievementCache() {
   return Ok();
 }
 
+IUsbMicrophones::Presence TitleState::GetMicrophoneContext(u32 index, u32* out_context) {
+  kernel::APU* apu = apu_.get();
+  UsbMicrophones* microphones = apu ? apu->GetMicrophones() : nullptr;
+  return microphones ? microphones->GetContext(index, out_context) : Presence::kNotConfigured;
+}
+
 Result<void> TitleState::CreateXAM() {
   std::filesystem::path user_data_root = user_data_root_;
   if (!user_data_root.empty()) {
@@ -898,6 +906,7 @@ Result<void> TitleState::CreateXAM() {
           .file_system = *file_system_,
           .file_system_factory = *GetKernelServices()->file_system,
           .membase = memory_->GetMembase(),
+          .microphones = *this,
           .user_data_root = std::move(user_data_root),
       });
       !attached) {

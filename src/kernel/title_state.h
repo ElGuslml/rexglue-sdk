@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <rex/kernel/usb_microphones.h>
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -112,6 +114,7 @@ namespace kernel {
 class TitleState : public ITitleExit,
                    public ITitleDebugOutput,
                    public ITitleWorkspace,
+                   public IUsbMicrophones,
                    public rex::NonCopyable {
  public:
   /**
@@ -235,6 +238,9 @@ class TitleState : public ITitleExit,
 
   /** Returns the APU the XAudio and XMA exports reach, null before Launch. */
   kernel::APU* GetAPU() const { return apu_.get(); }
+
+  /** The USB microphones' presence for XAM (IUsbMicrophones), none before Launch. */
+  Presence GetMicrophoneContext(u32 index, u32* out_context) override;
 
   /** Parks or resumes the audio worker and the XMA decoder. */
   void SetAudioPaused(bool paused);

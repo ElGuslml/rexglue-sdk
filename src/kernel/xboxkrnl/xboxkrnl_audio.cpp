@@ -19,6 +19,7 @@
 #include <rex/kernel/types/status.h>
 
 #include "kernel/apu.h"
+#include "kernel/usb_microphones.h"
 #include <rex/kernel/thread_state.h>
 #include "kernel/title_state.h"
 #include "kernel/kernel.h"
@@ -114,8 +115,18 @@ u32 XAudioSubmitRenderDriverFrame_entry(MappedVoid driver_ptr, MappedVoid sample
   return X_ERROR_SUCCESS;
 }
 
+/** The XDK's USB microphone library's requests (kernel/usb_microphones.h). */
+u32 MicDeviceRequest_entry(u32 request_ptr) {
+  kernel::APU* apu = kernel::GetCurrentState().GetAPU();
+  if (!apu || !apu->GetMicrophones()) {
+    return 0xC000009D;  // STATUS_DEVICE_NOT_CONNECTED
+  }
+  return apu->GetMicrophones()->Request(request_ptr);
+}
+
 }  // namespace rex::kernel::xboxkrnl
 
+REX_EXPORT(__imp__MicDeviceRequest, rex::kernel::xboxkrnl::MicDeviceRequest_entry)
 REX_EXPORT(__imp__XAudioGetSpeakerConfig, rex::kernel::xboxkrnl::XAudioGetSpeakerConfig_entry)
 REX_EXPORT(__imp__XAudioGetVoiceCategoryVolumeChangeMask,
            rex::kernel::xboxkrnl::XAudioGetVoiceCategoryVolumeChangeMask_entry)

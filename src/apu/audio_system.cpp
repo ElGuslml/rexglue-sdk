@@ -349,6 +349,21 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   return Ok();
 }
 
+std::vector<std::string> AudioSystem::ListRecordingDevices() {
+  rex::apu::IAudioDriver* driver = state_->driver;
+  return driver ? driver->ListRecordingDevices() : std::vector<std::string>{};
+}
+
+Result<std::unique_ptr<rex::apu::IAudioRecording>> AudioSystem::OpenRecording(
+    rex::apu::RecordingConfig config) {
+  rex::apu::IAudioDriver* driver = state_->driver;
+  if (!driver) {
+    return Err<std::unique_ptr<rex::apu::IAudioRecording>>(ErrorCategory::kNotImplemented,
+                                                           "no audio driver");
+  }
+  return driver->OpenRecording(std::move(config));
+}
+
 void AudioSystem::Stop() {
   if (!state_->thread.joinable()) {
     return;

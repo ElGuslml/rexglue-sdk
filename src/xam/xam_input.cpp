@@ -183,9 +183,23 @@ u32 XamInputGetKeystrokeEx_entry(MappedU32 user_index_ptr, u32 flags,
   return result;
 }
 
-i32 XamUserGetDeviceContext_entry(u32 user_index, [[maybe_unused]] u32 unk, MappedU32 out_ptr) {
+i32 XamUserGetDeviceContext_entry(u32 user_index, u32 unk, MappedU32 out_ptr) {
   // Titles read the output as zero when the call fails.
   *out_ptr = 0;
+  // The XDK's USB microphone library asks for its microphones 0 and 1 here
+  // (rex/kernel/usb_microphones.h).
+  if (unk == kernel::IUsbMicrophones::kDeviceType) {
+    u32 context = 0;
+    switch (CurrentTitle().microphones.GetMicrophoneContext(user_index, &context)) {
+      case kernel::IUsbMicrophones::Presence::kConnected:
+        *out_ptr = context;
+        return kernel::X_E_SUCCESS;
+      case kernel::IUsbMicrophones::Presence::kDisconnected:
+        return static_cast<i32>(kernel::X_E_DEVICE_NOT_CONNECTED);
+      case kernel::IUsbMicrophones::Presence::kNotConfigured:
+        break;
+    }
+  }
   if (!user_index || (user_index & 0xFF) == 0xFF) {
     return kernel::X_E_SUCCESS;
   } else {

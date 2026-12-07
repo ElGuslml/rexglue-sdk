@@ -70,6 +70,7 @@ endforeach ()
 set(REXKERNEL_SOURCES
     title_runtime.cpp
     achievement_cache.cpp
+    usb_microphones.cpp
     rexkernel_module.cpp
     elf_module.cpp
     map_parser.cpp
