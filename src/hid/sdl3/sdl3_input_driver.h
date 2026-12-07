@@ -63,6 +63,12 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
       "rest and full the axis's SDL values with the bar at rest and pressed all the way. The "
       "right stick's X is then that axis, from -32768 at rest to 32767");
   REX_SETTING(
+      bool, guitar_ps3_protocol, false,
+      "A PS3 Guitar Hero guitar (USB 12BA:0100, as a CRKD guitar on its P3 setting should "
+      "be) plays as an Xbox 360 guitar: yellow and blue, swapped on that protocol, put right, "
+      "and its whammy bar at rest at the middle of its axis. A launcher's calibration of the "
+      "bar still wins. For a title that plays guitars");
+  REX_SETTING(
       bool, guitar_whammy_rest, false,
       "A guitar's whammy bar (the right stick's X axis) is at rest, -32768, until the "
       "guitar reports a position: an Xbox 360 guitar reads 0 there, half pressed, until the "
@@ -92,6 +98,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   ScopeGuard device_remap_watch_;
   ScopeGuard calibration_watch_;
   ScopeGuard song_binds_watch_;
+  ScopeGuard ps3_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {

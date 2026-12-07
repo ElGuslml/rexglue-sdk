@@ -424,6 +424,65 @@ constexpr i32 kRestReach = 3277;
 
 enum class RightXRest : u8 { kUnknown, kStick, kBar };
 
+/**
+ * A PS3 Guitar Hero guitar: USB 12BA:0100, the ID that console's games look for, so a CRKD guitar
+ * should report it on its P3 setting too. SDL's PS3 driver reads its report as a DualShock 3's,
+ * whose Square and Triangle bits are this guitar's yellow and blue: as SDL's West and North they
+ * reach a title as X and Y, which are blue and yellow on an Xbox 360 guitar. Its bar rests at the
+ * middle of the axis (0x7F or 0x80, 0xFF all the way). PlasticBand's documentation of the protocol:
+ * Docs/Instruments/5-Fret Guitar/Guitar Hero/PS3.md.
+ */
+constexpr WhammyCalibration kPs3GuitarWhammy{SDL_GAMEPAD_AXIS_RIGHTX, 128, 32767};
+
+/**
+ * The same report through DirectInput, for a guitar SDL's PS3 driver did not take (that driver asks
+ * the device for a feature report first): without a mapping of its own it is no gamepad at all.
+ */
+constexpr char kPs3GuitarDirectInput[] =
+    "PS3 Guitar Hero guitar,a:b1,b:b2,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,"
+    "guide:b12,leftshoulder:b4,leftstick:b10,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b11,"
+    "rightx:a2,righty:a3,start:b9,x:b3,y:b0,";
+
+bool IsPs3Guitar(u16 vendor, u16 product) {
+  return vendor == 0x12BA && product == 0x0100;
+}
+
+/**
+ * Its mapping with yellow and blue put right. SDL's own has x:b2 and y:b3; any other (swapped
+ * already, when the guitar reconnects, or one from the mappings file) stays as it is.
+ */
+void MapPs3Guitar(SDL_JoystickID id) {
+  std::string mapping;
+  if (char* current = SDL_GetGamepadMappingForID(id)) {
+    mapping = current;
+    SDL_free(current);
+    const size_t x = mapping.find(",x:b2,");
+    const size_t y = mapping.find(",y:b3,");
+    if (x == std::string::npos || y == std::string::npos) {
+      return;
+    }
+    mapping[x + 4] = '3';
+    mapping[y + 4] = '2';
+  } else {
+    char guid[33] = {};
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof(guid));
+    mapping = std::string(guid) + "," + kPs3GuitarDirectInput;
+  }
+  if (SDL_SetGamepadMapping(id, mapping.c_str())) {
+    REXHID_INFO(
+        "SDL: a PS3 Guitar Hero guitar: yellow and blue put right, its whammy bar at rest at the "
+        "axis's middle.");
+  } else {
+    REXHID_WARN("SDL: a PS3 Guitar Hero guitar's mapping failed: {}", SDL_GetError());
+  }
+}
+
+/**
+ * How soon after a controller is added its D-pad's left, pressed, counts as held from its
+ * connection: the time a USB adapter takes to send its first reports.
+ */
+constexpr auto kDpadLeftStuckWindow = std::chrono::seconds(2);
+
 Error NotConnected() {
   return Error(ErrorCategory::kNotFound, "the pad disconnected");
 }
@@ -558,6 +617,13 @@ struct SDL3InputDriver::State {
      * itself as a gamepad (a CRKD guitar in its Xbox 360 mode may) has its bar there, at -32768.
      */
     RightXRest right_x_rest = RightXRest::kUnknown;
+    /**
+     * A PlayStation 2 guitar through a USB adapter holds its D-pad's left at all times: held since
+     * the controller connected, it is left out until it is let go.
+     */
+    std::chrono::steady_clock::time_point added_at{};
+    bool dpad_left_checked = false;
+    bool dpad_left_stuck = false;
     /** The buttons for songs on Guitar Hero III's layout (hid.sdl.gamepad_song_binds). */
     SongSources song_sources = kDefaultSongSources;
     i32 right_x_still_value = 0;
@@ -566,6 +632,8 @@ struct SDL3InputDriver::State {
 
   IDriverContext* context = nullptr;
   std::atomic<u64> revision{1};
+  /** hid.sdl.guitar_ps3_protocol, set by its watch on the writing thread. */
+  std::atomic<bool> guitar_ps3_protocol{false};
   /** hid.sdl.guitar_whammy_rest, set by its watch on the writing thread. */
   std::atomic<bool> guitar_whammy_rest{false};
   std::atomic<bool> running{false};
@@ -678,8 +746,12 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
         SDL_GetGamepadName(controller.sdl));
   }
   controller.song_sources = song;
-  const WhammyCalibration whammy =
+  WhammyCalibration whammy =
       WhammyCalibrationFor(calibration_text_copy, serial ? serial : "", guid);
+  if (whammy.axis < 0 && guitar_ps3_protocol.load(std::memory_order_relaxed) &&
+      IsPs3Guitar(SDL_GetGamepadVendor(controller.sdl), SDL_GetGamepadProduct(controller.sdl))) {
+    whammy = kPs3GuitarWhammy;
+  }
   if (whammy.axis != controller.whammy.axis || whammy.rest != controller.whammy.rest ||
       whammy.full != controller.whammy.full) {
     controller.whammy = whammy;
@@ -780,6 +852,13 @@ void SDL3InputDriver::State::OnJoystickAddedLocked(const SDL_Event& event) {
   REXHID_DEBUG("SDL JoystickAdded: \"{}\", VendorID(0x{:04X}), ProductID(0x{:04X}), mapped({})",
                name ? name : "?", SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id),
                is_gamepad);
+  // Before the gamepad's event, which comes next: the mapping is read when it is opened (without
+  // one, SDL sends the gamepad's event as the mapping is set).
+  if (guitar_ps3_protocol.load(std::memory_order_relaxed) &&
+      IsPs3Guitar(SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id))) {
+    MapPs3Guitar(id);
+    return;
+  }
   if (!is_gamepad) {
     REXHID_WARN(
         "SDL JoystickAdded: \"{}\" has no gamepad mapping, so it will not be usable. Add "
@@ -809,6 +888,17 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
       SDL_GetGamepadName(gamepad), SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad),
       controller.xinput_slot, guid, serial && *serial ? serial : "none");
   ResolveRemapLocked(controller);
+  // A PlayStation 2 guitar through a USB adapter: its D-pad's left already held as it connects (or
+  // pressed within kDpadLeftStuckWindow, as the adapter's first reports arrive: OnButtonLocked).
+  controller.added_at = std::chrono::steady_clock::now();
+  if (SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) {
+    controller.dpad_left_checked = true;
+    controller.dpad_left_stuck = true;
+    REXHID_INFO(
+        "SDL: \"{}\"'s D-pad's left is held as it connects (a PlayStation 2 guitar through an "
+        "adapter holds it at all times): left out until it is let go.",
+        SDL_GetGamepadName(gamepad));
+  }
   if (guitar_whammy_rest.load(std::memory_order_relaxed) &&
       SDL_GetJoystickType(SDL_GetGamepadJoystick(gamepad)) == SDL_JOYSTICK_TYPE_GUITAR) {
     controller.whammy_unknown = true;
@@ -894,6 +984,28 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
   if (!controller || event.gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT) {
     return;
   }
+  // The D-pad's left held since the controller connected (a PlayStation 2 guitar through a USB
+  // adapter, which holds it at all times; a controller is not connected with its D-pad held): left
+  // out until it is let go.
+  if (event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
+    if (event.gbutton.down && !controller->dpad_left_checked &&
+        std::chrono::steady_clock::now() - controller->added_at < kDpadLeftStuckWindow) {
+      controller->dpad_left_stuck = true;
+      REXHID_INFO(
+          "SDL: \"{}\"'s D-pad's left is held from its connection (a PlayStation 2 guitar through "
+          "an adapter holds it at all times): left out until it is let go.",
+          SDL_GetGamepadName(controller->sdl));
+    }
+    controller->dpad_left_checked = true;
+    if (controller->dpad_left_stuck) {
+      if (event.gbutton.down) {
+        return;
+      }
+      controller->dpad_left_stuck = false;
+      REXHID_INFO("SDL: \"{}\"'s D-pad's left let go: read again.",
+                  SDL_GetGamepadName(controller->sdl));
+    }
+  }
   // The controller's own button; the guest's follow from the remap (the standard layout by
   // default). Holding two inputs of one control and releasing one keeps it held.
   if (event.gbutton.down) {
@@ -954,6 +1066,10 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
       std::lock_guard<std::mutex> guard(state->remap_mutex);
       state->device_remap_text = text;
     }
+    state->remap_changed = true;
+  });
+  ps3_watch_ = guitar_ps3_protocol.Bind([state = state_](const bool& on) {
+    state->guitar_ps3_protocol.store(on, std::memory_order_relaxed);
     state->remap_changed = true;
   });
   song_binds_watch_ = gamepad_song_binds.Bind([state = state_](const std::string& text) {
@@ -1025,6 +1141,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     device_remap_watch_.Reset();
     calibration_watch_.Reset();
     song_binds_watch_.Reset();
+    ps3_watch_.Reset();
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
@@ -1042,6 +1159,7 @@ void SDL3InputDriver::Shutdown() {
   device_remap_watch_.Reset();
   calibration_watch_.Reset();
   song_binds_watch_.Reset();
+  ps3_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {

@@ -461,3 +461,31 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_whammy_calibration makes an 
   driver->Shutdown();
   context.RunPosted();
 }
+
+REX_TEST_CASE_METHOD(Fixture, "sdl3 a D-pad left held from the connection is left out until let go",
+                     "[hid][sdl3]") {
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  {
+    VirtualPad pad(*driver, context);
+    const auto buttons = [&] {
+      auto state = driver->GetDeviceState(pad.id);
+      REQUIRE(state.has_value());
+      return state->buttons;
+    };
+    // Pressed as the controller's first reports come (a PlayStation 2 guitar's adapter).
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_LEFT, true));
+    CHECK(buttons() == 0);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_LEFT, false));
+    CHECK(buttons() == 0);
+    // Let go once: read again.
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_LEFT, true));
+    CHECK(buttons() == rex::hid::kPadDPadLeft);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_LEFT, false));
+  }
+  driver->Shutdown();
+  context.RunPosted();
+}

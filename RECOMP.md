@@ -114,7 +114,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 68 | `4474b94d` | ported | debug_hotkeys, and a key the keyboard's controller plays fires no bind |
 | 69 | `a8221050` | pending | audio_keep_time never drops a frame the device is about to take |
 | 70 | `df341f97` | pending | a precise vblank timer; just under a VRR display's top rate |
-| 71 | `71362845` | pending | guitar_ps3_protocol, a PS3 Guitar Hero guitar as an Xbox 360 guitar |
+| 71 | `71362845` | ported | guitar_ps3_protocol, a PS3 Guitar Hero guitar as an Xbox 360 guitar |
 | 72 | `0a7c86cc` | pending | gamepad_tilt_calibration, the tilt from any axis or the accelerometer |
 | 73 | `bb609c09` | pending | SPIR-V translator reads the resolution scale from the system constants |
 | 74 | `4023cbf0` | pending | ReXApp::OnToolMode, an app's own tool mode before any window or guest |
@@ -143,7 +143,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 97 | `6ffd5a15` | pending | Online play: a closed connection is renewed with an address of its own |
 | 98 | `53a53240` | pending | Online play: an invite whose party is gone before the game is told is dropped |
 | 99 | `951c8d45` | pending | Online play: the host's port opened on its router by UPnP |
-| 100 | `1c5766b1` | pending | Input: a host UI's filter sees the controller as held |
+| 100 | `1c5766b1` | ported (with 34) | Input: a host UI's filter sees the controller as held |
 | 101 | `9da90892` | pending | Online play through Steam: a friend in this game is listed even when Steam hides its game |
 | 102 | `53d80d6b` | pending | Online play: a friend is taken to its host's party once per join |
 | 103 | `4348a344` | upstream | UI: the mouse cursor hidden over the game while it is not moved |
@@ -180,7 +180,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 134 | `5aa58df0` | upstream | Graphics: the "invalid" texture fetch constant line is a debug line |
 | 135 | `c84e35c7` | upstream | Core: config files and the log in a folder whose name is not ASCII |
 | 136 | `78169ba3` | upstream | Kernel: object references and APCs as a game's completion routines need them |
-| 137 | `ecaea82a` | pending | input: leave out a D-pad left held since a controller connected (PS2 guitars) |
+| 137 | `ecaea82a` | ported (with 71) | input: leave out a D-pad left held since a controller connected (PS2 guitars) |
 | 138 | new | ported | platform: SleepOnTimer, a sleep on the high resolution timer without SleepFor's spin |
 | 139 | new | ported | input: ReleaseUIBlock without the input lock (the UI thread and a pad read waited for each other) |
 
