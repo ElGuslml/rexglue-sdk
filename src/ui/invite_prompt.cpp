@@ -1,24 +1,21 @@
 /**
  * @file        ui/invite_prompt.cpp
- * @brief       Online play: the prompt for an invite received from a friend's title (see
+ * @brief       Online play: the card for an invite received from a friend's title (see
  *              ui/invite_prompt.h)
  *
  * @license     BSD 3-Clause License, as the rest of the SDK (LICENSE in the project root). Added on
- *              the recomp branch of ElGuslml/rexglue-sdk (RECOMP.md, change 92).
+ *              the recomp branch of ElGuslml/rexglue-sdk (RECOMP.md, changes 92 and 96).
  */
 
 #include "ui/invite_prompt.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <memory>
 #include <utility>
 
 #include <imgui.h>
 
-#include <rex/hid/input_system.h>
-#include <rex/hid/pad.h>
 #include <rex/logging/log_category.h>
 #include <rex/ui/style.h>
 #include <rex/ui/ui_system.h>
@@ -28,24 +25,35 @@
 namespace rex::ui {
 namespace {
 
-constexpr u32 kMaxUsers = 4;
+using Clock = std::chrono::steady_clock;
+
+constexpr f32 kEnterSeconds = 0.4f;
+constexpr f32 kExitSeconds = 0.45f;
+/** After the hold: "Joining..." this long before the card goes. */
+constexpr f32 kJoinedSeconds = 1.5f;
 
 struct Texts {
   const char* title;
-  const char* invites; /**< "{} invites you to play.", {} for the name. */
-  const char* join;
-  const char* ignore;
+  const char* invites; /**< "{} invites you to play", {} for the name. */
+  const char* hold;    /**< Before the button: "Hold". */
+  const char* to_join; /**< After it: "to join". */
+  const char* joining;
 };
 
 /** The texts for an XLanguage; the languages without texts get English. */
 const Texts& TextsFor(u32 language) {
-  static const Texts kEnglish = {"Invite", "{} invites you to play.", "Join", "Ignore"};
-  static const Texts kGerman = {"Einladung", "{} lädt dich zum Spielen ein.", "Beitreten",
-                                "Ignorieren"};
-  static const Texts kFrench = {"Invitation", "{} vous invite à jouer.", "Rejoindre", "Ignorer"};
-  static const Texts kSpanish = {"Invitación", "{} te invita a jugar.", "Unirse", "Ignorar"};
-  static const Texts kItalian = {"Invito", "{} ti invita a giocare.", "Unisciti", "Ignora"};
-  static const Texts kPortuguese = {"Convite", "{} convida você para jogar.", "Entrar", "Ignorar"};
+  static const Texts kEnglish = {"INVITE", "{} invites you to play", "Hold", "to join",
+                                 "Joining..."};
+  static const Texts kGerman = {"EINLADUNG", "{} lädt dich zum Spielen ein", "Halte",
+                                "zum Beitreten", "Beitreten..."};
+  static const Texts kFrench = {"INVITATION", "{} vous invite à jouer", "Maintenez",
+                                "pour rejoindre", "Connexion..."};
+  static const Texts kSpanish = {"INVITACIÓN", "{} te invita a jugar", "Mantén", "para unirte",
+                                 "Uniéndote..."};
+  static const Texts kItalian = {"INVITO", "{} ti invita a giocare", "Tieni premuto", "per unirti",
+                                 "Ti stai unendo..."};
+  static const Texts kPortuguese = {"CONVITE", "{} convida você para jogar", "Segure",
+                                    "para entrar", "Entrando..."};
   switch (language) {
     case 3:
       return kGerman;
@@ -62,39 +70,55 @@ const Texts& TextsFor(u32 language) {
   }
 }
 
+f32 Seconds(Clock::duration duration) {
+  return std::chrono::duration<f32>(duration).count();
+}
+
 }  // namespace
 
-/** The dialog, drawn with the overlays. Every hook runs on the UI thread. */
-class InvitePrompt::Dialog final : public DialogBase {
+/** The card, drawn with the overlays. Every hook runs on the UI thread. */
+class InvitePrompt::Card final : public DialogBase {
  public:
-  Dialog(InvitePrompt& owner, u32 language) : owner_(owner), texts_(TextsFor(language)) {}
+  Card(InvitePrompt& owner, u32 language) : owner_(owner), texts_(TextsFor(language)) {}
 
-  /** Drawn with the title's frames: the title keeps running behind the dialog. */
-  bool NeedsContinuousPaint() const override { return false; }
-
-  /** The title reads the pads at rest while the dialog shows, not while it waits. */
-  bool WantsExclusiveInput() const override { return shown_; }
+  /** It moves while it shows (the slide, the time left), also while the title draws nothing. */
+  bool NeedsContinuousPaint() const override { return shown_ || joining_; }
 
   void OnClose() override {
-    owner_.dialog_added_ = false;
+    owner_.card_added_ = false;
     {
       std::lock_guard lock(owner_.mutex_);
       owner_.open_ = false;
+      owner_.held_since_ = {};
     }
-    // An invite that came as this one was answered gets a dialog of its own.
+    // An invite that came as this one went gets a card of its own.
     InvitePrompt& owner = owner_;
-    owner.ui_.PostTask([&owner] { owner.OpenDialog(); });
+    owner.ui_.PostTask([&owner] { owner.OpenCard(); });
   }
 
   bool Draw(ImGuiIO& io) override {
-    std::string inviter;
+    const Clock::time_point now = Clock::now();
+    if (joining_) {
+      const f32 joined = Seconds(now - joined_at_);
+      if (joined >= kJoinedSeconds) {
+        return false;
+      }
+      Paint(io, inviter_, 0.0f, 1.0f, joined);
+      return true;
+    }
+
     std::shared_ptr<MoveOnlyFunction<bool()>> condition;
     {
       std::lock_guard lock(owner_.mutex_);
       if (!owner_.answer_) {
         return false;
       }
-      inviter = owner_.inviter_;
+      if (owner_.generation_ != generation_) {
+        // A newer invite: the card starts again for it.
+        generation_ = owner_.generation_;
+        inviter_ = owner_.inviter_;
+        shown_ = false;
+      }
       condition = owner_.condition_;
     }
     if (!shown_) {
@@ -102,161 +126,167 @@ class InvitePrompt::Dialog final : public DialogBase {
       if (condition && *condition && !(*condition)()) {
         return true;
       }
-      shown_ = true;
-      {
-        std::lock_guard lock(owner_.mutex_);
-        owner_.open_ = true;
+      std::lock_guard lock(owner_.mutex_);
+      if (owner_.generation_ != generation_) {
+        return true;
       }
-      REXUI_INFO("[invite_prompt] {} invites you to play (A: join, B: ignore)", inviter);
+      shown_ = true;
+      shown_at_ = now;
+      enter_since_ = {};
+      owner_.open_ = true;
+      owner_.held_since_ = {};
+      REXUI_INFO("[invite_prompt] {} invites you to play (hold START to join)", inviter_);
     }
 
-    // The controller: a new press of A joins, of B ignores.
-    bool join = false;
-    bool ignore = false;
-    PollController(&join, &ignore);
-    // The keyboard: Enter joins, Escape ignores.
-    if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
-      join = true;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-      ignore = true;
+    // START on any controller (the host filter), or Enter on the keyboard.
+    const bool enter = ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter);
+    if (!enter) {
+      enter_since_ = {};
+    } else if (enter_since_ == Clock::time_point{}) {
+      enter_since_ = now;
     }
+    f32 hold = enter ? Seconds(now - enter_since_) : 0.0f;
+    {
+      std::lock_guard lock(owner_.mutex_);
+      for (const Clock::time_point since : owner_.held_since_) {
+        if (since != Clock::time_point{}) {
+          hold = std::max(hold, Seconds(now - since));
+        }
+      }
+    }
+    const f32 age = Seconds(now - shown_at_);
+    if (hold >= kHoldSeconds) {
+      if (owner_.AnswerIf(generation_, true)) {
+        REXUI_INFO("[invite_prompt] Joining");
+        shown_ = false;
+        joining_ = true;
+        joined_at_ = now;
+        Paint(io, inviter_, 0.0f, 1.0f, 0.0f);
+      }
+      return true;
+    }
+    if (age >= kShowSeconds) {
+      if (owner_.AnswerIf(generation_, false)) {
+        REXUI_INFO("[invite_prompt] Ignored");
+      }
+      return false;
+    }
+    Paint(io, inviter_, age, hold / kHoldSeconds, -1.0f);
+    return true;
+  }
 
+ private:
+  /**
+   * Draws the card.
+   *
+   * @param age Seconds since it came up.
+   * @param hold START's hold, 0 to 1.
+   * @param joined Seconds since the hold joined, negative before.
+   */
+  void Paint(ImGuiIO& io, const std::string& inviter, f32 age, f32 hold, f32 joined) const {
     std::string message = texts_.invites;
     if (const size_t at = message.find("{}"); at != std::string::npos) {
       message.replace(at, 2, inviter);
     }
 
-    // DialogStyle, in Barlow, scaled with the screen's height. The layout in pixels of a 720-line
-    // screen, as the quit prompt's.
-    constexpr f32 kPad = 28.0f;
-    constexpr f32 kTitleEm = 13.0f;
-    constexpr f32 kMessageEm = 18.0f;
-    constexpr f32 kChoiceHeight = 40.0f;
-    constexpr f32 kGap = 12.0f;
-    const f32 scale = dialog::Painter::ScaleFor(io);
-    const dialog::Painter back(owner_.ui_, ImGui::GetBackgroundDrawList(), scale);
-    const DialogStyle& style = back.style();
-    const f32 max_text = std::min(back.Px(520.0f), io.DisplaySize.x - back.Px(96.0f));
-    const f32 message_width =
-        std::min(back.Measure(DialogFont::kSemiBold, kMessageEm, message), max_text);
-    const f32 message_height = back.Paragraph(DialogFont::kSemiBold, kMessageEm, ImVec2(0, 0),
-                                              max_text, style.text, message, 0, false);
-    const f32 join_width = ChoiceWidth(back, texts_.join);
-    const f32 ignore_width = ChoiceWidth(back, texts_.ignore);
-    const f32 choices_width = join_width + back.Px(kGap) + ignore_width;
-    const f32 width =
-        std::max({message_width, choices_width, back.Px(300.0f)}) + back.Px(kPad) * 2.0f;
-    const f32 title_height = back.LineHeight(kTitleEm);
-    const f32 height = back.Px(kPad) * 2.0f + title_height + back.Px(8.0f) + message_height +
-                       back.Px(22.0f) + back.Px(kChoiceHeight);
-    const ImVec2 min(std::floor((io.DisplaySize.x - width) * 0.5f),
-                     std::floor((io.DisplaySize.y - height) * 0.5f));
-    const ImVec2 max(min.x + width, min.y + height);
+    // In: it slides down from above and fades in. Out (the time up, or after "Joining..."): it
+    // fades, rising a little.
+    const bool is_joined = joined >= 0.0f;
+    const f32 shown_for = is_joined ? kJoinedSeconds : kShowSeconds;
+    const f32 time = is_joined ? joined : age;
+    f32 enter = is_joined ? 1.0f : std::min(1.0f, age / kEnterSeconds);
+    enter = 1.0f - (1.0f - enter) * (1.0f - enter) * (1.0f - enter);
+    const f32 exit = std::clamp((time - (shown_for - kExitSeconds)) / kExitSeconds, 0.0f, 1.0f);
+    const f32 alpha =
+        (is_joined ? 1.0f : std::min(1.0f, age / (kEnterSeconds * 0.6f))) * (1.0f - exit);
+    const f32 left = is_joined
+                         ? 0.0f
+                         : 1.0f - std::clamp((age - kEnterSeconds) /
+                                                 (kShowSeconds - kEnterSeconds - kExitSeconds),
+                                             0.0f, 1.0f);
 
-    // The game dimmed behind the dialog, the card.
-    back.list()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, back.Pack(style.dim_background));
-    back.Shadow(min, max, style.rounding);
-    back.Rect(min, max, style.background, style.rounding);
-    back.Border(min, max, style.border, style.rounding);
-
-    ImGui::SetNextWindowPos(min, ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::Begin("##invite_prompt", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
-                     ImGuiWindowFlags_NoNav);
-    const dialog::Painter p(owner_.ui_, ImGui::GetWindowDrawList(), scale);
-    // The title, then the message, centered line by line.
-    const f32 title_width = p.Measure(DialogFont::kCondensedBold, kTitleEm, texts_.title, 0.08f);
-    p.Text(DialogFont::kCondensedBold, kTitleEm,
-           ImVec2(min.x + (width - title_width) * 0.5f, min.y + p.Px(kPad)), style.accent,
-           texts_.title, 0.08f);
-    p.Paragraph(
-        DialogFont::kSemiBold, kMessageEm,
-        ImVec2(min.x + (width - max_text) * 0.5f, min.y + p.Px(kPad) + title_height + p.Px(8.0f)),
-        max_text, style.text, message, 0, true, 0.5f);
-    // The two choices, centered under the message.
-    const f32 choice_y = max.y - p.Px(kPad) - p.Px(kChoiceHeight);
-    const f32 choice_x = min.x + (width - choices_width) * 0.5f;
-    ImGui::SetCursorScreenPos(ImVec2(choice_x, choice_y));
-    if (Choice(p, "##join", 'A', Color::FromRGBA(0.376f, 0.690f, 0.188f, 1.0f), texts_.join,
-               join_width)) {
-      join = true;
-    }
-    ImGui::SetCursorScreenPos(ImVec2(choice_x + join_width + p.Px(kGap), choice_y));
-    if (Choice(p, "##ignore", 'B', Color::FromRGBA(0.784f, 0.188f, 0.188f, 1.0f), texts_.ignore,
-               ignore_width)) {
-      ignore = true;
-    }
-    ImGui::End();
-    ImGui::PopStyleVar();
-
-    if (join || ignore) {
-      REXUI_INFO("[invite_prompt] {}", join ? "Joining" : "Ignored");
-      owner_.Answer(join);
-      return false;
-    }
-    return true;
-  }
-
- private:
-  /** A new press of A or B on any user's controller; the first read only records what is held. */
-  void PollController(bool* join, bool* ignore) {
-    rex::hid::IInputSystem* input = owner_.input_;
-    if (!input) {
-      return;
-    }
-    for (u32 user = 0; user < kMaxUsers; ++user) {
-      const auto read = input->GetStateForUI(user);
-      const u16 buttons = read ? static_cast<u16>(read->buttons) : 0;
-      const u16 pressed = primed_ ? static_cast<u16>(buttons & ~previous_[user]) : 0;
-      previous_[user] = buttons;
-      *join = *join || (pressed & rex::hid::kPadA) != 0;
-      *ignore = *ignore || (pressed & rex::hid::kPadB) != 0;
-    }
-    primed_ = true;
-  }
-
-  /**
-   * A choice: a rounded button with the controller button as a colored disc with its letter, then
-   * the label.
-   */
-  static f32 ChoiceWidth(const dialog::Painter& p, const char* label) {
-    return p.Px(14.0f + 24.0f + 10.0f + 18.0f) + p.Measure(DialogFont::kSemiBold, 15.0f, label);
-  }
-
-  /** Draws a choice. Clickable. */
-  static bool Choice(const dialog::Painter& p, const char* id, char letter, Color color,
-                     const char* label, f32 width) {
+    const dialog::Painter p(owner_.ui_, ImGui::GetForegroundDrawList(),
+                            dialog::Painter::ScaleFor(io), alpha);
     const DialogStyle& style = p.style();
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 size(width, p.Px(40.0f));
-    const bool clicked = ImGui::InvisibleButton(id, size);
-    const bool hovered = ImGui::IsItemHovered();
-    p.Rect(origin, ImVec2(origin.x + size.x, origin.y + size.y),
-           hovered ? style.hover : style.raised, 20.0f);
-    const f32 disc = p.Px(24.0f);
-    const ImVec2 center(origin.x + p.Px(14.0f) + disc * 0.5f, origin.y + size.y * 0.5f);
-    p.list()->AddCircleFilled(center, disc * 0.5f, p.Pack(color));
-    const char text[2] = {letter, 0};
-    const f32 letter_width = p.Measure(DialogFont::kCondensedBold, 14.0f, text);
-    p.Text(DialogFont::kCondensedBold, 14.0f,
-           ImVec2(center.x - letter_width * 0.5f, center.y - p.LineHeight(14.0f) * 0.5f),
-           colors::kWhite, text);
-    p.Text(DialogFont::kSemiBold, 15.0f,
-           ImVec2(origin.x + p.Px(14.0f) + disc + p.Px(10.0f),
-                  origin.y + (size.y - p.LineHeight(15.0f)) * 0.5f),
-           style.text, label);
-    return clicked;
+
+    // The layout, in pixels of a 720-line screen.
+    constexpr f32 kMargin = 20.0f;
+    constexpr f32 kPad = 14.0f;
+    constexpr f32 kBar = 3.0f;
+    constexpr f32 kKeyEm = 12.0f;
+    constexpr f32 kHeaderEm = 11.0f;
+    constexpr f32 kNameEm = 15.5f;
+    constexpr f32 kHintEm = 12.5f;
+    const f32 width = std::min(p.Px(420.0f), io.DisplaySize.x - p.Px(32.0f));
+    const f32 text_width = width - p.Px(kPad) * 2.0f;
+    const f32 key_height = p.Px(20.0f);
+    const f32 hint_height = std::max(p.LineHeight(kHintEm), key_height);
+    const f32 height = p.Px(kPad) * 2.0f + p.LineHeight(kHeaderEm) + p.Px(3.0f) +
+                       p.LineHeight(kNameEm) + p.Px(8.0f) + hint_height + p.Px(kBar + 6.0f);
+    const f32 x0 = std::floor((io.DisplaySize.x - width) * 0.5f);
+    const f32 y0 = std::floor(p.Px(kMargin) - (1.0f - enter) * (height + p.Px(kMargin + 12.0f)) -
+                              exit * p.Px(10.0f));
+    const ImVec2 min(x0, y0);
+    const ImVec2 max(x0 + width, y0 + height);
+
+    p.Shadow(min, max, style.rounding);
+    p.Rect(min, max, style.background, style.rounding);
+    p.Border(min, max, style.border, style.rounding);
+
+    const f32 tx = x0 + p.Px(kPad);
+    f32 ty = y0 + p.Px(kPad);
+    p.Text(DialogFont::kCondensedBold, kHeaderEm, ImVec2(tx, ty), style.accent,
+           p.Ellipsize(DialogFont::kCondensedBold, kHeaderEm, texts_.title, text_width), 0.14f);
+    ty += p.LineHeight(kHeaderEm) + p.Px(3.0f);
+    p.Text(DialogFont::kSemiBold, kNameEm, ImVec2(tx, ty), style.text,
+           p.Ellipsize(DialogFont::kSemiBold, kNameEm, message, text_width));
+    ty += p.LineHeight(kNameEm) + p.Px(8.0f);
+
+    const f32 text_y = ty + (hint_height - p.LineHeight(kHintEm)) * 0.5f;
+    if (is_joined) {
+      p.Text(DialogFont::kSemiBold, kHintEm, ImVec2(tx, text_y), style.accent, texts_.joining);
+    } else {
+      // "Hold [START] to join": the key's pill fills as it is held.
+      p.Text(DialogFont::kRegular, kHintEm, ImVec2(tx, text_y), style.muted, texts_.hold);
+      const f32 key_x = tx + p.Measure(DialogFont::kRegular, kHintEm, texts_.hold) + p.Px(6.0f);
+      constexpr const char* kKey = "START";
+      const f32 key_width =
+          p.Measure(DialogFont::kCondensedBold, kKeyEm, kKey, 0.08f) + p.Px(18.0f);
+      const ImVec2 key_min(key_x, ty + (hint_height - key_height) * 0.5f);
+      const ImVec2 key_max(key_min.x + key_width, key_min.y + key_height);
+      p.Rect(key_min, key_max, style.raised, 10.0f);
+      if (hold > 0.0f) {
+        p.Rect(key_min, ImVec2(key_min.x + key_width * std::min(hold, 1.0f), key_max.y),
+               style.accent, 10.0f);
+      }
+      p.Border(key_min, key_max, style.border, 10.0f);
+      p.Text(DialogFont::kCondensedBold, kKeyEm,
+             ImVec2(key_min.x + p.Px(9.0f), key_min.y + (key_height - p.LineHeight(kKeyEm)) * 0.5f),
+             hold > 0.5f ? style.on_accent : style.text, kKey, 0.08f);
+      p.Text(DialogFont::kRegular, kHintEm, ImVec2(key_max.x + p.Px(6.0f), text_y), style.muted,
+             texts_.to_join);
+    }
+
+    // The time left.
+    const ImVec2 bar_min(x0 + p.Px(kPad), y0 + height - p.Px(kPad * 0.5f + kBar));
+    const ImVec2 bar_max(x0 + width - p.Px(kPad), bar_min.y + p.Px(kBar));
+    p.Rect(bar_min, bar_max, style.raised, kBar * 0.5f);
+    if (left > 0.0f) {
+      p.Rect(bar_min, ImVec2(bar_min.x + (bar_max.x - bar_min.x) * left, bar_max.y), style.accent,
+             kBar * 0.5f);
+    }
   }
 
   InvitePrompt& owner_;
   const Texts& texts_;
+  /** The invite drawn (InvitePrompt::generation_ when it was taken), and its inviter. */
+  u64 generation_ = 0;
+  std::string inviter_;
   bool shown_ = false;
-  bool primed_ = false;
-  std::array<u16, kMaxUsers> previous_{};
+  Clock::time_point shown_at_{};
+  Clock::time_point enter_since_{};
+  bool joining_ = false;
+  Clock::time_point joined_at_{};
 };
 
 InvitePrompt::InvitePrompt(IUISystem& ui) : ui_(ui) {}
@@ -265,17 +295,15 @@ InvitePrompt::~InvitePrompt() {
   Answer(false);
 }
 
-void InvitePrompt::Attach(rex::hid::IInputSystem* input) {
-  input_ = input;
+void InvitePrompt::Attach() {
   attached_ = true;
-  OpenDialog();
+  OpenCard();
 }
 
 void InvitePrompt::Detach() {
   attached_ = false;
-  input_ = nullptr;
   // The window's dialogs go with it, without closing: a next window adds its own.
-  dialog_added_ = false;
+  card_added_ = false;
   Answer(false);
 }
 
@@ -287,6 +315,9 @@ void InvitePrompt::Show(std::string inviter, MoveOnlyFunction<void(bool)> answer
     replaced = std::move(answer_);
     inviter_ = std::move(inviter);
     answer_ = std::move(answer);
+    ++generation_;
+    open_ = false;
+    held_since_ = {};
   }
   if (replaced) {
     replaced(false);
@@ -296,7 +327,7 @@ void InvitePrompt::Show(std::string inviter, MoveOnlyFunction<void(bool)> answer
     Answer(false);
     return;
   }
-  ui_.PostTask([this] { OpenDialog(); });
+  ui_.PostTask([this] { OpenCard(); });
 }
 
 void InvitePrompt::SetCondition(MoveOnlyFunction<bool()> condition) {
@@ -310,8 +341,26 @@ bool InvitePrompt::IsOpen() const {
   return open_;
 }
 
-void InvitePrompt::OpenDialog() {
-  if (!attached_ || dialog_added_) {
+bool InvitePrompt::Filter(u32 user, const rex::hid::PadState& state, bool blocked) {
+  if (user >= held_since_.size()) {
+    return false;
+  }
+  std::lock_guard lock(mutex_);
+  // Another dialog has the pads: its START is not the card's.
+  if (!open_ || blocked || (state.buttons & rex::hid::kPadStart) == 0) {
+    held_since_[user] = {};
+    return false;
+  }
+  if (held_since_[user] == Clock::time_point{}) {
+    held_since_[user] = Clock::now();
+  }
+  // The title reads the pad at rest while START is held, so it does not pause; the hold is judged
+  // when the card is drawn.
+  return true;
+}
+
+void InvitePrompt::OpenCard() {
+  if (!attached_ || card_added_) {
     return;
   }
   {
@@ -320,17 +369,39 @@ void InvitePrompt::OpenDialog() {
       return;
     }
   }
-  dialog_added_ = true;
-  ui_.AddDialog(std::make_unique<Dialog>(*this, ui_.GetOverlayLanguage()));
+  card_added_ = true;
+  ui_.AddDialog(std::make_unique<Card>(*this, ui_.GetOverlayLanguage()));
+}
+
+MoveOnlyFunction<void(bool)> InvitePrompt::TakeAnswerLocked() {
+  MoveOnlyFunction<void(bool)> answer = std::move(answer_);
+  answer_ = nullptr;
+  open_ = false;
+  held_since_ = {};
+  return answer;
 }
 
 bool InvitePrompt::Answer(bool accept) {
   MoveOnlyFunction<void(bool)> answer;
   {
     std::lock_guard lock(mutex_);
-    answer = std::move(answer_);
-    answer_ = nullptr;
-    open_ = false;
+    answer = TakeAnswerLocked();
+  }
+  if (!answer) {
+    return false;
+  }
+  answer(accept);
+  return true;
+}
+
+bool InvitePrompt::AnswerIf(u64 generation, bool accept) {
+  MoveOnlyFunction<void(bool)> answer;
+  {
+    std::lock_guard lock(mutex_);
+    if (generation_ != generation) {
+      return false;
+    }
+    answer = TakeAnswerLocked();
   }
   if (!answer) {
     return false;

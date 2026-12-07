@@ -234,16 +234,9 @@ QuitPrompt::~QuitPrompt() = default;
 void QuitPrompt::Attach(rex::hid::IInputSystem* input, MoveOnlyFunction<void()> close) {
   input_ = input;
   close_ = std::move(close);
-  if (input_) {
-    filter_guard_ =
-        input_->SetHostInputFilter([this](u32 user, const rex::hid::PadState& state, bool blocked) {
-          return Filter(user, state, blocked);
-        });
-  }
 }
 
 void QuitPrompt::Detach() {
-  filter_guard_.Reset();
   input_ = nullptr;
   close_ = {};
   std::lock_guard lock(mutex_);

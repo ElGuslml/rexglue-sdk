@@ -48,14 +48,15 @@ class QuitPrompt {
   QuitPrompt& operator=(const QuitPrompt&) = delete;
 
   /**
-   * Starts watching the title's reads of the pads. UI thread, when the window opens.
+   * Starts taking the title's reads of the pads (Filter, which the UI system installs as the input
+   * system's host filter, with the invite card's). UI thread, when the window opens.
    *
    * @param input The input system, or null for none (the prompt never opens then).
    * @param close Closes the window as its close button does. UI thread.
    */
   void Attach(rex::hid::IInputSystem* input, MoveOnlyFunction<void()> close);
 
-  /** Stops watching and forgets the window. UI thread, when the window closes. */
+  /** Forgets the window. UI thread, when the window closes, after the filter is removed. */
   void Detach();
 
   /** The title shows a screen the player can quit from in this frame. Any thread. */
@@ -71,11 +72,19 @@ class QuitPrompt {
   /** Reports whether the dialog is open or opening. Any thread. */
   bool IsOpen() const;
 
+  /**
+   * The host input filter's part (IInputSystem::HostInputFilter): a press of B that begins while
+   * the title offers the prompt opens it, and the dialog's presses come through here. On the
+   * title's reading thread with the input lock held.
+   *
+   * @return True to take the read.
+   */
+  bool Filter(u32 user, const rex::hid::PadState& state, bool blocked);
+
  private:
   class Dialog;
   friend class Dialog;
 
-  bool Filter(u32 user, const rex::hid::PadState& state, bool blocked);
   void OpenDialog();
 
   IUISystem& ui_;
@@ -84,7 +93,6 @@ class QuitPrompt {
   // UI thread.
   rex::hid::IInputSystem* input_ = nullptr;
   MoveOnlyFunction<void()> close_;
-  ScopeGuard filter_guard_;
 
   std::atomic<i64> offered_at_{0};  /**< Steady clock ticks of the last Offer, 0 for never. */
   std::atomic<bool> accept_{false}; /**< A new press of A while the dialog shows. */

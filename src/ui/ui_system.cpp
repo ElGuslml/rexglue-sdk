@@ -373,7 +373,17 @@ void UISystem::State::OpenWindow() {
     audio->SetFocused(focused.load());
   }
   quit_prompt.Attach(input, [this] { RequestClose(); });
-  invite_prompt.Attach(input);
+  invite_prompt.Attach();
+  if (input) {
+    // Both see every read: the invite card takes START while it shows, the quit prompt opens on
+    // B.
+    prompts_filter =
+        input->SetHostInputFilter([this](u32 user, const rex::hid::PadState& pad, bool blocked) {
+          const bool card_took = invite_prompt.Filter(user, pad, blocked);
+          const bool prompt_took = quit_prompt.Filter(user, pad, blocked);
+          return card_took || prompt_took;
+        });
+  }
 }
 
 void UISystem::State::CloseWindow() {
@@ -392,6 +402,7 @@ void UISystem::State::CloseWindow() {
       block_held.store(false);
     }
   }
+  prompts_filter.Reset();
   quit_prompt.Detach();
   invite_prompt.Detach();
   watches.clear();

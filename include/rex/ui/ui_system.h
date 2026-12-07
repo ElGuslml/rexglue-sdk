@@ -383,11 +383,12 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
   virtual bool IsQuitPromptOpen() const = 0;
 
   /**
-   * Online play: asks the player about an invite from a friend's title. A dialog over the dimmed
-   * game says "<inviter> invites you to play" in the overlays' language; A or Enter joins, B or
-   * Escape ignores, and the mouse works too. While it shows the title reads the pads at rest. It
-   * shows when SetInvitePromptCondition allows; a newer invite replaces one not answered yet,
-   * which is answered as ignored. Without a window the invite is ignored at once. Any thread.
+   * Online play: shows an invite from a friend's title. A card at the top of the screen says
+   * "<inviter> invites you to play" in the overlays' language for 15 seconds; holding START on
+   * any controller, or Enter, for 2 seconds joins, and letting it go by ignores it. Nothing is
+   * blocked: the title plays on, except START, which the card takes while it shows. It shows
+   * when SetInvitePromptCondition allows; a newer invite replaces one not answered yet, which is
+   * answered as ignored. Without a window the invite is ignored at once. Any thread.
    *
    * @param inviter The friend's name.
    * @param answer Called once with the player's choice, true to join: on the UI thread, or on the
@@ -396,7 +397,7 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
   virtual void ShowInvitePrompt(std::string inviter, MoveOnlyFunction<void(bool)> answer) = 0;
 
   /**
-   * Sets when the title may show the invite prompt (Guitar Hero: not while a song is played).
+   * Sets when the title may show the invite card (Guitar Hero: not while a song is played).
    * Asked on the UI thread every frame while an invite waits; it reads the title's state and must
    * not call back into the prompt. Any thread.
    *
@@ -404,7 +405,7 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
    */
   virtual void SetInvitePromptCondition(MoveOnlyFunction<bool()> condition) = 0;
 
-  /** Reports whether the invite prompt shows. Any thread. */
+  /** Reports whether the invite card shows an invite still to be answered. Any thread. */
   virtual bool IsInvitePromptOpen() const = 0;
 
   /**

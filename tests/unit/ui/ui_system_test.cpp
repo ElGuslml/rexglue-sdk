@@ -904,7 +904,7 @@ REX_TEST_CASE("RunSynchronous inside a setting change function returns without r
   CHECK(ran);
 }
 
-REX_TEST_CASE("the invite prompt joins on Enter", "[ui][online]") {
+REX_TEST_CASE("the invite card joins when Enter is held, and blocks nothing", "[ui][online]") {
   UIApp app;
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
@@ -917,22 +917,79 @@ REX_TEST_CASE("the invite prompt joins on Enter", "[ui][online]") {
   });
   Frames(app, ui, renderer, 3);
   REQUIRE(ui.IsInvitePromptOpen());
-  CHECK(ui.IsExclusiveInputActive());
-  CHECK(calls == 0);
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  // A short press does not join.
   rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kReturn);
   app.Pump();
   Frames(app, ui, renderer, 2);
   rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kReturn);
   app.Pump();
   Frames(app, ui, renderer, 2);
+  CHECK(calls == 0);
+  // Held for kHoldSeconds: it joins.
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kReturn);
+  app.Pump();
+  const auto held = std::chrono::steady_clock::now();
+  while (calls == 0 && std::chrono::steady_clock::now() - held < std::chrono::seconds(5)) {
+    Frames(app, ui, renderer, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
   REQUIRE(calls == 1);
   CHECK(joined);
+  CHECK(std::chrono::steady_clock::now() - held >= std::chrono::milliseconds(1900));
   CHECK_FALSE(ui.IsInvitePromptOpen());
-  CHECK_FALSE(ui.IsExclusiveInputActive());
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kReturn);
+  app.Pump();
+  Frames(app, ui, renderer, 2);
   app.Shutdown();
 }
 
-REX_TEST_CASE("the invite prompt waits for the title, a newer invite replaces an older",
+REX_TEST_CASE("the invite card takes START from the title while it shows, held it joins",
+              "[ui][online]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(rex::hid::kPadStart);
+  ++g_fake[0].revision;
+  // No card: the title sees START.
+  auto before = input.GetState(0);
+  REQUIRE(before.has_value());
+  CHECK((before->state.buttons & rex::hid::kPadStart) != 0);
+  g_fake[0].states[1] = Buttons(0);
+  REQUIRE(input.GetState(0).has_value());
+
+  int calls = 0;
+  bool joined = false;
+  ui.ShowInvitePrompt("Friend", [&](bool accept) {
+    ++calls;
+    joined = accept;
+  });
+  Frames(app, ui, renderer, 3);
+  REQUIRE(ui.IsInvitePromptOpen());
+  // START held: the title reads the pad at rest, and the card counts the hold.
+  g_fake[0].states[1] = Buttons(rex::hid::kPadStart | rex::hid::kPadA);
+  const auto held = std::chrono::steady_clock::now();
+  bool start_seen = false;
+  while (calls == 0 && std::chrono::steady_clock::now() - held < std::chrono::seconds(5)) {
+    auto reading = input.GetState(0);
+    REQUIRE(reading.has_value());
+    start_seen = start_seen || (reading->state.buttons & rex::hid::kPadStart) != 0;
+    Frames(app, ui, renderer, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  REQUIRE(calls == 1);
+  CHECK(joined);
+  CHECK_FALSE(start_seen);
+  CHECK(std::chrono::steady_clock::now() - held >= std::chrono::milliseconds(1900));
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the invite card waits for the title, a newer invite replaces an older",
               "[ui][online]") {
   UIApp app;
   REQUIRE(app.Start());
@@ -943,26 +1000,26 @@ REX_TEST_CASE("the invite prompt waits for the title, a newer invite replaces an
   std::vector<std::pair<int, bool>> answers;
   ui.ShowInvitePrompt("First", [&](bool accept) { answers.push_back({1, accept}); });
   Frames(app, ui, renderer, 3);
-  // Waiting unseen: the title keeps its input.
+  // Waiting unseen.
   CHECK_FALSE(ui.IsInvitePromptOpen());
-  CHECK_FALSE(ui.IsExclusiveInputActive());
   ui.ShowInvitePrompt("Second", [&](bool accept) { answers.push_back({2, accept}); });
   REQUIRE(answers.size() == 1);
   CHECK(answers[0] == std::pair{1, false});
   allowed = true;
   Frames(app, ui, renderer, 3);
   REQUIRE(ui.IsInvitePromptOpen());
-  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kEscape);
-  app.Pump();
-  Frames(app, ui, renderer, 2);
-  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kEscape);
-  app.Pump();
-  Frames(app, ui, renderer, 2);
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  // A third while the card shows: the second is ignored, the card starts again.
+  ui.ShowInvitePrompt("Third", [&](bool accept) { answers.push_back({3, accept}); });
   REQUIRE(answers.size() == 2);
   CHECK(answers[1] == std::pair{2, false});
-  CHECK_FALSE(ui.IsInvitePromptOpen());
+  Frames(app, ui, renderer, 3);
+  CHECK(ui.IsInvitePromptOpen());
   ui.SetInvitePromptCondition({});
+  // Still unanswered when the app ends: ignored.
   app.Shutdown();
+  REQUIRE(answers.size() == 3);
+  CHECK(answers[2] == std::pair{3, false});
 }
 
 REX_TEST_CASE("an invite with no window is ignored at once", "[ui][online]") {

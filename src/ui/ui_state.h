@@ -122,6 +122,8 @@ struct UISystem::State {
   u32 prompt_count = 0;
   ui::QuitPrompt quit_prompt;
   ui::InvitePrompt invite_prompt;
+  /** The input system's host filter while the window is open: both prompts' parts. */
+  ScopeGuard prompts_filter;
   std::atomic<u32> overlay_language{0}; /**< SetOverlayLanguage's XLanguage, 0 for none. */
   std::mutex toast_mutex;
   std::unique_ptr<ui::AchievementToastDialog> toast;
