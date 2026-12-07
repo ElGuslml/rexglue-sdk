@@ -108,7 +108,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 62b | `fa21e394` | pending | audio_keep_time's log line outside the frames' lock |
 | 63 | `b4091a55` | pending | audio_thread_priority, the audio threads in "Pro Audio" (MMCSS) |
 | 64 | `29c06ff0` | pending | audio_wasapi_exclusive, sound through WASAPI in exclusive mode |
-| 65 | `34e1f46d` | pending | NtCancelIoFile succeeds; NtCancelIoFileEx finds nothing to cancel |
+| 65 | `34e1f46d` | ported | NtCancelIoFile succeeds; NtCancelIoFileEx finds nothing to cancel |
 | 66 | `6fd5386c` | ported | the device in use by changes; TakeDeviceKindChange for a game's hook |
 | 67 | `04f9b256` | ported | Shift, Ctrl and Alt as keys of their own for the keyboard's controller |
 | 68 | `4474b94d` | ported | debug_hotkeys, and a key the keyboard's controller plays fires no bind |

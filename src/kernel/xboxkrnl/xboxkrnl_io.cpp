@@ -277,6 +277,34 @@ u32 NtOpenFile_entry(MappedU32 handle_out, u32 desired_access,
  * @param byte_offset_ptr The file offset, or null.
  * @return The status.
  */
+/**
+ * The file reads and writes complete before NtReadFile and NtWriteFile return, so no I/O is ever
+ * pending to cancel. The kernel's NtCancelIoFile succeeds on a valid handle whether or not it
+ * cancelled anything; the stub returned the handle in r3, a negative status, and Guitar Hero 5 took
+ * its cancel of a character's model load as failed, left the request in an error state and loaded
+ * no character again (a clock icon).
+ */
+u32 NtCancelIoFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_status_block) {
+  if (!kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle)) {
+    return X_STATUS_INVALID_HANDLE;
+  }
+  if (io_status_block) {
+    io_status_block->status = X_STATUS_SUCCESS;
+    io_status_block->information = 0;
+  }
+  return X_STATUS_SUCCESS;
+}
+
+/** The request to cancel has completed already (above): not found, as the kernel reports it then.
+ */
+u32 NtCancelIoFileEx_entry(u32 file_handle, [[maybe_unused]] MappedVoid io_request_to_cancel,
+                           [[maybe_unused]] GuestPtrT<X_IO_STATUS_BLOCK> io_status_block) {
+  if (!kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle)) {
+    return X_STATUS_INVALID_HANDLE;
+  }
+  return X_STATUS_NOT_FOUND;
+}
+
 u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_ptr,
                      MappedVoid apc_context, GuestPtrT<X_IO_STATUS_BLOCK> io_status_block,
                      MappedVoid buffer, u32 buffer_length, MappedU64 byte_offset_ptr) {
@@ -1132,6 +1160,8 @@ u32 StfsControlDevice_entry(MappedVoid device_object, u32 code, MappedVoid buffe
 
 REX_EXPORT(__imp__NtCreateFile, rex::kernel::xboxkrnl::NtCreateFile_entry)
 REX_EXPORT(__imp__NtOpenFile, rex::kernel::xboxkrnl::NtOpenFile_entry)
+REX_EXPORT(__imp__NtCancelIoFile, rex::kernel::xboxkrnl::NtCancelIoFile_entry)
+REX_EXPORT(__imp__NtCancelIoFileEx, rex::kernel::xboxkrnl::NtCancelIoFileEx_entry)
 REX_EXPORT(__imp__NtReadFile, rex::kernel::xboxkrnl::NtReadFile_entry)
 REX_EXPORT(__imp__NtReadFileScatter, rex::kernel::xboxkrnl::NtReadFileScatter_entry)
 REX_EXPORT(__imp__NtWriteFile, rex::kernel::xboxkrnl::NtWriteFile_entry)
@@ -1183,8 +1213,6 @@ REX_EXPORT_STUB(__imp__NtSetSystemTime);
 REX_EXPORT_STUB(__imp__NtWriteFileGather);
 REX_EXPORT_STUB(__imp__IoAcquireCancelSpinLock);
 REX_EXPORT_STUB(__imp__IoReleaseCancelSpinLock);
-REX_EXPORT_STUB(__imp__NtCancelIoFile);
-REX_EXPORT_STUB(__imp__NtCancelIoFileEx);
 REX_EXPORT_STUB(__imp__SvodCreateDevice);
 
 REX_EXPORT_STUB(__imp__SataCdRomRecordReset);
