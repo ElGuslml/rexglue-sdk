@@ -34,6 +34,8 @@ The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.1
 - **upstream**: v0.13.1 does it; nothing here.
 - **ported**: a commit of this branch.
 - **pending**: not brought over yet.
+- **pending: NativeXRenderer's driver**: a hook only NativeXRenderer uses. NativeXRenderer becomes a Xenos graphics
+  driver of its own (`gpu.driver = native`), and that driver decides the form of each: brought over with it.
 - **dropped**: left out on purpose (the reason in the row).
 
 Rows from 138 on are new on this branch: what the old changes need from v0.13.1's code.
@@ -66,14 +68,14 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 23 | `698f896a` | ported | gpu: poll WAIT_REG_MEM every 100 us, not every millisecond |
 | 24 | `63082119` | upstream | cmake: stage the runtime DLLs and GPU plugins on every build |
 | 25 | `bdafbcab` | ported | codegen: keep a share_registers function's registers across calls |
-| 26 | `d542e5cf` | pending | gpu: optional draw observer in the command processor |
-| 27 | `ac4e8afa` | pending | gpu: switch to turn host rendering off (sync-only command processor) |
-| 28 | `8ff7a968` | pending | gpu: a sync-only consumer answers occlusion queries |
-| 29 | `acf3cf0b` | pending | gpu: a renderer that presents itself reads the guest's gamma ramp |
+| 26 | `d542e5cf` | pending: NativeXRenderer's driver | gpu: optional draw observer in the command processor |
+| 27 | `ac4e8afa` | pending: NativeXRenderer's driver | gpu: switch to turn host rendering off (sync-only command processor) |
+| 28 | `8ff7a968` | pending: NativeXRenderer's driver | gpu: a sync-only consumer answers occlusion queries |
+| 29 | `acf3cf0b` | pending: NativeXRenderer's driver | gpu: a renderer that presents itself reads the guest's gamma ramp |
 | 30 | `49ee79b5` | ported | gpu: SPIR-V translator reverts a fractional resolution scale |
-| 31 | `677ceef8` | pending | gpu: a renderer on its own thread holds the command processor's signals |
+| 31 | `677ceef8` | pending: NativeXRenderer's driver | gpu: a renderer on its own thread holds the command processor's signals |
 | 32 | `886447c8` | ported | gpu: keep SharedMemory::RequestRanges' merged ranges between calls |
-| 33 | `8eae8122` | pending | gpu: count the guest's swaps, tell a renderer when one executes |
+| 33 | `8eae8122` | pending: NativeXRenderer's driver | gpu: count the guest's swaps, tell a renderer when one executes |
 | 34 | `894cc861` | pending | ui: quit prompt offered on the title screen; input: a host input filter |
 | 35 | `61ccef74` | pending | ui: quit prompt through a condition, language set by the game |
 | 36 | `5a61aaf0` | pending | input: gamepad_remap, a controller's buttons moved to other Xbox 360 controls |
