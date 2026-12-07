@@ -314,6 +314,7 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 | `kernel.online_xuid` | `string` | `""` | locked in game | Online play: the online XUID to use instead of the profile's, as 16 hexadecimal digits beginning `0009`, for two instances of a game on one PC with copies of one profile. Empty uses the profile's. |
 | `kernel.online_port` | `u32` | `3074` | locked in game | Online play: the UDP port that the game takes for its friends, one port for every player. A second instance on one PC needs another. 0 takes a free one. 0 to 65535. |
 | `kernel.online_host` | `string` | `""` | locked in game | Online play: the friend whose game to join, as `address:port`, a direct connection. Empty makes this game the host that its friends join. |
+| `kernel.online_steam` | `bool` | `false` | locked in game | Online play through Steam, with Steam running and signed in: the Steam friends running this game join its friends list, invites go through Steam, and frames go over Valve's relays, so no port is opened. Steam runs in the helper `rexsteam.exe` next to the game, as app 480 (Spacewar), which Steam shows to the friends. Without Steam or its `steam_api64.dll`, a warning and online play as before. |
 
 ### title
 
@@ -573,6 +574,7 @@ Console commands run from the console overlay. They have dotted names like setti
 | `online_xuid` | `kernel.online_xuid` |
 | `online_port` | `kernel.online_port` |
 | `online_host` | `kernel.online_host` |
+| `online_steam` | `kernel.online_steam` |
 
 ### Removed Names
 

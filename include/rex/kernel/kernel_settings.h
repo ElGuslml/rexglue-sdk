@@ -64,6 +64,12 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               "Online play: the friend whose title to join, as address:port (a direct "
               "connection). Empty: this PC's title is the host its friends join",
               kLockedInGame);
+  REX_SETTING(bool, online_steam, false,
+              "Online play through Steam (Steam running and signed in): the Steam friends running "
+              "this title in its friends list, invites, and Valve's relays, so no port is opened. "
+              "Steam runs in rexsteam.exe, next to the title, as app 480 (Spacewar), which Steam "
+              "shows to the friends",
+              kLockedInGame);
 
   KernelSettings();
 };

@@ -173,6 +173,9 @@ std::string InAddrText(u32 in_addr) {
 }  // namespace
 
 std::string Endpoint::ToString() const {
+  if (IsSteam()) {
+    return std::format("Steam user {}", GetSteamID());
+  }
   return std::format("{}:{}", InAddrText(GetIPv4()), GetPort());
 }
 
@@ -240,6 +243,25 @@ void VirtualNet::Stop() {
   if (thread_.joinable()) {
     thread_.join();
   }
+}
+
+void VirtualNet::SetHub(const Endpoint& hub) {
+  std::lock_guard lock(mutex_);
+  if (hub == hub_endpoint_) {
+    return;
+  }
+  for (auto& [id, peer] : peers_) {
+    if (peer.endpoint.IsValid()) {
+      SendFrameTo(peer.endpoint, id, FrameType::kBye, nullptr, 0);
+    }
+    peer.endpoint = {};
+    SetStatus(peer, kConnectLost);
+  }
+  REXXAM_INFO("online: {}", hub.IsValid() ? "joining " + hub.ToString()
+                                          : std::string("hosting (the friends join this title)"));
+  hub_endpoint_ = hub;
+  hub_ = 0;
+  hello_sent_ = {};
 }
 
 void VirtualNet::Run() {

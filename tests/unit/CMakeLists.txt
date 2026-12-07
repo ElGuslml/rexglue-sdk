@@ -225,6 +225,7 @@ add_executable(
   xam/xam_info_test.cpp
   xam/online_profile_test.cpp
   xam/session_service_test.cpp
+  xam/steam_bridge_test.cpp
   xam/virtual_net_test.cpp
   xam/virtual_socket_test.cpp
   kernel/thread_wait_test.cpp
@@ -355,6 +356,7 @@ target_link_libraries(
           Catch2::Catch2WithMain
           SDL3::Headers
           rex-vulkan-headers
+          rexsteam_core
 )
 target_compile_definitions(
   unit_tests PRIVATE REX_BUILDING_KERNEL REX_BUILDING_XAM REX_BUILDING_APP REX_BUILDING_HID

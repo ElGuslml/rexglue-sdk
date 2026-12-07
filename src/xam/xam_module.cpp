@@ -127,6 +127,11 @@ Result<void> XAMModule::Init() {
     return Err(online_host.error());
   }
   found.online_host = *online_host;
+  auto online_steam = FindSetting<bool>(*settings_, "kernel.online_steam");
+  if (!online_steam) {
+    return Err(online_steam.error());
+  }
+  found.online_steam = *online_steam;
   g_settings = found;
   return {};
 }

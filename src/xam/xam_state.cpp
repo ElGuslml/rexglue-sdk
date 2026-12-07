@@ -15,6 +15,7 @@
 #include "xam/app/xam_apps.h"
 #include "xam/categories.h"
 #include "xam/online/session_service.h"
+#include "xam/online/steam_bridge.h"
 #include "xam/online/virtual_net.h"
 #include "xam/xam_module.h"
 
@@ -155,14 +156,23 @@ online::VirtualNet* XAMState::GetOnlineNet() {
     }
   }
   u16 bound_port = 0;
-  auto transport = online::CreateUdpTransport(static_cast<u16>(port), &bound_port);
+  std::unique_ptr<online::Transport> transport =
+      online::CreateUdpTransport(static_cast<u16>(port), &bound_port);
   if (!transport) {
     REXXAM_ERROR("Online play: UDP port {} is taken (another title?), online play is off", port);
     return nullptr;
   }
+  // Online play through Steam (kernel.online_steam): Steam's frames go through the helper
+  // process, the UDP socket keeps the direct players. The network owns the bridge.
+  online::SteamBridge* steam = nullptr;
+  if (settings.online_steam && settings.online_steam->Get()) {
+    auto bridge = std::make_unique<online::SteamBridge>(std::move(transport), bound_port);
+    steam = bridge.get();
+    transport = std::move(bridge);
+  }
   online_net_ = std::make_unique<online::VirtualNet>(user_profile_->GetOnlineXUID(), GetTitleID(),
                                                      std::move(transport));
-  StartOnlineLocked(hub);
+  StartOnlineLocked(hub, steam);
   REXXAM_INFO("Online play: UDP port {}, {}; this title is {}.{}.{}.{} to its friends", bound_port,
               hub.IsValid() ? "joining " + hub.ToString() : std::string("hosting"),
               online_net_->GetSelfInAddr() >> 24, (online_net_->GetSelfInAddr() >> 16) & 0xFF,
@@ -183,7 +193,7 @@ void XAMState::SetOnlineNet(std::unique_ptr<online::VirtualNet> net) {
   StartOnlineLocked({});
 }
 
-void XAMState::StartOnlineLocked(const online::Endpoint& hub) {
+void XAMState::StartOnlineLocked(const online::Endpoint& hub, online::SteamBridge* steam) {
   online_net_->SetSelfName(user_profile_->GetName());
   // An invite accepted: XN_LIVE_INVITE_ACCEPTED for the user, as the console's guide sends it.
   kernel::INotificationBroadcaster& notifier = title_.notifier;
@@ -201,7 +211,15 @@ void XAMState::StartOnlineLocked(const online::Endpoint& hub) {
           answer(false);
         }
       });
+  // The Steam friends and invites, before the network's thread polls the bridge.
+  if (steam) {
+    steam->Attach(online_net_.get(), online_sessions_.get());
+  }
   online_net_->Start(hub);
+  if (steam) {
+    steam->Start(GetTitleID(), online::VirtualNet::kProtocolVersion, user_profile_->GetOnlineXUID(),
+                 user_profile_->GetName());
+  }
 }
 
 void XAMState::StopOnline() {

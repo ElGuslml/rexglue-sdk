@@ -318,6 +318,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"online_xuid", "kernel.online_xuid"},
     {"online_port", "kernel.online_port"},
     {"online_host", "kernel.online_host"},
+    {"online_steam", "kernel.online_steam"},
 };
 
 }  // namespace

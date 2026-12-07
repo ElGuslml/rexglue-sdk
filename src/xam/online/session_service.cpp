@@ -521,7 +521,7 @@ void SessionService::OnControl(u64 peer, const u8* data, size_t size) {
     std::lock_guard lock(mutex_);
     REXXAM_DEBUG("online: {:016X} hosts {} session(s)", peer, sessions.size());
     remote_[peer] = std::move(sessions);
-    invite = MaybeInvite();
+    invite = MaybeAcceptPending() || MaybeInvite();
   }
   if (invite) {
     invite_(0);
@@ -538,6 +538,17 @@ void SessionService::OnPeer(u64 peer, bool connected) {
   Advertise(peer);
   const u8 request = kMessageRequest;
   net_.SendControl(peer, kChannel, &request, 1);
+  // Joining an inviter's group through its hub: the inviter, reached through the hub, too.
+  u64 inviter = 0;
+  {
+    std::lock_guard lock(mutex_);
+    if (pending_invite_ && pending_invite_->inviter != peer && peer == net_.GetHub()) {
+      inviter = pending_invite_->inviter;
+    }
+  }
+  if (inviter) {
+    net_.SendControl(inviter, kChannel, &request, 1);
+  }
 }
 
 void SessionService::SetInvitePrompt(InvitePrompt prompt) {
@@ -565,7 +576,22 @@ std::vector<Friend> SessionService::GetFriends() const {
     }
     friends.push_back(std::move(f));
   }
+  if (external_.list) {
+    for (Friend& f : external_.list()) {
+      const bool listed =
+          f.xuid == self_xuid_ ||
+          std::ranges::any_of(friends, [&](const Friend& known) { return known.xuid == f.xuid; });
+      if (!listed) {
+        friends.push_back(std::move(f));
+      }
+    }
+  }
   return friends;
+}
+
+void SessionService::SetExternalFriends(ExternalFriends friends) {
+  std::lock_guard lock(mutex_);
+  external_ = std::move(friends);
 }
 
 bool SessionService::SendInvite(u64 invitee) {
@@ -597,6 +623,21 @@ bool SessionService::SendInvite(u64 invitee) {
   }
   const std::vector<u64> peers = net_.GetConnectedPeers();
   if (std::ranges::find(peers, invitee) == peers.end()) {
+    std::function<bool(u64, const std::vector<u8>&)> external;
+    {
+      std::lock_guard lock(mutex_);
+      external = external_.invite;
+    }
+    // Through Steam: the inviter's XUID, then the message.
+    std::vector<u8> carried;
+    for (int b = 0; b < 8; ++b) {
+      carried.push_back(static_cast<u8>(self_xuid_ >> (8 * b)));
+    }
+    carried.insert(carried.end(), message.begin(), message.end());
+    if (external && external(invitee, carried)) {
+      REXXAM_INFO("online: invited {:016X} through Steam", invitee);
+      return true;
+    }
     REXXAM_WARN("online: an invite to {:016X}, who is not connected", invitee);
     return false;
   }
@@ -605,36 +646,42 @@ bool SessionService::SendInvite(u64 invitee) {
   return true;
 }
 
-void SessionService::OnInvite(u64 peer, const u8* data, size_t size) {
-  Reader r{data, size, 1};
+bool SessionService::ParseInvite(const u8* data, size_t size, SessionInfo* party,
+                                 std::string* name) {
+  Reader r{data, size};
+  if (r.U8() != kMessageInvite) {
+    return false;
+  }
   const u8* kid = r.Bytes(kXnKidSize);
   const u8* key = r.Bytes(kXnKeySize);
   const u8* host = r.Bytes(sizeof(XNADDR));
   const u8 name_length = r.U8();
-  const u8* name = r.Bytes(name_length);
+  const u8* text = r.Bytes(name_length);
   if (!r.ok) {
-    return;
+    return false;
   }
-  AcceptedInvite invite;
-  invite.user_index = 0;
-  invite.invitee = LocalUserXuid(0);
-  invite.inviter = peer;
-  std::memcpy(invite.info.xnkid.data(), kid, kXnKidSize);
-  std::memcpy(invite.info.xnkey.data(), key, kXnKeySize);
-  std::memcpy(&invite.info.host, host, sizeof(XNADDR));
-  const std::string inviter(reinterpret_cast<const char*>(name), name_length);
+  std::memcpy(party->xnkid.data(), kid, kXnKidSize);
+  std::memcpy(party->xnkey.data(), key, kXnKeySize);
+  std::memcpy(&party->host, host, sizeof(XNADDR));
+  name->assign(reinterpret_cast<const char*>(text), name_length);
+  return true;
+}
+
+void SessionService::AskAboutInvite(
+    const std::string& inviter, const AcceptedInvite& invite,
+    std::function<void(SessionService&, const AcceptedInvite&)> accepted) {
   InvitePrompt prompt;
   {
     std::lock_guard lock(mutex_);
     prompt = invite_prompt_;
   }
-  REXXAM_INFO("online: \"{}\" ({:016X}) invites this title to its party", inviter, peer);
+  REXXAM_INFO("online: \"{}\" ({:016X}) invites this title to its party", inviter, invite.inviter);
   if (!prompt) {
     REXXAM_INFO("online: no invite prompt, the invite is ignored");
     return;
   }
   // The answer may come after the service is gone (the title ended): it reaches nothing then.
-  prompt(inviter, [target = answer_target_, invite](bool accept) {
+  prompt(inviter, [target = answer_target_, invite, accepted = std::move(accepted)](bool accept) {
     std::lock_guard lock(target->mutex);
     if (!target->service) {
       return;
@@ -643,7 +690,21 @@ void SessionService::OnInvite(u64 peer, const u8* data, size_t size) {
       REXXAM_INFO("online: the invite from {:016X} ignored", invite.inviter);
       return;
     }
-    target->service->AcceptInvite(invite);
+    accepted(*target->service, invite);
+  });
+}
+
+void SessionService::OnInvite(u64 peer, const u8* data, size_t size) {
+  AcceptedInvite invite;
+  std::string inviter;
+  if (!ParseInvite(data, size, &invite.info, &inviter)) {
+    return;
+  }
+  invite.user_index = 0;
+  invite.invitee = LocalUserXuid(0);
+  invite.inviter = peer;
+  AskAboutInvite(inviter, invite, [](SessionService& service, const AcceptedInvite& answered) {
+    service.AcceptInvite(answered);
   });
 }
 
@@ -652,13 +713,104 @@ void SessionService::AcceptInvite(const AcceptedInvite& invite) {
     std::lock_guard lock(mutex_);
     accepted_invite_ = invite;
     invited_.insert(invite.info.xnkid);
+    pending_invite_.reset();
   }
   REXXAM_INFO("online: the invite from {:016X} accepted, the title joins its party",
               invite.inviter);
   invite_(invite.user_index);
 }
 
+void SessionService::OnExternalInvite(const u8* data, size_t size, std::function<void()> join) {
+  if (size < 8) {
+    return;
+  }
+  u64 inviter_xuid = 0;
+  for (int b = 0; b < 8; ++b) {
+    inviter_xuid |= static_cast<u64>(data[b]) << (8 * b);
+  }
+  AcceptedInvite invite;
+  std::string inviter;
+  if (!ParseInvite(data + 8, size - 8, &invite.info, &inviter)) {
+    return;
+  }
+  invite.user_index = 0;
+  invite.invitee = LocalUserXuid(0);
+  invite.inviter = inviter_xuid;
+  AskAboutInvite(inviter, invite,
+                 [join = std::move(join)](SessionService& service, const AcceptedInvite& answered) {
+                   service.AcceptExternalInvite(answered, join);
+                 });
+}
+
+void SessionService::AcceptExternalInvite(const AcceptedInvite& invite,
+                                          const std::function<void()>& join) {
+  bool known;
+  {
+    std::lock_guard lock(mutex_);
+    invited_.insert(invite.info.xnkid);
+    known = KnowsSession(invite.info.xnkid);
+    if (known) {
+      accepted_invite_ = invite;
+      pending_invite_.reset();
+    } else {
+      pending_invite_ = invite;
+      pending_since_ = std::chrono::steady_clock::now();
+    }
+  }
+  if (known) {
+    REXXAM_INFO("online: the invite from {:016X} accepted, the title joins its party",
+                invite.inviter);
+    invite_(invite.user_index);
+    return;
+  }
+  REXXAM_INFO("online: the invite from {:016X} accepted, joining its group first", invite.inviter);
+  join();
+  // Already connected to the inviter (one group): its sessions asked for now.
+  const std::vector<u64> peers = net_.GetConnectedPeers();
+  if (std::ranges::find(peers, invite.inviter) != peers.end()) {
+    const u8 request = kMessageRequest;
+    net_.SendControl(invite.inviter, kChannel, &request, 1);
+  }
+}
+
+bool SessionService::KnowsSession(const std::array<u8, kXnKidSize>& xnkid) const {
+  for (const auto& [peer, sessions] : remote_) {
+    for (const AdvertisedSession& session : sessions) {
+      if (session.info.xnkid == xnkid) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool SessionService::MaybeAcceptPending() {
+  if (!pending_invite_) {
+    return false;
+  }
+  if (std::chrono::steady_clock::now() - pending_since_ > kPendingInviteTimeout) {
+    REXXAM_WARN(
+        "online: the party of the invite from {:016X} was never found, the invite is "
+        "dropped",
+        pending_invite_->inviter);
+    pending_invite_.reset();
+    return false;
+  }
+  if (!KnowsSession(pending_invite_->info.xnkid)) {
+    return false;
+  }
+  accepted_invite_ = pending_invite_;
+  pending_invite_.reset();
+  REXXAM_INFO("online: the invite from {:016X}: its party found, the title joins it",
+              accepted_invite_->inviter);
+  return true;
+}
+
 bool SessionService::MaybeInvite() {
+  if (pending_invite_) {
+    // Joining an inviter's party, not the hub's.
+    return false;
+  }
   const u64 hub = net_.GetHub();
   if (!net_.GetHubEndpoint().IsValid() || !hub) {
     return false;

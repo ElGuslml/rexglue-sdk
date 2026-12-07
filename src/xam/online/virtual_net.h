@@ -26,7 +26,10 @@
 
 namespace rex::xam::online {
 
-/** Where a transport sends a frame: an IPv4 address and port (UDP: ip << 16 | port). */
+/**
+ * Where a transport sends a frame: an IPv4 address and port (UDP: ip << 16 | port, 48 bits), or a
+ * Steam user (its Steam ID, whose bits above the 48th an account's always has: steam_bridge.h).
+ */
 struct Endpoint {
   u64 value = 0;
 
@@ -38,7 +41,11 @@ struct Endpoint {
   u32 GetIPv4() const { return static_cast<u32>(value >> 16); }
   u16 GetPort() const { return static_cast<u16>(value); }
 
-  /** Returns "a.b.c.d:port". */
+  static Endpoint Steam(u64 steam_id) { return {steam_id}; }
+  bool IsSteam() const { return (value >> 48) != 0; }
+  u64 GetSteamID() const { return value; }
+
+  /** Returns "a.b.c.d:port", or "Steam user <id>". */
   std::string ToString() const;
 
   /**
@@ -130,6 +137,12 @@ class VirtualNet {
 
   /** Says goodbye to the peers and joins the network thread. */
   void Stop();
+
+  /**
+   * Joins another hub (a Steam lobby joined, or its owner changed), or none to be one: the peers
+   * of the old group are told goodbye and lost; the new hub is greeted.
+   */
+  void SetHub(const Endpoint& hub);
 
   u64 GetSelf() const { return self_; }
   /** Returns the title this network plays: its peers all play it. */

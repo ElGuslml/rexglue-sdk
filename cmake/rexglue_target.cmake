@@ -252,7 +252,7 @@ endfunction ()
 function (_rexglue_get_copy_names out_var)
   _rexglue_get_staged_modules(modules aliases)
   set(${out_var}
-      "${modules};rexbase;rexppc;rexkernel;rexapp;TracyClient;SDL3"
+      "${modules};rexbase;rexppc;rexkernel;rexapp;TracyClient;SDL3;rexsteam"
       PARENT_SCOPE
   )
 endfunction ()
@@ -456,6 +456,13 @@ set(REXGLUE_GAMEINPUT_REDIST_MSI
     CACHE FILEPATH "Microsoft GameInput's GameInputRedist.msi to put next to the game"
 )
 
+# Steam's steam_api64.dll (the Steamworks SDK's redistributable_bin/win64), staged next to each host
+# with the Steam helper rexsteam.exe, which loads it (kernel.online_steam). The title never does.
+set(REXGLUE_STEAM_API_DLL
+    ""
+    CACHE FILEPATH "Steam's steam_api64.dll to put next to the game, for its Steam helper"
+)
+
 # rexglue_get_runtime_files(<host_target> <out_var>)
 # Sets out_var to the files rexglue_configure_target stages next to the host, being the SDK
 # libraries the host links, every provider module and the shared SDL3 under its staged
@@ -542,6 +549,31 @@ function (_rexglue_stage_runtime_files target_name)
     )
   endif ()
 
+  # The Steam helper of online play (kernel.online_steam), a process the title starts from its own
+  # folder, and Steam's DLL when REXGLUE_STEAM_API_DLL names it.
+  if (WIN32 AND NOT "rexsteam" IN_LIST excluded)
+    if (TARGET rexsteam)
+      add_dependencies(${target_name} rexsteam)
+      _rexglue_stage_library(stage_commands ${target_name} rexsteam)
+    elseif (TARGET rex::steam)
+      _rexglue_stage_library(stage_commands ${target_name} rex::steam)
+    endif ()
+    if (REXGLUE_STEAM_API_DLL AND EXISTS "${REXGLUE_STEAM_API_DLL}")
+      get_filename_component(steam_api_name "${REXGLUE_STEAM_API_DLL}" NAME)
+      _rexglue_add_runtime_file(${target_name} "${steam_api_name}")
+      list(
+        APPEND
+        stage_commands
+        COMMAND
+        ${CMAKE_COMMAND}
+        -E
+        copy_if_different
+        "${REXGLUE_STEAM_API_DLL}"
+        $<TARGET_FILE_DIR:${target_name}>
+      )
+    endif ()
+  endif ()
+
   if (APPLE)
     _rexglue_stage_macos_vulkan_runtime(stage_commands ${target_name})
   endif ()
@@ -570,8 +602,9 @@ endfunction ()
 #                     rexapu, rexhid, rexui, rexgpu, rexxam, rexxbdm, rexgpu-xenos-null,
 #                     rexgpu-xenos-vulkan, rexgpu-xenos-d3d12, rexapu-sdl3, rexhid-sdl3,
 #                     rexui-sdl3, rexhid-xinput), a linked SDK library (rexbase, rexppc,
-#                     rexkernel, rexapp, TracyClient) or SDL3. A name of another platform is
-#                     accepted and ignored. NO_COPY with EXCLUDE is an error.
+#                     rexkernel, rexapp, TracyClient), SDL3 or rexsteam (the Steam helper of
+#                     online play). A name of another platform is accepted and ignored. NO_COPY
+#                     with EXCLUDE is an error.
 function (rexglue_configure_target target_name)
   cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_COPY" "" "EXCLUDE")
   rexglue_check_stdlib()

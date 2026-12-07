@@ -45,6 +45,7 @@ namespace rex::xam {
 namespace online {
 struct Endpoint;
 class SessionService;
+class SteamBridge;
 class VirtualNet;
 }  // namespace online
 
@@ -105,7 +106,8 @@ class XAMState : public rex::NonCopyable {
 
   /**
    * Returns the virtual network of online play (kernel.online_play), made on first use from
-   * kernel.online_port and kernel.online_host. Any thread.
+   * kernel.online_port and kernel.online_host, through Steam's helper with kernel.online_steam.
+   * Any thread.
    *
    * @return The network, null while the profile is offline or when its port cannot be opened.
    */
@@ -242,8 +244,11 @@ class XAMState : public rex::NonCopyable {
   }
 
  private:
-  /** Makes the sessions of the network just made and starts it. Under online_mutex_. */
-  void StartOnlineLocked(const online::Endpoint& hub);
+  /**
+   * Makes the sessions of the network just made and starts it, with its Steam bridge when the
+   * network's transport is one (kernel.online_steam). Under online_mutex_.
+   */
+  void StartOnlineLocked(const online::Endpoint& hub, online::SteamBridge* steam = nullptr);
 
   XAMTitle title_;
   std::unique_ptr<rex::xam::AppManager> app_manager_;

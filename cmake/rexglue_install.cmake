@@ -120,6 +120,15 @@ install(
   RENAME rexglue-NOTICE.txt
 )
 
+# The Steam helper of online play, staged next to a host as rex::steam (rexglue_configure_target).
+if (TARGET rexsteam)
+  install(
+    TARGETS rexsteam
+    EXPORT rexglueTargets
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+endif ()
+
 # Install public headers
 install(DIRECTORY include/rex DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 

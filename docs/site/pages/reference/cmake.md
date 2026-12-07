@@ -45,7 +45,7 @@ Makes an executable a host executable. It applies the compile settings, links th
 |---|---|
 | `<target>` | The host executable target. |
 | `NO_COPY` | Copies no runtime files. Cannot be combined with `EXCLUDE`. |
-| `EXCLUDE` | Leaves the listed [runtime files](#runtime-files) out of the copy. A name is an SDK module or driver module target such as `rexhid-xinput`, a linked SDK library such as `rexbase`, or `SDL3`. |
+| `EXCLUDE` | Leaves the listed [runtime files](#runtime-files) out of the copy. A name is an SDK module or driver module target such as `rexhid-xinput`, a linked SDK library such as `rexbase`, `SDL3`, or `rexsteam`. |
 
 - Defines `REXGLUE_BUILD_CONFIG` as the build configuration.
 - On Linux and macOS, the run path is the executable folder and the install library folder.
@@ -60,6 +60,7 @@ Makes an executable a host executable. It applies the compile settings, links th
 - SDL3, under its soname on Linux and macOS, such as `libSDL3.so.0`.
 - On macOS, the Vulkan loader and MoltenVK with its ICD file, in a `vulkan` folder.
 - On Windows, the DLLs of the linked shared libraries and their PDB files.
+- On Windows, `rexsteam.exe`, the Steam helper of online play (`kernel.online_steam` in the [settings](cvars.md)), which the game starts from its own folder. It loads Steam's `steam_api64.dll` from that folder, which the SDK does not ship: set the cache variable `REXGLUE_STEAM_API_DLL` to the file, from the Steamworks SDK's `redistributable_bin/win64`, and it is copied too.
 
 ### `rexglue_get_runtime_files`
 

@@ -50,6 +50,8 @@ struct XAMSettings {
   Setting<u32>* online_port = nullptr;
   /** Online play: the friend to join as address:port, empty to be the host. */
   Setting<std::string>* online_host = nullptr;
+  /** Online play through Steam, in the helper process rexsteam.exe. */
+  Setting<bool>* online_steam = nullptr;
 };
 
 /** Returns the settings the XAM exports read. */

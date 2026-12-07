@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -110,8 +111,11 @@ struct AcceptedInvite {
  * from the title's friends list (XInviteSend) reaches the friend's title, which asks its player
  * (SetInvitePrompt) and joins the inviter's party if accepted.
  *
- * The friends list (XFriendsCreateEnumerator): the peers connected now, by their names. Ranked
- * matches are not offered between friends: there is no arbitration service.
+ * The friends list (XFriendsCreateEnumerator): the peers connected now, by their names, and the
+ * friends known elsewhere (Steam: steam_bridge.h), invited through it when not connected; such an
+ * invite accepted connects this title to the inviter's group first, then the title is told once
+ * the party is known. Ranked matches are not offered between friends: there is no arbitration
+ * service.
  */
 class SessionService {
  public:
@@ -204,6 +208,24 @@ class SessionService {
   /** Sets who asks the player (the UI's invite prompt). None: invites are ignored. */
   void SetInvitePrompt(InvitePrompt prompt);
 
+  /**
+   * Friends known outside the virtual network (Steam): listed with the connected peers, and
+   * invited through it when not connected (invite gets the invite to carry; false: not one).
+   */
+  struct ExternalFriends {
+    std::function<std::vector<Friend>()> list;
+    std::function<bool(u64 xuid, const std::vector<u8>& invite)> invite;
+  };
+  void SetExternalFriends(ExternalFriends friends);
+
+  /**
+   * An invite carried outside the virtual network (what ExternalFriends::invite got): asked
+   * about; accepted, join connects this title to the inviter's group, and the title is told once
+   * the party is known (a peer advertises it), within kPendingInviteTimeout.
+   */
+  void OnExternalInvite(const u8* data, size_t size, std::function<void()> join);
+  static constexpr auto kPendingInviteTimeout = std::chrono::seconds(30);
+
   /** Decodes an advertisement (tests). */
   static std::vector<AdvertisedSession> DecodeSessions(const u8* data, size_t size, u64 owner);
 
@@ -219,8 +241,26 @@ class SessionService {
   void OnControl(u64 peer, const u8* data, size_t size);
   void OnPeer(u64 peer, bool connected);
   void OnInvite(u64 peer, const u8* data, size_t size);
+  /** Reads an invite message (kMessageInvite): the party and the inviter's name. */
+  static bool ParseInvite(const u8* data, size_t size, SessionInfo* party, std::string* name);
+  /**
+   * Asks the player about an invite; accepted, accepted runs with the service while it lives
+   * (an answer that comes after it reaches nothing).
+   */
+  void AskAboutInvite(const std::string& inviter, const AcceptedInvite& invite,
+                      std::function<void(SessionService&, const AcceptedInvite&)> accepted);
   /** Accepts an invite the player answered. */
   void AcceptInvite(const AcceptedInvite& invite);
+  /** Accepts an invite carried outside the virtual network; join connects to its group. */
+  void AcceptExternalInvite(const AcceptedInvite& invite, const std::function<void()>& join);
+  /** Reports whether a connected peer advertises the session. Under mutex_. */
+  bool KnowsSession(const std::array<u8, kXnKidSize>& xnkid) const;
+  /**
+   * The pending invite's party advertised: it becomes the accepted invite. Under mutex_.
+   *
+   * @return True when the title is to be told.
+   */
+  bool MaybeAcceptPending();
   /**
    * A joiner in its own lobby is invited to the hub's open party. Under mutex_.
    *
@@ -242,6 +282,13 @@ class SessionService {
   std::map<u64, std::vector<AdvertisedSession>> remote_;
   std::set<std::array<u8, kXnKidSize>> invited_;
   std::optional<AcceptedInvite> accepted_invite_;
+  /**
+   * An invite accepted whose party is not known yet (an external invite: this title is joining
+   * the inviter's group).
+   */
+  std::optional<AcceptedInvite> pending_invite_;
+  std::chrono::steady_clock::time_point pending_since_{};
+  ExternalFriends external_;
   InvitePrompt invite_prompt_;
 
   /** What an answer reaches: the service while it lives, nothing after. */
