@@ -169,7 +169,7 @@ The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.1
 | 127 | `4e91e3a8` | pending | Filesystem: game data overlays |
 | 128 | `ad3d1941` | pending | XAM: an on-screen keyboard for XamShowKeyboardUI |
 | 129 | `cab9dfc7` | pending | Content: downloadable content read in place also takes saved games |
-| 130 | `da8ab544` | pending | XAM: XNetRandom returns random bytes |
+| 130 | `da8ab544` | ported | XAM: XNetRandom returns random bytes |
 | 131 | `411cbe3a` | pending | Audio: a USB microphone's backlog kept at least 40 ms |
 | 132 | `3d9fa372` | pending | Audio: USB microphones recorded as a raw stream |
 | 133 | `31d39939` | pending | Net: without online play, a socket bound to every network takes the loopback |
