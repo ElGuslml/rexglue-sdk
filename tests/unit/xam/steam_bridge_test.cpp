@@ -46,6 +46,8 @@ struct FakeSteam {
     std::string persona;
     std::set<u64> friends;
     bool running = false;
+    /** Its game not shown to its friends (a profile whose game details are private). */
+    bool game_hidden = false;
     std::map<std::string, std::string> presence;
     std::deque<std::function<void(const Backend::Events&)>> events;
     std::map<int, std::deque<std::pair<u64, std::vector<u8>>>> inbox;
@@ -195,7 +197,7 @@ class FakeBackend : public Backend {
     std::lock_guard lock(steam_->mutex);
     std::vector<FriendInfo> list;
     for (u64 f : steam_->users[id_].friends) {
-      if (steam_->users[f].running) {
+      if (steam_->users[f].running && !steam_->users[f].game_hidden) {
         list.push_back({f, steam_->users[f].persona, steam_->LobbyOf(f)});
       }
     }
@@ -403,6 +405,48 @@ REX_TEST_CASE("Steam: \"Join game\" from Steam takes a friend to the host's part
                [host_lobby](const Backend::Events& e) { e.join_requested(host_lobby); });
   }
   REQUIRE(WaitFor([&] { return friend_.invites == 1; }));
+  const auto invite = friend_.sessions->GetAcceptedInvite();
+  REQUIRE(invite);
+  CHECK(invite->info.xnkid == party.xnkid);
+  CHECK(friend_.net->GetHub() == kXuidHost);
+}
+
+REX_TEST_CASE("Steam: a friend whose game Steam does not show is listed and invited all the same",
+              "[xam][online]") {
+  FakeSteam steam;
+  constexpr u64 kSteamHost = 0x0110000100000701ull, kSteamFriend = 0x0110000100000702ull;
+  constexpr u64 kXuidHost = 0x0009000000000701ull, kXuidFriend = 0x0009000000000702ull;
+  steam.AddUser(kSteamHost, "host_persona");
+  steam.AddUser(kSteamFriend, "friend_persona");
+  steam.Befriend(kSteamHost, kSteamFriend);
+  // The friend's game details are private: the host's Steam never shows it in a game.
+  steam.users[kSteamFriend].game_hidden = true;
+
+  std::atomic<int> prompts = 0;
+  std::atomic<bool> prompted_by_host = false;
+  Game host(&steam, kSteamHost, kXuidHost, "Host");
+  Game friend_(&steam, kSteamFriend, kXuidFriend, "Friend",
+               [&](const std::string& name, std::function<void(bool)> answer) {
+                 prompted_by_host = name == "Host";
+                 ++prompts;
+                 answer(true);
+               });
+  REQUIRE(WaitFor([&] { return host.bridge->IsReady() && friend_.bridge->IsReady(); }));
+
+  // The friend sees the host and tells it that it is here: both lists, though the host's Steam
+  // shows no game.
+  REQUIRE(WaitFor([&] { return Lists(*friend_.sessions, kXuidHost, "Host"); }));
+  REQUIRE(WaitFor([&] { return Lists(*host.sessions, kXuidFriend, "Friend"); }, 10000));
+
+  // The host invites the friend from its list; the friend joins its party.
+  SessionInfo party, own;
+  u64 nonce = 0;
+  host.sessions->Create(0x1000, kParty, 0, 8, 0, &party, &nonce);
+  friend_.sessions->Create(0x3000, kParty, 0, 8, 0, &own, &nonce);
+  REQUIRE(host.sessions->SendInvite(kXuidFriend));
+  REQUIRE(WaitFor([&] { return friend_.invites == 1; }));
+  CHECK(prompts == 1);
+  CHECK(prompted_by_host);
   const auto invite = friend_.sessions->GetAcceptedInvite();
   REQUIRE(invite);
   CHECK(invite->info.xnkid == party.xnkid);

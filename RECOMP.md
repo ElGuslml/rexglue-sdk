@@ -144,7 +144,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 98 | `53a53240` | ported | Online play: an invite whose party is gone before the game is told is dropped |
 | 99 | `951c8d45` | ported | Online play: the host's port opened on its router by UPnP |
 | 100 | `1c5766b1` | ported (with 34) | Input: a host UI's filter sees the controller as held |
-| 101 | `9da90892` | pending | Online play through Steam: a friend in this game is listed even when Steam hides its game |
+| 101 | `9da90892` | ported | Online play through Steam: a friend in this game is listed even when Steam hides its game |
 | 102 | `53d80d6b` | pending | Online play: a friend is taken to its host's party once per join |
 | 103 | `4348a344` | upstream | UI: the mouse cursor hidden over the game while it is not moved |
 | 104 | `e0ac3390` | upstream | graphics: the SPIR-V translator's exponent bias from the fetch constant's word 3 |
