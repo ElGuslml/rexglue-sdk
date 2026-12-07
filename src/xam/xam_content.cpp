@@ -59,10 +59,9 @@ u32 XamContentResolve_entry([[maybe_unused]] u32 user_index,
   return kernel::X_ERROR_NOT_FOUND;
 }
 
-u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device_id,
-                                     u32 content_type, [[maybe_unused]] u32 content_flags,
-                                     u32 items_per_enumerate, MappedU32 buffer_size_ptr,
-                                     MappedU32 handle_out) {
+u32 XamContentCreateEnumerator_entry(u32 user_index, u32 device_id, u32 content_type,
+                                     [[maybe_unused]] u32 content_flags, u32 items_per_enumerate,
+                                     MappedU32 buffer_size_ptr, MappedU32 handle_out) {
   REX_ASSERT(handle_out != nullptr);
 
   auto device_info = device_id == 0 ? nullptr : rex::xam::GetPlaceholderDevice(device_id);
@@ -77,7 +76,9 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
     *buffer_size_ptr = sizeof(kernel::XCONTENT_DATA) * items_per_enumerate;
   }
 
-  u64 xuid = CurrentXAM().GetUserProfile().GetXUID();
+  // A guest (kernel.signin_guests) has no content of its own: the common content only (downloaded
+  // content).
+  u64 xuid = IsGuestUser(user_index) ? 0 : CurrentXAM().GetUserProfile().GetXUID();
 
   StaticItemList items(items_per_enumerate, sizeof(kernel::XCONTENT_DATA));
 
@@ -126,7 +127,7 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
 
 enum class DispositionState : u8 { kUnknown = 0, kCreate = 1, kOpen = 2 };
 
-u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
+u32 CreateAndMountContent(u32 user_index, MappedString root_name, MappedVoid content_data_ptr,
                           u32 content_data_size, u32 flags, MappedU32 disposition_ptr,
                           MappedU32 license_mask_ptr, MappedVoid overlapped_ptr) {
   u64 xuid = CurrentXAM().GetUserProfile().GetXUID();
@@ -143,6 +144,15 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
 
   if (content_data.content_type == rex::kernel::XContentType::kMarketplaceContent) {
     xuid = 0;
+  } else if (IsGuestUser(user_index)) {
+    // Every user's content is the profile's here: a guest's save would be the profile's own.
+    REXXAM_WARN("XamContentCreate: user {} is a guest, no saves of its own", user_index);
+    if (overlapped_ptr) {
+      CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr.GetGuestAddress(),
+                                                    {.result = kernel::X_ERROR_ACCESS_DENIED});
+      return kernel::X_ERROR_IO_PENDING;
+    }
+    return kernel::X_ERROR_ACCESS_DENIED;
   }
 
   auto* content_manager = &CurrentXAM().GetContentManager();
@@ -269,27 +279,31 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
   }
 }
 
-u32 XamContentCreateEx_entry([[maybe_unused]] u32 user_index, MappedString root_name,
-                             MappedVoid content_data_ptr, u32 flags, MappedU32 disposition_ptr,
-                             MappedU32 license_mask_ptr, [[maybe_unused]] u32 cache_size,
-                             [[maybe_unused]] u64 content_size, MappedVoid overlapped_ptr) {
-  return CreateAndMountContent(root_name, content_data_ptr, sizeof(kernel::XCONTENT_DATA), flags,
-                               disposition_ptr, license_mask_ptr, overlapped_ptr);
+u32 XamContentCreateEx_entry(u32 user_index, MappedString root_name, MappedVoid content_data_ptr,
+                             u32 flags, MappedU32 disposition_ptr, MappedU32 license_mask_ptr,
+                             [[maybe_unused]] u32 cache_size, [[maybe_unused]] u64 content_size,
+                             MappedVoid overlapped_ptr) {
+  return CreateAndMountContent(user_index, root_name, content_data_ptr,
+                               sizeof(kernel::XCONTENT_DATA), flags, disposition_ptr,
+                               license_mask_ptr, overlapped_ptr);
 }
 
-u32 XamContentCreate_entry([[maybe_unused]] u32 user_index, MappedString root_name,
-                           MappedVoid content_data_ptr, u32 flags, MappedU32 disposition_ptr,
-                           MappedU32 license_mask_ptr, MappedVoid overlapped_ptr) {
-  return CreateAndMountContent(root_name, content_data_ptr, sizeof(kernel::XCONTENT_DATA), flags,
-                               disposition_ptr, license_mask_ptr, overlapped_ptr);
+u32 XamContentCreate_entry(u32 user_index, MappedString root_name, MappedVoid content_data_ptr,
+                           u32 flags, MappedU32 disposition_ptr, MappedU32 license_mask_ptr,
+                           MappedVoid overlapped_ptr) {
+  return CreateAndMountContent(user_index, root_name, content_data_ptr,
+                               sizeof(kernel::XCONTENT_DATA), flags, disposition_ptr,
+                               license_mask_ptr, overlapped_ptr);
 }
 
 u32 XamContentCreateInternal_entry(MappedString root_name, MappedVoid content_data_ptr, u32 flags,
                                    MappedU32 disposition_ptr, MappedU32 license_mask_ptr,
                                    [[maybe_unused]] u32 cache_size,
                                    [[maybe_unused]] u64 content_size, MappedVoid overlapped_ptr) {
-  return CreateAndMountContent(root_name, content_data_ptr, sizeof(kernel::XCONTENT_AGGREGATE_DATA),
-                               flags, disposition_ptr, license_mask_ptr, overlapped_ptr);
+  // The internal variants act for the system (user 0xFE): no guest.
+  return CreateAndMountContent(0xFE, root_name, content_data_ptr,
+                               sizeof(kernel::XCONTENT_AGGREGATE_DATA), flags, disposition_ptr,
+                               license_mask_ptr, overlapped_ptr);
 }
 
 u32 XamContentOpenFile_entry([[maybe_unused]] u32 user_index,
@@ -417,13 +431,15 @@ u32 XamContentSetThumbnail_entry([[maybe_unused]] u32 user_index, MappedVoid con
   }
 }
 
-u32 XamContentDelete_entry([[maybe_unused]] u32 user_index, MappedVoid content_data_ptr,
-                           MappedVoid overlapped_ptr) {
+u32 XamContentDelete_entry(u32 user_index, MappedVoid content_data_ptr, MappedVoid overlapped_ptr) {
   u64 xuid = CurrentXAM().GetUserProfile().GetXUID();
   kernel::XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.As<kernel::XCONTENT_DATA*>();
 
+  // A guest (kernel.signin_guests) deletes nothing: every user's content is the profile's here.
   auto result =
-      kernel::ToXResult(CurrentXAM().GetContentManager().DeleteContent(xuid, content_data));
+      IsGuestUser(user_index)
+          ? kernel::X_ERROR_ACCESS_DENIED
+          : kernel::ToXResult(CurrentXAM().GetContentManager().DeleteContent(xuid, content_data));
 
   if (overlapped_ptr) {
     CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr.GetGuestAddress(),

@@ -31,6 +31,10 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               "XamShowSigninUI acts as the system's sign-in UI closed without signing anyone in "
               "(XN_SYS_UI on, then off), as when the player cancels it on the console, instead of "
               "reporting a sign-in change of user 0");
+  REX_SETTING(bool, signin_guests, false,
+              "Users 1-3 with a controller are signed in as guests of the profile (user 0), as on "
+              "the console: named after it (\"Name (1)\"), with default settings that are not "
+              "saved and no saves of their own");
   REX_SETTING(std::filesystem::path, profile_root, "",
               "The signed-in profile's folder: its saves, its settings in each title and its "
               "achievement unlocks. Empty: the user data folder",

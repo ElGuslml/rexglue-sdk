@@ -1,6 +1,7 @@
 #include "hid/input_system.h"
 
 #include <algorithm>
+#include <iterator>
 #include <cmath>
 #include <utility>
 
@@ -92,6 +93,11 @@ struct InputSystem::State {
   u64 host_filter_serial = 0;
   /** The title's gate of the taps (SetTapGate), read at each read. */
   std::atomic<bool (*)()> tap_gate{nullptr};
+  /** SetPrimaryPressWindow: open, and each user's buttons at its last read while it is. */
+  bool primary_window = false;
+  std::array<u16, detail::kMaxUsers> window_buttons{};
+  /** The connection changes of a swap (MakePrimaryLocked), fired by the reader after the read. */
+  std::vector<ConnectionEvent> swap_events;
 
   std::atomic<bool> focused{true};
   std::atomic<bool> captured{true};
@@ -131,6 +137,8 @@ struct InputSystem::State {
   /** A device's buttons with its taps (hid.mnk_tap_target for the keyboard's pad). */
   u16 ApplyTapsLocked(detail::Device& device, u16 pad_buttons);
   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
+  /** SetPrimaryPressWindow's swap: the user's controller becomes user 0's and user 0's its user. */
+  bool MakePrimaryLocked(u32 user);
   void UpdateConnectionsLocked(std::vector<ConnectionEvent>& events);
   void Fire(const std::vector<ConnectionEvent>& events) const;
 };
@@ -340,6 +348,17 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
     consumed[user] &= state.buttons;
     state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
   }
+  // SetPrimaryPressWindow: a new press on another user's controller makes it user 0's. This read
+  // sees that user's new controller (user 0's old one) at rest; user 0's next read sees the press.
+  if (primary_window) {
+    const u16 pressed = static_cast<u16>(state.buttons & ~window_buttons[user]);
+    window_buttons[user] = state.buttons;
+    if (user != 0 && pressed != 0 && MakePrimaryLocked(user)) {
+      window_buttons[0] = 0;
+      window_buttons[user] = 0xFFFF;
+      state = {};
+    }
+  }
   u64 signature = 0xCBF29CE484222325ull;
   for (const detail::DeviceKey& key : users[user]) {
     signature =
@@ -356,6 +375,46 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
     last_signature[user] = signature;
   }
   return InputSystem::PadReading{packet[user], state};
+}
+
+bool InputSystem::State::MakePrimaryLocked(u32 user) {
+  if (user == 0 || user >= detail::kMaxUsers || owner.GetSettings().shared_pads.Get()) {
+    return false;
+  }
+  // The user's physical controller (the keyboard's pad is always user 0's) and user 0's.
+  detail::Device* moving = nullptr;
+  detail::Device* primary = nullptr;
+  for (detail::Device& device : devices) {
+    if (device.synthetic) {
+      continue;
+    }
+    if (device.ordinal == user) {
+      moving = &device;
+    } else if (device.ordinal == 0) {
+      primary = &device;
+    }
+  }
+  if (!moving) {
+    return false;
+  }
+  moving->ordinal = 0;
+  if (primary) {
+    primary->ordinal = user;
+  }
+  users = detail::AssignUsers(devices, false);
+  consumed[0] = 0;
+  consumed[user] = 0;
+  presses[0] = 0;
+  presses[user] = 0;
+  UpdateConnectionsLocked(swap_events);
+  // The title asks for the controllers' kinds again (a guitar and a pad swapped).
+  swap_events.push_back({0, connected[0]});
+  swap_events.push_back({user, connected[user]});
+  REXHID_INFO(
+      "The controller of user {} pressed first: it is now user 0's, the profile's (user 0's "
+      "controller moves to user {}).",
+      user, user);
+  return true;
 }
 
 void InputSystem::State::Fire(const std::vector<ConnectionEvent>& events) const {
@@ -467,6 +526,8 @@ Result<InputSystem::PadReading> InputSystem::GetState(u32 user) {
     if (state.started) {
       state.RefreshDevicesLocked(events);
       result = state.ReadUserLocked(user);
+      std::ranges::move(state.swap_events, std::back_inserter(events));
+      state.swap_events.clear();
     }
   }
   state.Fire(events);
@@ -687,6 +748,32 @@ ScopeGuard InputSystem::SetHostInputFilter(HostInputFilter filter) {
 
 void InputSystem::SetTapGate(bool (*gate)()) {
   state_->tap_gate.store(gate, std::memory_order_release);
+}
+
+void InputSystem::SetPrimaryPressWindow(bool open) {
+  State& state = *state_;
+  std::lock_guard lock(state.mutex);
+  if (state.primary_window == open) {
+    return;
+  }
+  state.primary_window = open;
+  // Opening: whatever is held now is not a new press until it is released.
+  state.window_buttons.fill(0xFFFF);
+}
+
+bool InputSystem::UserHasDevice(u32 user) {
+  State& state = *state_;
+  std::vector<ConnectionEvent> events;
+  bool has = false;
+  {
+    std::lock_guard lock(state.mutex);
+    if (state.started && user < detail::kMaxUsers) {
+      state.RefreshDevicesLocked(events);
+      has = state.connected[user];
+    }
+  }
+  state.Fire(events);
+  return has;
 }
 
 void InputSystem::ReleaseUIBlock() {

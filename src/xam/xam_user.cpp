@@ -11,6 +11,7 @@
 
 #include "xam/xam_state.h"
 #include <algorithm>
+#include <string>
 #include <cstring>
 
 #include "xam/xam_ui.h"
@@ -44,6 +45,47 @@ namespace xam {
 
 using namespace rex::kernel;
 
+namespace {
+
+/** XUSER_SIGNIN_INFO's info flags: the user is a guest. */
+constexpr u32 kUserInfoFlagGuest = 0x2;
+
+/** A guest's XUID: the profile's with the guest's number in its high word, one per user. */
+u64 GuestXuid(u32 user_index) {
+  return CurrentXAM().GetUserProfile().GetXUID() ^ (static_cast<u64>(user_index) << 32);
+}
+
+bool IsGuestXuid(u64 xuid) {
+  for (u32 user_index = 1; user_index < 4; ++user_index) {
+    if (xuid == GuestXuid(user_index)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** "Name (1)": the profile's name, cut so that the number fits in its 15 characters. */
+std::string GuestName(u32 user_index) {
+  const std::string suffix = " (" + std::to_string(user_index) + ")";
+  std::string name = CurrentXAM().GetUserProfile().GetName();
+  if (name.size() + suffix.size() > 15) {
+    name.resize(15 - suffix.size());
+  }
+  return name + suffix;
+}
+
+}  // namespace
+
+bool IsGuestUser(u32 user_index) {
+  const XAMSettings& settings = GetXAMSettings();
+  if (!settings.signin_guests || !settings.signin_guests->Get() || user_index == 0 ||
+      user_index >= 4) {
+    return false;
+  }
+  rex::hid::IInputSystem* input = CurrentXAM().GetInput();
+  return input && input->UserHasDevice(user_index);
+}
+
 i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
   REX_ASSERT(type_mask == 1 || type_mask == 2 || type_mask == 3 || type_mask == 4 ||
              type_mask == 7);
@@ -60,6 +102,9 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
         xuid = user_profile.GetXUID();
         result = kernel::X_E_SUCCESS;
       }
+    } else if (IsGuestUser(user_index)) {
+      xuid = GuestXuid(user_index);
+      result = kernel::X_E_SUCCESS;
     }
   } else {
     result = kernel::X_E_INVALIDARG;
@@ -71,7 +116,7 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
 u32 XamUserGetSigninState_entry(u32 user_index) {
   u32 signin_state = 0;
   if (user_index < 4) {
-    if (user_index == 0) {
+    if (user_index == 0 || IsGuestUser(user_index)) {
       auto& user_profile = CurrentXAM().GetUserProfile();
       signin_state = user_profile.GetSigninState();
     }
@@ -81,10 +126,10 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
 
 struct X_USER_SIGNIN_INFO {
   be_u64 xuid;
-  be_u32 unk08;
+  be_u32 info_flags; /**< kUserInfoFlagGuest for a guest. */
   be_u32 signin_state;
-  be_u32 unk10;
-  be_u32 unk14;
+  be_u32 guest_number;
+  be_u32 sponsor_user_index;
   char name[16];
 };
 REX_STATIC_ASSERT_SIZE(X_USER_SIGNIN_INFO, 40);
@@ -96,11 +141,20 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
   }
 
   std::memset(info, 0, sizeof(X_USER_SIGNIN_INFO));
+  auto& user_profile = CurrentXAM().GetUserProfile();
+  if (IsGuestUser(user_index)) {
+    info->xuid = GuestXuid(user_index);
+    info->info_flags = kUserInfoFlagGuest;
+    info->signin_state = user_profile.GetSigninState();
+    info->guest_number = user_index;
+    info->sponsor_user_index = 0;
+    rex::string::CopyTruncating(info->name, GuestName(user_index), rex::CountOf(info->name));
+    return kernel::X_E_SUCCESS;
+  }
   if (user_index) {
     return static_cast<i32>(kernel::X_E_NO_SUCH_USER);
   }
 
-  auto& user_profile = CurrentXAM().GetUserProfile();
   info->xuid = user_profile.GetXUID();
   info->signin_state = user_profile.GetSigninState();
   rex::string::CopyTruncating(info->name, user_profile.GetName(), rex::CountOf(info->name));
@@ -112,6 +166,11 @@ u32 XamUserGetName_entry(u32 user_index, MappedString buffer, u32 buffer_len) {
     return kernel::X_E_INVALIDARG;
   }
 
+  if (IsGuestUser(user_index)) {
+    rex::string::CopyTruncating(buffer, GuestName(user_index),
+                                std::min(buffer_len, static_cast<u32>(16)));
+    return kernel::X_E_SUCCESS;
+  }
   if (user_index) {
     return kernel::X_E_NO_SUCH_USER;
   }
@@ -127,7 +186,8 @@ u32 XamUserGetGamerTag_entry(u32 user_index, MappedWString buffer, u32 buffer_le
     return kernel::X_E_INVALIDARG;
   }
 
-  if (user_index) {
+  const bool guest = IsGuestUser(user_index);
+  if (user_index && !guest) {
     return kernel::X_E_NO_SUCH_USER;
   }
 
@@ -136,7 +196,7 @@ u32 XamUserGetGamerTag_entry(u32 user_index, MappedWString buffer, u32 buffer_le
   }
 
   auto& user_profile = CurrentXAM().GetUserProfile();
-  auto user_name = rex::string::ToUTF16(user_profile.GetName());
+  auto user_name = rex::string::ToUTF16(guest ? GuestName(user_index) : user_profile.GetName());
   rex::string::CopyAndSwapTruncating(buffer, user_name, std::min(buffer_len, static_cast<u32>(16)));
   return kernel::X_E_SUCCESS;
 }
@@ -206,7 +266,10 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
     return kernel::X_ERROR_INSUFFICIENT_BUFFER;
   }
 
-  if (!by_xuid && user_index) {
+  // A guest (kernel.signin_guests) reads every setting unset: the title's defaults, as for a new
+  // profile; by its own user or by its XUID.
+  const bool guest_user = !by_xuid && IsGuestUser(user_index);
+  if (!by_xuid && user_index && !guest_user) {
     if (overlapped) {
       CurrentTitle().overlapped_dispatcher.Complete(
           CurrentTitle().membase.HostToGuestVirtual(overlapped),
@@ -225,7 +288,10 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
       CurrentTitle().membase.HostToGuestVirtual(buffer), buffer, buffer_size, needed_header_size);
   for (u32 x = 0; x < xuid_entries; ++x) {
     const u64 xuid = by_xuid ? static_cast<u64>(xuids[x]) : 0;
-    const bool own_profile = !by_xuid || xuid == user_profile.GetXUID();
+    const bool own_profile = by_xuid ? xuid == user_profile.GetXUID() : !guest_user;
+    if (by_xuid && !own_profile && !IsGuestXuid(xuid)) {
+      REX_XAM_STUB("XamUserReadProfileSettingsEx of XUID {:016X}", xuid);
+    }
     for (u32 n = 0; n < setting_count; ++n) {
       u32 setting_id = setting_ids[n];
       rex::xam::UserProfile::Setting* setting =
@@ -291,6 +357,16 @@ u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_in
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
 
+  // A guest's settings are not kept, as on the console: written and forgotten.
+  if (IsGuestUser(user_index)) {
+    if (overlapped) {
+      CurrentTitle().overlapped_dispatcher.Complete(overlapped.GetGuestAddress(),
+                                                    {.result = kernel::X_ERROR_SUCCESS});
+      return kernel::X_ERROR_IO_PENDING;
+    }
+    return kernel::X_ERROR_SUCCESS;
+  }
+
   if (user_index) {
     if (overlapped) {
       CurrentTitle().overlapped_dispatcher.Complete(overlapped.GetGuestAddress(),
@@ -354,7 +430,7 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, Mappe
       return kernel::X_ERROR_INVALID_PARAMETER;
     }
 
-    if (user_index) {
+    if (user_index && !IsGuestUser(user_index)) {
       return kernel::X_ERROR_NO_SUCH_USER;
     }
   }
@@ -420,7 +496,7 @@ u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
   if (user_index >= 4) {
     result = kernel::X_ERROR_INVALID_PARAMETER;
   } else {
-    if (user_index == 0) {
+    if (user_index == 0 || IsGuestUser(user_index)) {
       auto& user_profile = CurrentXAM().GetUserProfile();
       if (user_profile.GetSigninState() == 0) {
         result = kernel::X_ERROR_NOT_LOGGED_ON;

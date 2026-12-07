@@ -844,3 +844,49 @@ REX_TEST_CASE("a closed tap gate leaves the keyboard's pad as it is", "[hid]") {
   input.SetTapGate(nullptr);
   app.Shutdown();
 }
+
+REX_TEST_CASE("a press on another user's pad in the primary press window makes it user 0's",
+              "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+    g_fake[0].states[1] = Buttons(0);
+    g_fake[0].states[2] = Buttons(0);
+    REQUIRE(input.GetState(0).has_value());
+    REQUIRE(input.GetState(1).has_value());
+    CHECK(input.UserHasDevice(1));
+    CHECK_FALSE(input.UserHasDevice(2));
+
+    // Closed: a press stays with its user.
+    g_fake[0].states[2] = Buttons(rex::hid::kPadStart);
+    CHECK(input.GetState(1)->state.buttons == rex::hid::kPadStart);
+    g_fake[0].states[2] = Buttons(0);
+    REQUIRE(input.GetState(1).has_value());
+
+    bool changed = false;
+    rex::ScopeGuard watch = input.OnConnectionChange([&](u32, bool) { changed = true; });
+    input.SetPrimaryPressWindow(true);
+    REQUIRE(input.GetState(0).has_value());
+    REQUIRE(input.GetState(1).has_value());
+    g_fake[0].states[2] = Buttons(rex::hid::kPadStart);
+    // The read that saw the press sees the pad at rest; user 0 now reads that pad.
+    CHECK(input.GetState(1)->state.buttons == 0);
+    CHECK(changed);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadStart);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(1)->state.buttons == rex::hid::kPadA);
+    input.SetPrimaryPressWindow(false);
+  });
+}
+
+REX_TEST_CASE("a button held when the primary press window opens is not a press", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+    g_fake[0].states[1] = Buttons(0);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+    REQUIRE(input.GetState(1).has_value());
+    input.SetPrimaryPressWindow(true);
+    CHECK(input.GetState(1)->state.buttons == rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    input.SetPrimaryPressWindow(false);
+  });
+}

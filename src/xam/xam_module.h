@@ -36,6 +36,8 @@ struct XAMSettings {
   Setting<u32>* license_mask = nullptr; /**< Content license mask. */
   /** XamShowSigninUI acts as the sign-in UI the player cancels. */
   Setting<bool>* signin_ui_cancel = nullptr;
+  /** Users 1-3 with a controller are guests of the profile. */
+  Setting<bool>* signin_guests = nullptr;
   /** The signed-in profile's folder, empty for the user data folder. */
   Setting<std::filesystem::path>* profile_root = nullptr;
   /** The signed-in profile's name, UTF-8, empty for User. */
@@ -44,6 +46,13 @@ struct XAMSettings {
 
 /** Returns the settings the XAM exports read. */
 const XAMSettings& GetXAMSettings();
+
+/**
+ * Reports whether user 1-3 is signed in as a guest of the profile (kernel.signin_guests): a
+ * controller is assigned to it. Guests have no saves of their own, so the content exports refuse
+ * them (xam_content.cpp).
+ */
+bool IsGuestUser(u32 user_index);
 
 /** The XAM module. It serves the title events, the title managers and the language detection. */
 class XAMModule final : public IModule {

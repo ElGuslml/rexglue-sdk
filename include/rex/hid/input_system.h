@@ -73,7 +73,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * reads neutral. Without focus the pads read neutral unless background_input is on.
  * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 10)
+REX_DECLARE_INTERFACE(IInputSystem, 11)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -195,6 +195,21 @@ REX_DECLARE_INTERFACE(IInputSystem, 10)
    * @param gate The gate, or null for none (taps always).
    */
   virtual void SetTapGate(bool (*gate)()) = 0;
+
+  /**
+   * The player who starts the title gets the profile, as on the console, where the controller that
+   * presses Start signs in: while the window is open (a title opens it on its title screen), a new
+   * button press on a controller that is not user 0's makes that controller user 0, the signed-in
+   * profile's, and moves user 0's controller to the user it leaves. The read that saw the press
+   * returns the pad at rest; user 0's next read sees it. The keyboard's pad stays with user 0. A
+   * swap is reported as a connection change of both users. Closed by default. Any thread.
+   *
+   * @param open True to open the window.
+   */
+  virtual void SetPrimaryPressWindow(bool open) = 0;
+
+  /** Reports whether a controller (or the keyboard's pad) that counts is assigned to a user. */
+  virtual bool UserHasDevice(u32 user) = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;
 
