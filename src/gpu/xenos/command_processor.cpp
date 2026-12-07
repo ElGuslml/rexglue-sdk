@@ -996,14 +996,19 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
 
   bool matched = false;
   u32 attempts = 0;
+  // The wait field is the GPU's poll interval in its own clocks: the console notices the value
+  // within microseconds. Sleeps growing to a millisecond made a wait for a value the CPU writes a
+  // few hundred microseconds later last up to a millisecond more, and the game's threads wait for
+  // the ring behind it: the sleeps stop at 100 us. They are on the high resolution timer alone:
+  // SleepFor spins its last 250 us, a busy wait for every sleep this short.
   const auto back_off = [&attempts] {
     constexpr u32 kYields = 16;
-    constexpr u32 kLongestSleepMicroseconds = 1000;
+    constexpr u32 kLongestSleepMicroseconds = 100;
     if (attempts < kYields) {
       rex::platform::MaybeYield();
     } else {
       const u32 doublings = std::min<u32>(attempts - kYields, 5);
-      rex::platform::SleepFor(
+      rex::platform::SleepOnTimer(
           std::chrono::microseconds(std::min<u32>(kLongestSleepMicroseconds, 50u << doublings)));
     }
     ++attempts;
