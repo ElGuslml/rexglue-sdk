@@ -165,7 +165,7 @@ std::string BuilderContext::V(size_t index) {
   const auto& cfg = GetConfig();
   if (!fn.GetMillicode() &&
       ((cfg.non_argument_registers_as_local_variables && (index >= 32 && index <= 63)) ||
-       (CanLocalizeNonVolatiles() &&
+       (CanLocalizeNonVolatiles() && cfg.non_volatile_vectors_as_local_variables &&
         ((index >= 14 && index <= 31) || (index >= 64 && index <= 127))))) {
     locals.v[index] = true;
     return std::format("v{}", index);
@@ -245,7 +245,13 @@ void BuilderContext::EmitCallToFunction(const FunctionNode& target_fn) {
   const auto& name = target_fn.GetName();
 
   if (target_fn.GetMillicode()) {
-    if (CanLocalizeNonVolatiles()) {
+    // Vector registers kept in ctx (non_volatile_vectors_as_local false): their helpers still save
+    // and restore them, on ctx, for the caller.
+    const MillicodeType type = target_fn.GetMillicode()->type;
+    const bool vectors_in_ctx =
+        !GetConfig().non_volatile_vectors_as_local_variables &&
+        (type == MillicodeType::kVMXSave || type == MillicodeType::kVMXRestore);
+    if (CanLocalizeNonVolatiles() && !vectors_in_ctx) {
       // Nothing else to save or restore: the registers are local variables. __savegprlr_N's last
       // store still matters: it puts the return address (r12, from mflr) in the frame's LR slot,
       // where the guest's stack walks read it (a caller's caller, a crash handler).

@@ -86,7 +86,15 @@ void WarnNonVolatileLiveIns(CodegenContext& ctx) {
     const auto live = live_ins.find(fn->GetBase());
     if (live != live_ins.end() && !opaque.contains(fn->GetBase()) &&
         LocalizesNonVolatiles(*fn, config)) {
-      found.emplace_back(fn->GetBase(), live->second);
+      NonVolatileLiveIns read = live->second;
+      // With non_volatile_vectors_as_local false the vector registers stay in ctx: their callers'
+      // values are there.
+      if (!config.non_volatile_vectors_as_local_variables) {
+        read.vr.reset();
+      }
+      if (read.gpr != 0 || read.fpr != 0 || read.vr.any()) {
+        found.emplace_back(fn->GetBase(), read);
+      }
     }
   }
   if (found.empty()) {

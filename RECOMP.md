@@ -84,7 +84,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 39 | `8b911bd9` | ported | audio: audio_callback_min_interval_us |
 | 40 | `0a3adc6b` | ported | xma: a packet's skip count carries into the next input buffer |
 | 41 | `c9bcbd86` | ported | input: gamepad_subtype, a gamepad reported as a guitar or drum kit |
-| 42 | `c7fe68ab` | pending | codegen: non_volatile_vectors_as_local |
+| 42 | `c7fe68ab` | ported | codegen: non_volatile_vectors_as_local |
 | 43 | `6d68732f` | pending | xam: signin_ui_cancel |
 | 44 | `6be9f6b5` | pending | ui: install_content, a content package installed as the title's DLC |
 | 45 | `9e3bff50` | pending | mnk_tap_target: a control the keyboard pad presses as other keys are pressed |

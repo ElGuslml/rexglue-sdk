@@ -97,10 +97,10 @@ std::string FindChangedRegister(const PPCCodegenFlags& flags, const PPCContext& 
     if (changed.empty()) {
       changed = FindChangedFPR(14, 31, at_entry, at_exit);
     }
-    if (changed.empty()) {
+    if (changed.empty() && flags.non_volatile_vectors_as_local) {
       changed = FindChangedVR(14, 31, at_entry, at_exit);
     }
-    if (changed.empty()) {
+    if (changed.empty() && flags.non_volatile_vectors_as_local) {
       changed = FindChangedVR(64, 127, at_entry, at_exit);
     }
   }

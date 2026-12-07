@@ -60,6 +60,8 @@ struct PPCCodegenFlags {
   bool non_argument_as_local = false;
   /** Keeps r14 and above, f14 and above and the high vector registers in locals. */
   bool non_volatile_as_local = false;
+  /** With non_volatile_as_local, the non volatile vector registers too; false keeps them in ctx. */
+  bool non_volatile_vectors_as_local = true;
 };
 
 /** The argument registers a recompiled function reads at its entry. */

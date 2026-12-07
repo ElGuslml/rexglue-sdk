@@ -304,6 +304,29 @@ REX_TEST_CASE("A config function named like a helper keeps its calls", "[codegen
   CHECK(Has(tree, "__savegprlr_99(ctx, base)"));
 }
 
+REX_TEST_CASE("A vector save helper call is kept when the vectors stay in ctx",
+              "[codegen][millicode]") {
+  auto code = WithRun({Run::kVMXSave}, {BranchLink(0, kHelperIndex), kBlr});
+  const auto tree =
+      Generate(code, "non_volatile_as_local = true\nnon_volatile_vectors_as_local = false\n");
+  CHECK(Has(tree, "__savevmx_14(ctx, base)"));
+}
+
+REX_TEST_CASE("A vector save helper call is dropped when the vectors are locals too",
+              "[codegen][millicode]") {
+  auto code = WithRun({Run::kVMXSave}, {BranchLink(0, kHelperIndex), kBlr});
+  const auto tree = Generate(code, "non_volatile_as_local = true\n");
+  CHECK_FALSE(Has(tree, "__savevmx_14(ctx, base)"));
+}
+
+REX_TEST_CASE("A general register save helper is still dropped when the vectors stay in ctx",
+              "[codegen][millicode]") {
+  auto code = WithRun({Run::kGPRSave}, {BranchLink(0, kHelperIndex), kBlr});
+  const auto tree =
+      Generate(code, "non_volatile_as_local = true\nnon_volatile_vectors_as_local = false\n");
+  CHECK_FALSE(Has(tree, "__savegprlr_14(ctx, base)"));
+}
+
 REX_TEST_CASE("A helper call passes the caller's local r12", "[codegen][millicode]") {
   auto code = WithRun({Run::kGPRSave}, {kMrR12R3, BranchLink(1, kHelperIndex), kBlr});
   const auto tree = Generate(code, "non_argument_as_local = true\n", 3);

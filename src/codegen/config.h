@@ -186,6 +186,13 @@ struct RecompilerConfig {
    */
   bool non_volatile_registers_as_local_variables = false;
   /**
+   * TOML key `non_volatile_vectors_as_local`, default true. With non_volatile_as_local, the non
+   * volatile vector registers (v14 to v31, v64 to v127) too. False keeps them in ctx, for code that
+   * passes values to its callees in them outside the calling convention; their save and restore
+   * helpers then run on ctx.
+   */
+  bool non_volatile_vectors_as_local_variables = true;
+  /**
    * TOML key `forward_stack_stores`, default false. When true, a load through r1 reads the value
    * an earlier store through r1 of the same offset and width left in the same basic block, instead
    * of reading guest memory.
