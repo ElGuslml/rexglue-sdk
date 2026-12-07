@@ -266,6 +266,93 @@ RemapSources RemapFor(SDL_GamepadType type, std::string_view text, std::string_v
   return sources;
 }
 
+/**
+ * hid.sdl.gamepad_song_binds: the actions of Guitar Hero III's layout in a song, the sticks pushed
+ * as two more inputs, and the layout's own inputs for each (what the title's controller code reads:
+ * the triggers, the bumpers, A, B, Back, the D-pad and either stick).
+ */
+constexpr u32 kInputLeftStick = 34;
+constexpr u32 kInputRightStick = 35;
+constexpr size_t kSongActions = 8;
+enum SongAction : u8 { kGreen, kRed, kYellow, kBlue, kOrange, kOpen, kStar, kWhammy };
+constexpr std::array<std::string_view, kSongActions> kSongActionNames = {
+    "green", "red", "yellow", "blue", "orange", "open", "star", "whammy"};
+using SongSources = std::array<u64, kSongActions>;
+constexpr u64 kDpadInputs = Bit(SDL_GAMEPAD_BUTTON_DPAD_UP) | Bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN) |
+                            Bit(SDL_GAMEPAD_BUTTON_DPAD_LEFT) | Bit(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+constexpr SongSources kDefaultSongSources = {
+    Bit(kInputLeftTrigger),
+    Bit(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
+    Bit(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
+    Bit(kInputRightTrigger),
+    Bit(SDL_GAMEPAD_BUTTON_SOUTH),
+    Bit(SDL_GAMEPAD_BUTTON_EAST),
+    Bit(SDL_GAMEPAD_BUTTON_BACK) | kDpadInputs,
+    Bit(kInputLeftStick) | Bit(kInputRightStick),
+};
+/** The index of Start in kControlNames, the pause menu's in a song. */
+constexpr size_t kControlStart = 10;
+
+/**
+ * gamepad_song_binds' section for a controller (its serial number's, else its GUID's) over Guitar
+ * Hero III's own inputs.
+ */
+SongSources SongSourcesFor(std::string_view text, std::string_view serial, std::string_view guid) {
+  SongSources sources = kDefaultSongSources;
+  std::optional<std::string_view> by_serial;
+  std::optional<std::string_view> by_guid;
+  ForEachPiece(text, ';', [&](std::string_view section) {
+    const size_t colon = section.rfind(':');
+    if (colon == std::string_view::npos) {
+      return;
+    }
+    const std::string_view controller = Trim(section.substr(0, colon));
+    if (!serial.empty() && EqualsCI(controller, serial)) {
+      by_serial = section.substr(colon + 1);
+    } else if (!guid.empty() && EqualsCI(controller, guid)) {
+      by_guid = section.substr(colon + 1);
+    }
+  });
+  if (!by_serial && !by_guid) {
+    return sources;
+  }
+  ForEachPiece(by_serial ? *by_serial : *by_guid, ',', [&](std::string_view entry) {
+    const size_t equals = entry.find('=');
+    if (entry.empty() || equals == std::string_view::npos) {
+      return;
+    }
+    const std::string_view action = Trim(entry.substr(0, equals));
+    const auto found = std::ranges::find_if(
+        kSongActionNames, [&](std::string_view name) { return EqualsCI(action, name); });
+    if (found == kSongActionNames.end()) {
+      REXHID_WARN("hid.sdl.gamepad_song_binds: unknown action '{}'", action);
+      return;
+    }
+    u64 mask = 0;
+    ForEachPiece(entry.substr(equals + 1), '|', [&](std::string_view input) {
+      if (input.empty()) {
+        return;
+      }
+      if (EqualsCI(input, "dpad")) {
+        mask |= kDpadInputs;
+      } else if (EqualsCI(input, "lstick")) {
+        mask |= Bit(kInputLeftStick);
+      } else if (EqualsCI(input, "rstick")) {
+        mask |= Bit(kInputRightStick);
+      } else if (const auto name = std::ranges::find_if(
+                     kInputNames,
+                     [&](const InputName& known) { return EqualsCI(input, known.name); });
+                 name != std::end(kInputNames)) {
+        mask |= Bit(name->input);
+      } else {
+        REXHID_WARN("hid.sdl.gamepad_song_binds: unknown input '{}'", input);
+      }
+    });
+    sources[static_cast<size_t>(found - kSongActionNames.begin())] = mask;
+  });
+  return sources;
+}
+
 /** A whammy bar a launcher calibrated (hid.sdl.gamepad_whammy_calibration). */
 struct WhammyCalibration {
   i32 axis = -1; /**< SDL_GamepadAxis, -1 for none. */
@@ -471,6 +558,8 @@ struct SDL3InputDriver::State {
      * itself as a gamepad (a CRKD guitar in its Xbox 360 mode may) has its bar there, at -32768.
      */
     RightXRest right_x_rest = RightXRest::kUnknown;
+    /** The buttons for songs on Guitar Hero III's layout (hid.sdl.gamepad_song_binds). */
+    SongSources song_sources = kDefaultSongSources;
     i32 right_x_still_value = 0;
     std::chrono::steady_clock::time_point right_x_still_since{};
   };
@@ -499,6 +588,8 @@ struct SDL3InputDriver::State {
   std::string device_remap_text;
   /** hid.sdl.gamepad_whammy_calibration, set by its watch on the writing thread. */
   std::string calibration_text;
+  /** hid.sdl.gamepad_song_binds, set by its watch on the writing thread. */
+  std::string song_binds_text;
   std::atomic<bool> remap_changed{false};
 
   static bool EventWatch(void* userdata, SDL_Event* event);
@@ -573,10 +664,20 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
   char guid[33] = {};
   SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(controller.sdl)), guid, sizeof(guid));
   std::string calibration_text_copy;
+  std::string song_text;
   {
     std::lock_guard<std::mutex> remap_guard(remap_mutex);
     calibration_text_copy = calibration_text;
+    song_text = song_binds_text;
   }
+  const SongSources song = SongSourcesFor(song_text, serial ? serial : "", guid);
+  if (song != controller.song_sources && song != kDefaultSongSources) {
+    REXHID_INFO(
+        "SDL: \"{}\" in a song on Guitar Hero III's layout: its own buttons "
+        "(hid.sdl.gamepad_song_binds)",
+        SDL_GetGamepadName(controller.sdl));
+  }
+  controller.song_sources = song;
   const WhammyCalibration whammy =
       WhammyCalibrationFor(calibration_text_copy, serial ? serial : "", guid);
   if (whammy.axis != controller.whammy.axis || whammy.rest != controller.whammy.rest ||
@@ -855,6 +956,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     }
     state->remap_changed = true;
   });
+  song_binds_watch_ = gamepad_song_binds.Bind([state = state_](const std::string& text) {
+    {
+      std::lock_guard<std::mutex> guard(state->remap_mutex);
+      state->song_binds_text = text;
+    }
+    state->remap_changed = true;
+  });
   calibration_watch_ = gamepad_whammy_calibration.Bind([state = state_](const std::string& text) {
     {
       std::lock_guard<std::mutex> guard(state->remap_mutex);
@@ -916,6 +1024,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     whammy_watch_.Reset();
     device_remap_watch_.Reset();
     calibration_watch_.Reset();
+    song_binds_watch_.Reset();
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
@@ -932,6 +1041,7 @@ void SDL3InputDriver::Shutdown() {
   whammy_watch_.Reset();
   device_remap_watch_.Reset();
   calibration_watch_.Reset();
+  song_binds_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {
@@ -992,6 +1102,101 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
     device.whammy_bar = controller.whammy.axis >= 0 || controller.right_x_rest == RightXRest::kBar;
     out.push_back(std::move(device));
   }
+}
+
+Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id) {
+  if (!state_ || !state_->gamepad_up) {
+    return std::unexpected(NotConnected());
+  }
+  state_->Pump();
+  auto guard = state_->DrainAndLock();
+  const State::Controller* controller = state_->FindByID(id);
+  if (!controller) {
+    return std::unexpected(NotConnected());
+  }
+  const PadState& pad_state = controller->state;
+  // A stick's push: its distance from the centre past a sixth (a stick's drift), 0 to 1.
+  const auto stick = [&](bool right) {
+    const f64 x = right ? pad_state.thumb_rx : pad_state.thumb_lx;
+    const f64 y = right ? pad_state.thumb_ry : pad_state.thumb_ly;
+    constexpr f64 kDeadZone = 0.16;
+    const f64 push = std::min(1.0, std::sqrt(x * x + y * y) / 32767.0);
+    return std::max(0.0, (push - kDeadZone) / (1.0 - kDeadZone));
+  };
+  // How far the inputs of sources are pressed, 0 to 1: a button all or nothing.
+  const auto travel = [&](u64 sources) {
+    f64 t = (sources & controller->physical_buttons) != 0 ? 1.0 : 0.0;
+    if ((sources & Bit(kInputLeftTrigger)) != 0) {
+      t = std::max(t, controller->physical_triggers[0] / 255.0);
+    }
+    if ((sources & Bit(kInputRightTrigger)) != 0) {
+      t = std::max(t, controller->physical_triggers[1] / 255.0);
+    }
+    return t;
+  };
+  // Pressed: a button; a trigger past the driver's threshold; a stick past half way.
+  const auto pressed = [&](u64 sources) {
+    return (sources & controller->physical_buttons) != 0 ||
+           ((sources & Bit(kInputLeftTrigger)) != 0 &&
+            controller->physical_triggers[0] > kTriggerPressThreshold) ||
+           ((sources & Bit(kInputRightTrigger)) != 0 &&
+            controller->physical_triggers[1] > kTriggerPressThreshold) ||
+           ((sources & Bit(kInputLeftStick)) != 0 && stick(false) > 0.5) ||
+           ((sources & Bit(kInputRightStick)) != 0 && stick(true) > 0.5);
+  };
+  const SongSources& song = controller->song_sources;
+  PadState pad;
+  u16 buttons = 0;
+  // Start, for the pause menu, where the menus have it.
+  if ((controller->sources[kControlStart] & controller->physical_buttons) != 0) {
+    buttons |= kPadStart;
+  }
+  if (pressed(song[kRed])) {
+    buttons |= kPadLeftShoulder;
+  }
+  if (pressed(song[kYellow])) {
+    buttons |= kPadRightShoulder;
+  }
+  if (pressed(song[kOrange])) {
+    buttons |= kPadA;
+  }
+  if (pressed(song[kOpen])) {
+    buttons |= kPadB;
+  }
+  if (pressed(song[kStar])) {
+    buttons |= kPadBack;
+  }
+  pad.buttons = buttons;
+  pad.left_trigger = pressed(song[kGreen]) ? 0xFF : 0;
+  pad.right_trigger = pressed(song[kBlue]) ? 0xFF : 0;
+  // The whammy bar on the right stick, the left one at rest. Guitar Hero III's code takes the bar
+  // from the left stick when its length is above 0, else from the right one, and whammying from
+  // either axis of that stick moving: a stick of the bar's goes as it is (X and Y, the one pushed
+  // furthest), a button or a trigger as the X's travel. At rest a stick is at the title's own
+  // centre: it reads an axis as a byte, (x + 32767) >> 8 and (32767 - y) >> 8, so XInput's 0 is
+  // 127, one short of its 128, and a left stick at 0 had a length that took the bar from it.
+  constexpr i16 kCentreX = 1;
+  constexpr i16 kCentreY = -1;
+  pad.thumb_lx = kCentreX;
+  pad.thumb_rx = kCentreX;
+  pad.thumb_ly = kCentreY;
+  pad.thumb_ry = kCentreY;
+  f64 best = travel(song[kWhammy] & ~(Bit(kInputLeftStick) | Bit(kInputRightStick)));
+  if (best > 0.0) {
+    pad.thumb_rx = static_cast<i16>(std::max<long>(kCentreX, std::lround(best * 32767.0)));
+  }
+  for (const bool right : {false, true}) {
+    if ((song[kWhammy] & Bit(right ? kInputRightStick : kInputLeftStick)) == 0) {
+      continue;
+    }
+    const f64 push = stick(right);
+    if (push > 0.0 && push >= best) {
+      best = push;
+      pad.thumb_rx = right ? pad_state.thumb_rx : pad_state.thumb_lx;
+      pad.thumb_ry = right ? pad_state.thumb_ry : pad_state.thumb_ly;
+    }
+  }
+  return pad;
 }
 
 Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {

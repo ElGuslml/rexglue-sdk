@@ -250,6 +250,13 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
   u64 GetDeviceRevision() const override;
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override;
   Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override;
+  /**
+   * Guitar Hero III's layout in a song (hid.keyboard_guitar_layout = gh3): the fret keys (A, B, Y,
+   * X and LB's: an Xbox 360 guitar's green, red, yellow, blue, orange) on LT, LB, RB, RT and A,
+   * where that layout reads the frets, RB's key as the open note (B), Back's as Star Power, the
+   * right stick's keys as the whammy bar; the D-pad's keys (the strum) do nothing.
+   */
+  Result<rex::hid::PadState> GetDeviceSongState(rex::hid::PadDeviceID id) override;
   Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID id) override;
   Result<void> SetDeviceVibration(rex::hid::PadDeviceID id,
                                   const rex::hid::PadVibration& vibration) override;

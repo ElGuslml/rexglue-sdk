@@ -1054,3 +1054,49 @@ REX_TEST_CASE("a key the keyboard's pad plays is reported to the host's binds", 
   REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_back", "Backspace"));
   app.Shutdown();
 }
+
+namespace {
+bool g_song_gate_open = false;
+bool SongGate() {
+  return g_song_gate_open;
+}
+}  // namespace
+
+REX_TEST_CASE(
+    "the keyboard on Guitar Hero III's layout plays its frets where that layout reads them",
+    "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  rex::hid::InputSettings& settings = input.GetSettings();
+  REQUIRE(settings.mnk_mode.Set(true));
+  REQUIRE(settings.gamepad_subtype.Set(6));
+  REQUIRE(input.GetState(0).has_value());
+  CHECK_FALSE(input.PlaysGh3Layout(0));
+  REQUIRE(settings.keyboard_guitar_layout.Set("gh3"));
+  // The keyboard pressed: it is the device in the player's hands.
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kSpace);
+  app.Pump();
+  REQUIRE(input.GetState(0).has_value());
+  CHECK(input.PlaysGh3Layout(0));
+  // The menus: the pad's controls.
+  g_song_gate_open = false;
+  input.SetTapGate(&SongGate);
+  auto menu = input.GetState(0);
+  REQUIRE(menu.has_value());
+  CHECK(menu->state.buttons == rex::hid::kPadA);
+  CHECK(menu->state.left_trigger == 0);
+  // A song: A's key is the green fret, on LT.
+  g_song_gate_open = true;
+  auto song = input.GetState(0);
+  REQUIRE(song.has_value());
+  CHECK(song->state.buttons == 0);
+  CHECK(song->state.left_trigger == 0xFF);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyUp, rex::VirtualKey::kSpace);
+  app.Pump();
+  input.SetTapGate(nullptr);
+  REQUIRE(settings.keyboard_guitar_layout.Set(""));
+  REQUIRE(settings.gamepad_subtype.Set(0));
+  app.Shutdown();
+}

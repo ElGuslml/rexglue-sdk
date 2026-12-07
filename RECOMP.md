@@ -155,10 +155,10 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 109 | `829fbd58` | pending | Online play: the game is told when its friends list changes |
 | 110 | `6be0f082` | pending | Input: Xbox One guitars through GameInput's raw reports |
 | 111 | `5ba98915` | pending | Online play: an accepted invite serves the current join |
-| 112 | `51ac6045` | pending | Input: Guitar Hero III's controller layout, played by the game |
-| 113 | `3b974bbc` | pending | Input: a GH III-layout controller's own buttons in a song |
+| 112 | `51ac6045` | ported | Input: Guitar Hero III's controller layout, played by the game |
+| 113 | `3b974bbc` | ported (with 112) | Input: a GH III-layout controller's own buttons in a song |
 | 114 | `830bb99a` | pending | Input: GameInput's raw reports only with an Xbox One instrument connected |
-| 115 | `a3136681` | pending | Input: each gamepad's own Guitar Hero III layout |
+| 115 | `a3136681` | ported (with 112) | Input: each gamepad's own Guitar Hero III layout |
 | 116 | `2f6ca38f` | pending | Graphics: PrimitiveProcessor can skip its next index request |
 | 117 | `54c082db` | upstream | audio: the volume up to 200 % |
 | 118 | `b7e00f72` | pending | Kernel: XeKeysSetKey and XeKeysAesCbc keep and use a title's AES keys |
@@ -168,8 +168,8 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 122 | `10a7a7cf` | pending | Display: refresh rates up to 1000 Hz, the vblank spin a quarter of a tick |
 | 123 | `cd2bb217` | upstream | Clock: the guest's clock no longer gains on the host's |
 | 124 | `a764adcd` | pending | Audio: a gap in the device's own output is made up |
-| 125 | `a9a11b99` | pending | Input: the keyboard's pad on Guitar Hero III's controller layout too |
-| 126 | `9c636cf5` | pending | Input: the keyboard on GH III's layout also when it is reported as a gamepad |
+| 125 | `a9a11b99` | ported (with 112) | Input: the keyboard's pad on Guitar Hero III's controller layout too |
+| 126 | `9c636cf5` | ported (with 112) | Input: the keyboard on GH III's layout also when it is reported as a gamepad |
 | 127 | `4e91e3a8` | pending | Filesystem: game data overlays |
 | 128 | `ad3d1941` | pending | XAM: an on-screen keyboard for XamShowKeyboardUI |
 | 129 | `cab9dfc7` | pending | Content: downloadable content read in place also takes saved games |

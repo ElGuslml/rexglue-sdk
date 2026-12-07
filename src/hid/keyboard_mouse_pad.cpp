@@ -344,6 +344,60 @@ bool KeyboardMousePad::IsPressed(size_t index) const {
   return IsBindPressed(key_down_, binds_[index], bare_modifiers_);
 }
 
+Result<rex::hid::PadState> KeyboardMousePad::GetDeviceSongState(rex::hid::PadDeviceID id) {
+  if (!IsEnabled() || id != kKeyboardMouseDevice) {
+    return std::unexpected(NotConnected());
+  }
+  if (IsPassthrough()) {
+    return Err<rex::hid::PadState>(ErrorCategory::kNotFound,
+                                   "passthrough keeps the user free for a pad");
+  }
+  if (!focused_.load(std::memory_order_relaxed)) {
+    return rex::hid::PadState{};
+  }
+  std::lock_guard guard(mutex_);
+  // The keyboard's frets are its A, B, Y, X and LB keys (an Xbox 360 guitar's green, red, yellow,
+  // blue and orange), so each goes where Guitar Hero III's layout reads the fret, and RB's key, a
+  // guitar's nothing, is the open note. The D-pad's keys, the guitar's strum, do nothing here (on
+  // this layout the D-pad is Star Power: every strum would be one). Start stays the menus'.
+  rex::hid::PadState state;
+  u16 buttons = 0;
+  if (IsPressed(kBindStart)) {
+    buttons |= rex::hid::kPadStart;
+  }
+  if (IsPressed(kBindB)) {
+    buttons |= rex::hid::kPadLeftShoulder;
+  }
+  if (IsPressed(kBindY)) {
+    buttons |= rex::hid::kPadRightShoulder;
+  }
+  if (IsPressed(kBindLeftShoulder)) {
+    buttons |= rex::hid::kPadA;
+  }
+  if (IsPressed(kBindRightShoulder)) {
+    buttons |= rex::hid::kPadB;
+  }
+  if (IsPressed(kBindBack)) {
+    buttons |= rex::hid::kPadBack;
+  }
+  state.buttons = buttons;
+  state.left_trigger = IsPressed(kBindA) ? 0xFF : 0;
+  state.right_trigger = IsPressed(kBindX) ? 0xFF : 0;
+  // The whammy bar: the right stick's keys, all or nothing, as a key gives it; the sticks otherwise
+  // at the title's own centre (Guitar Hero III's code reads an axis as a byte, (x + 32767) >> 8 and
+  // (32767 - y) >> 8, so XInput's 0 is one short of its centre and a left stick at 0 took the bar
+  // from it, which then never moved).
+  constexpr i16 kCentreX = 1;
+  constexpr i16 kCentreY = -1;
+  const bool whammy = IsPressed(kBindRStickLeft) || IsPressed(kBindRStickRight) ||
+                      IsPressed(kBindRStickUp) || IsPressed(kBindRStickDown);
+  state.thumb_lx = kCentreX;
+  state.thumb_ly = kCentreY;
+  state.thumb_rx = whammy ? INT16_MAX : kCentreX;
+  state.thumb_ry = kCentreY;
+  return state;
+}
+
 Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceID id) {
   if (!IsEnabled() || id != kKeyboardMouseDevice) {
     return std::unexpected(NotConnected());

@@ -77,6 +77,26 @@ class REX_HID_API InputSettings final : public SettingOwner {
   REX_SETTING(std::string, gamepad_tap_sources, "",
               "The controls whose press presses gamepad_tap_target, comma separated (a,b,y,x,lb)");
   REX_SETTING(
+      std::string, gamepad_guitar_layout, "guitar",
+      "How a gamepad the title is told is a guitar plays: guitar = an Xbox 360 guitar's "
+      "controls (frets A, B, Y, X and LB, strum on the D-pad, the whammy bar on the right "
+      "stick's X); gh3 = Guitar Hero III's controller layout, played by the title's own "
+      "controller code, which its hooks choose (PlaysGh3Layout): frets on LT, LB, RB, RT and "
+      "A, a fret pressed plays, Star Power on the D-pad, the whammy bar on either stick, and "
+      "in a song on the pad's buttons for songs (hid.sdl.gamepad_song_binds). Real guitars, "
+      "drum kits, the keyboard's pad and a gamepad with a calibrated whammy bar keep theirs");
+  REX_SETTING(std::string, gamepad_device_guitar_layout, "",
+              "gamepad_guitar_layout for particular gamepads: pad=gh3 or pad=guitar entries "
+              "separated by commas, a pad named as in gamepad_device_subtypes. One not named plays "
+              "on gamepad_guitar_layout's. A launcher writes it");
+  REX_SETTING(
+      std::string, keyboard_guitar_layout, "",
+      "gamepad_guitar_layout for the keyboard's pad when the title is told it is a guitar, or "
+      "a gamepad (Guitar Hero III's own engine): gh3 = Guitar Hero III's controller layout: in "
+      "a song the frets on the keys of A, B, Y, X and LB, the open note on RB's, Star Power on "
+      "Back's, the whammy bar on the right stick's, the D-pad's keys and the tap off. Empty "
+      "or guitar = an Xbox 360 guitar's controls. A launcher writes it");
+  REX_SETTING(
       bool, gamepad_whammy_rest, false,
       "A gamepad, or the keyboard's pad, the title is told is a guitar: its right stick's X "
       "axis is the whammy bar, at rest (-32768) while the stick is centred and fully pressed "
@@ -99,7 +119,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * reads neutral. Without focus the pads read neutral unless background_input is on.
  * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 13)
+REX_DECLARE_INTERFACE(IInputSystem, 14)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -245,6 +265,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 13)
    * a title's hook makes it ask again where that is safe. True once per change. Any thread.
    */
   virtual bool TakeDeviceKindChange(u32 user) = 0;
+
+  /**
+   * Reports whether the device that speaks for a user plays on Guitar Hero III's controller layout
+   * (hid.gamepad_guitar_layout, hid.gamepad_device_guitar_layout, hid.keyboard_guitar_layout): a
+   * title's hooks choose its own controller code for it. Such a device reaches the title as it is
+   * (no whammy bar made of its stick, no tap), and while the tap gate is open (a song) on its
+   * buttons for songs (IInputDriver::GetDeviceSongState). Any thread.
+   */
+  virtual bool PlaysGh3Layout(u32 user) = 0;
 
   /**
    * Reports whether the keyboard's pad plays a key (a hid.keybind_* key, with or without

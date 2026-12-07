@@ -49,6 +49,7 @@ class InputSystem final : public rex::hid::IInputSystem {
   void SetPrimaryPressWindow(bool open) override;
   bool UserHasDevice(u32 user) override;
   bool TakeDeviceKindChange(u32 user) override;
+  bool PlaysGh3Layout(u32 user) override;
   bool IsKeyDown(VirtualKey key) const override;
   bool IsAnyKeyDown() const override;
   KeyModifiers GetModifiers() const override;

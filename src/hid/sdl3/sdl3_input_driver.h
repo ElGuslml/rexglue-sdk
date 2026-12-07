@@ -49,6 +49,14 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
               "number or else its GUID (as the log's GamepadAdded lines give them). A launcher "
               "writes it");
   REX_SETTING(
+      std::string, gamepad_song_binds, "",
+      "A gamepad's buttons in a song played on Guitar Hero III's layout, apart from the "
+      "menus': sections 'controller:action=input|input,...' joined by ';', a controller named "
+      "as in gamepad_device_remap; action green red yellow blue orange open star whammy; "
+      "input as gamepad_remap's, or dpad, lstick, rstick (the stick pushed past a sixth). An "
+      "action left out keeps the layout's own: LT, LB, RB, RT, A, B, Back or the D-pad, "
+      "either stick");
+  REX_SETTING(
       std::string, gamepad_whammy_calibration, "",
       "Whammy bars a launcher calibrated: controller=axis:rest:full entries separated by "
       "commas, a controller named as in gamepad_device_remap, axis one of lx ly rx ry lt rt, "
@@ -70,6 +78,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   u64 GetDeviceRevision() const override;
   void EnumerateDevices(std::vector<PadDevice>& out) override;
   [[nodiscard]] Result<PadState> GetDeviceState(PadDeviceID id) override;
+  [[nodiscard]] Result<PadState> GetDeviceSongState(PadDeviceID id) override;
   [[nodiscard]] Result<PadCapabilities> GetDeviceCapabilities(PadDeviceID id) override;
   [[nodiscard]] u16 TakeDevicePresses(PadDeviceID id) override;
   [[nodiscard]] Result<void> SetDeviceVibration(PadDeviceID id,
@@ -82,6 +91,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   ScopeGuard whammy_watch_;
   ScopeGuard device_remap_watch_;
   ScopeGuard calibration_watch_;
+  ScopeGuard song_binds_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {

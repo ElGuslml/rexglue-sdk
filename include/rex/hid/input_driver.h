@@ -66,6 +66,15 @@ class IInputDriver : public IDriver {
    * @param id The pad.
    * @return The PadButton bits, 0 when none or the pad is gone.
    */
+  /**
+   * Returns a pad's state in a song played on Guitar Hero III's controller layout (the title's
+   * own controller code; IInputSystem::PlaysGh3Layout): the controls that code reads, from the
+   * pad's buttons for songs. The default is the pad's state.
+   */
+  [[nodiscard]] virtual Result<PadState> GetDeviceSongState(PadDeviceID id) {
+    return GetDeviceState(id);
+  }
+
   [[nodiscard]] virtual u16 TakeDevicePresses(PadDeviceID id) {
     static_cast<void>(id);
     return 0;

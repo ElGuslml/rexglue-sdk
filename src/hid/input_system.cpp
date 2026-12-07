@@ -129,6 +129,32 @@ DeviceKind DeviceKindFor(std::string_view text, const rex::hid::PadIdentity& ide
   return by_guid;
 }
 
+/**
+ * The layout hid.gamepad_device_guitar_layout gives a pad ("gh3", "guitar"), or empty when it
+ * does not name it: its serial number's entry, else its GUID's.
+ */
+std::string_view DeviceGuitarLayout(std::string_view text, const rex::hid::PadIdentity& identity) {
+  std::string_view by_guid;
+  while (!text.empty()) {
+    const size_t comma = text.find(',');
+    const std::string_view entry = text.substr(0, comma);
+    text = comma == std::string_view::npos ? std::string_view{} : text.substr(comma + 1);
+    const size_t equals = entry.rfind('=');
+    if (equals == std::string_view::npos) {
+      continue;
+    }
+    const std::string_view key = Trim(entry.substr(0, equals));
+    const std::string_view value = Trim(entry.substr(equals + 1));
+    if (!identity.serial.empty() && EqualsIgnoringCase(key, identity.serial)) {
+      return value;
+    }
+    if (!identity.guid.empty() && EqualsIgnoringCase(key, identity.guid)) {
+      by_guid = value;
+    }
+  }
+  return by_guid;
+}
+
 }  // namespace
 
 struct InputSystem::State {
@@ -245,6 +271,10 @@ struct InputSystem::State {
    *         merge of the user's bars.
    */
   bool PlayAsGuitarLocked(detail::Device& device, rex::hid::PadState& state);
+  /** The device plays on Guitar Hero III's layout (PlaysGh3Layout). */
+  bool Gh3LayoutDevice(const detail::Device& device) const;
+  /** The title's gate, asked now: open without one. */
+  bool TapGateOpen() const;
   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
   /** SetPrimaryPressWindow's swap: the user's controller becomes user 0's and user 0's its user. */
   bool MakePrimaryLocked(u32 user);
@@ -372,8 +402,21 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
   // right stick's larger magnitude, which for a bar at rest at -32768 is the bar at rest.
   bool whammy = false;
   i32 whammy_rx = INT16_MIN;
+  // A song played on Guitar Hero III's layout (the title's gate, as the taps', and the device in
+  // the player's hands on it, as PlaysGh3Layout chooses): such devices on their buttons for songs,
+  // and only they. Another device of the user (the keyboard's pad shares user 0) would put its
+  // whammy bar at rest, -32768, on the right stick's X, which the title's controller code reads as
+  // a stick pushed all the way. Its state is still read, so that using it makes it the one in the
+  // player's hands.
+  detail::DeviceKey chosen_key;
+  const detail::Device* chosen =
+      ChooseDeviceLocked(user, chosen_key) ? FindDeviceLocked(chosen_key) : nullptr;
+  const bool song_layout = chosen && Gh3LayoutDevice(*chosen) && TapGateOpen();
   for (const detail::DeviceKey& key : users[user]) {
-    auto state = sources[key.source]->GetDeviceState(key.id);
+    const detail::Device* known = FindDeviceLocked(key);
+    const bool song = song_layout && known && Gh3LayoutDevice(*known);
+    auto state = song ? sources[key.source]->GetDeviceSongState(key.id)
+                      : sources[key.source]->GetDeviceState(key.id);
     if (!state) {
       continue;
     }
@@ -391,13 +434,18 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
         break;
       }
     }
-    if (device) {
+    // Guitar Hero III's layout plays a device as it is: no tap, no whammy bar made of its stick.
+    const bool gh3 = device && Gh3LayoutDevice(*device);
+    if (device && !gh3) {
       state->buttons = ApplyTapsLocked(*device, state->buttons);
     }
     // The controller in the player's hands, judged on the stick's own value: a stick read as a bar
     // at rest is not moved.
     active.Observe(user, key, *state);
-    if (device && PlayAsGuitarLocked(*device, *state)) {
+    if (song_layout && !song) {
+      continue;
+    }
+    if (device && !gh3 && PlayAsGuitarLocked(*device, *state)) {
       whammy = true;
       whammy_rx = std::max<i32>(whammy_rx, state->thumb_rx);
     }
@@ -432,6 +480,36 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
     consumed[user] |= merged.buttons;
   }
   return merged;
+}
+
+bool InputSystem::State::TapGateOpen() const {
+  bool (*gate)() = tap_gate.load(std::memory_order_acquire);
+  return !gate || gate();
+}
+
+bool InputSystem::State::Gh3LayoutDevice(const detail::Device& device) const {
+  const InputSettings& settings = owner.GetSettings();
+  // The keyboard's pad: its own setting, hid.keyboard_guitar_layout, when the title is told it is
+  // a guitar (not while it sings or plays drums), or a gamepad: Guitar Hero III's own engine plays
+  // a controller on that layout with no hook. The idle pad plays nothing.
+  if (device.synthetic) {
+    if (device.key.source != keyboard_mouse_source || device.subtype != detail::kSubtypeGamepad ||
+        !EqualsIgnoringCase(settings.keyboard_guitar_layout.Get(), "gh3")) {
+      return false;
+    }
+    const u8 reported = ReportedSubtype(device, device.subtype);
+    return detail::IsGuitarSubtype(reported) || reported == detail::kSubtypeGamepad;
+  }
+  // A real controller the title is told is a guitar (not a real guitar, a drum kit or a controller
+  // set to sing), and not a guitar SDL takes for a controller (its whammy bar found resting or
+  // calibrated). Its own layout (a guitar through an adapter that Windows sees as a gamepad plays
+  // as a guitar while the others play as controllers), else every gamepad's.
+  const std::string own_text = settings.gamepad_device_guitar_layout.Get();
+  const std::string_view own = DeviceGuitarLayout(own_text, device.pad.identity);
+  const std::string every = settings.gamepad_guitar_layout.Get();
+  const std::string_view layout = own.empty() ? std::string_view(every) : own;
+  return EqualsIgnoringCase(layout, "gh3") && device.subtype == detail::kSubtypeGamepad &&
+         !device.pad.whammy_bar && detail::IsGuitarSubtype(ReportedSubtype(device, device.subtype));
 }
 
 u16 InputSystem::State::ApplyTapsLocked(detail::Device& device, u16 pad_buttons) {
@@ -992,6 +1070,27 @@ void InputSystem::SetPrimaryPressWindow(bool open) {
   state.primary_window = open;
   // Opening: whatever is held now is not a new press until it is released.
   state.window_buttons.fill(0xFFFF);
+}
+
+bool InputSystem::PlaysGh3Layout(u32 user) {
+  State& state = *state_;
+  std::vector<ConnectionEvent> events;
+  bool plays = false;
+  {
+    std::lock_guard lock(state.mutex);
+    if (state.started && user < detail::kMaxUsers) {
+      state.RefreshDevicesLocked(events);
+      // The device that speaks for the user now: the keyboard's pad, which shares user 0 with the
+      // first controller, plays as a guitar while it is the one in the player's hands.
+      detail::DeviceKey chosen;
+      if (state.ChooseDeviceLocked(user, chosen)) {
+        const detail::Device* device = state.FindDeviceLocked(chosen);
+        plays = device && state.Gh3LayoutDevice(*device);
+      }
+    }
+  }
+  state.Fire(events);
+  return plays;
 }
 
 bool InputSystem::TakeDeviceKindChange(u32 user) {
