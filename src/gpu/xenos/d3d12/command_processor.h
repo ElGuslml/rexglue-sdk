@@ -383,6 +383,8 @@ class D3D12CommandProcessor : public CommandProcessor {
                                   u32 normalized_color_mask);
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
                       ID3D12RootSignature* root_signature, bool shared_memory_is_uav);
+  /** Packs the float constants a shader uses into dst, one memcpy per run of used constants. */
+  void CopyUsedFloatConstants(u8* dst, const u64* float_bitmap, u32 first_register) const;
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
