@@ -87,6 +87,11 @@ Result<void> XAMModule::Init() {
     return Err(license_mask.error());
   }
   found.license_mask = *license_mask;
+  auto signin_ui_cancel = FindSetting<bool>(*settings_, "kernel.signin_ui_cancel");
+  if (!signin_ui_cancel) {
+    return Err(signin_ui_cancel.error());
+  }
+  found.signin_ui_cancel = *signin_ui_cancel;
   g_settings = found;
   return {};
 }

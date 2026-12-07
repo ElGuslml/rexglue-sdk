@@ -251,6 +251,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"gamepad_subtype", "hid.gamepad_subtype"},
     {"quit_prompt", "ui.quit_prompt"},
     {"gamepad_remap", "hid.sdl.gamepad_remap"},
+    {"signin_ui_cancel", "kernel.signin_ui_cancel"},
 };
 
 }  // namespace

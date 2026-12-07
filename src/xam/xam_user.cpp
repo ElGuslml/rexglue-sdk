@@ -37,6 +37,7 @@
 #include "xam/stub_log.h"
 #include <rex/kernel/types/content.h>
 #include "xam/xam_bodies.h"
+#include "xam/xam_module.h"
 
 namespace rex {
 namespace xam {
@@ -451,7 +452,19 @@ u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
   }
 }
 
-u32 XamShowSigninUI_entry([[maybe_unused]] u32 unk, [[maybe_unused]] u32 unk_mask) {
+u32 XamShowSigninUI_entry(u32 unk, u32 unk_mask) {
+  // Only user 0 has a profile, and no sign-in UI is shown: with kernel.signin_ui_cancel the UI
+  // opens and closes as when the player cancels it. A game that asks a controller without a
+  // profile to sign in then goes on as on the console (Guitar Hero: Metallica, Start pressed on a
+  // second controller: its "not signed in" message, with "continue without saving"); with the
+  // sign-in change below it waited for that controller's sign-in forever.
+  if (GetXAMSettings().signin_ui_cancel->Get()) {
+    REXXAM_INFO("XamShowSigninUI({}, {:#x}): closed without a sign-in (signin_ui_cancel)", unk,
+                unk_mask);
+    CurrentTitle().notifier.BroadcastNotification(0x00000009, 1);  // XN_SYS_UI on
+    CurrentTitle().notifier.BroadcastNotification(0x00000009, 0);  // XN_SYS_UI off
+    return kernel::X_ERROR_SUCCESS;
+  }
   // XN_SYS_SIGNINCHANGED
   CurrentTitle().notifier.BroadcastNotification(0x0000000A, 1);
   // XN_SYS_UI with the UI off.

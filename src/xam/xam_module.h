@@ -34,6 +34,8 @@ struct XAMSettings {
   Setting<bool>* headless = nullptr;    /**< System dialogs answer at once without showing. */
   Setting<u32>* user_country = nullptr; /**< Console country code. */
   Setting<u32>* license_mask = nullptr; /**< Content license mask. */
+  /** XamShowSigninUI acts as the sign-in UI the player cancels. */
+  Setting<bool>* signin_ui_cancel = nullptr;
 };
 
 /** Returns the settings the XAM exports read. */
