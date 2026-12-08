@@ -484,6 +484,14 @@ void BuilderContext::EmitMidAsmHook() {
                       mid_asm_hook->second.jump_address_on_true != 0;
 
   const std::string r1 = R(1);
+  // A hook that takes r1 reads the guest's stack frame by it (a local at [r1 + offset]): it gets r1 as it was before the
+  // call moves it under the red zone, a copy in a block of the hook's own (change 144). The hook call's own frame still
+  // starts below the red zone.
+  const bool takes_r1 = std::ranges::contains(mid_asm_hook->second.registers, "r1");
+  if (takes_r1) {
+    Println("\t{{");
+    Println("\tPPCRegister hook_r1 = {};", r1);
+  }
   Println("\t{}.u64 -= rex::ppc::kRedZone;", r1);
   Print("\t");
   if (returns_bool)
@@ -502,7 +510,8 @@ void BuilderContext::EmitMidAsmHook() {
         const bool mapped = parameter != "void*";
         out +=
             std::format("rex::ppc::ArgTranslator::Get{}Value<{}>({}.u64, base)",
-                        mapped ? "MappedPointer" : "Pointer", parameter, R(RegisterIndex(reg, 1)));
+                        mapped ? "MappedPointer" : "Pointer", parameter,
+                        reg == "r1" ? std::string("hook_r1") : R(RegisterIndex(reg, 1)));
         continue;
       }
       if (parameter == "u32")
@@ -530,6 +539,8 @@ void BuilderContext::EmitMidAsmHook() {
       case 'r':
         if (reg == "reserved")
           out += Reserved();
+        else if (reg == "r1")
+          out += "hook_r1";
         else
           out += R(RegisterIndex(reg, 1));
         break;
@@ -576,6 +587,9 @@ void BuilderContext::EmitMidAsmHook() {
       Println("\treturn;");
     else if (mid_asm_hook->second.jump_address != 0)
       Println("\tgoto loc_{:X};", mid_asm_hook->second.jump_address);
+  }
+  if (takes_r1) {
+    Println("\t}}");
   }
 
   csr_state = CSRState::kUnknown;
