@@ -208,6 +208,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 141 | new | ported | settings: the games' old names of SDK 0.13's renames as aliases (vsync, gpu_backend, the resolution scale, anisotropic_override, ..., user_language); SettingsRegistry::SetAliasNotices |
 | 143 | new | new | gpu: the command processor keeps the guest physical address of the type-3 packet it executes (packet_address(); change 26's address, for NativeXRenderer's observer, its D200) |
 | 144 | new | new | codegen: a midasm hook may take r1 again: it gets r1 as it was before the hook call moves r1 under the red zone (a copy, in a block of the hook's own); upstream's check refused it (Guitar Hero: Warriors of Rock's 13 hooks that read the guest's stack frame) |
+| 145 | new | new | settings: two more old names the games' launcher writes: d3d12_allow_variable_refresh_rate_and_tearing as gpu.d3d12.allow_tearing, resolution_scale ignored (both axes' scale before 0.13; the launcher writes 1 beside draw_resolution_scale_x/y) |
 
 ## Working on this branch
 

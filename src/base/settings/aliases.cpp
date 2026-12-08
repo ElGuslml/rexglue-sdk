@@ -263,6 +263,11 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"dxbc_switch", "gpu.d3d12.dxbc_switch"},
     {"vulkan_allow_present_mode_immediate", "gpu.vulkan.allow_present_mode_immediate"},
     {"vulkan_allow_present_mode_fifo_relaxed", "gpu.vulkan.allow_present_mode_fifo_relaxed"},
+    // The launcher's V-Sync on the D3D12 path (change 145).
+    {"d3d12_allow_variable_refresh_rate_and_tearing", "gpu.d3d12.allow_tearing"},
+    // Both axes' draw resolution scale before SDK 0.13: the launcher writes 1 beside the two it means
+    // (draw_resolution_scale_x/y), so it is ignored (change 145).
+    {"resolution_scale", ""},
     // The flat names of the feat/sdk-0.13 branch's own settings (RECOMP.md), which the games and
     // their launcher wrote before SDK 0.13.
     {"invalidate_physical_on_alloc", "runtime.invalidate_physical_on_alloc"},
