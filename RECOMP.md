@@ -1,4 +1,4 @@
-# The `feat/sdk-0.13` branch
+# The `main` branch
 
 This branch is the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) at its **nightly of 2026-12-07** (`1067d550`,
 v0.13.1 and 49 fixes after it; first on v0.13.1, `0834472e`, rebased on 2026-12-07) with the
@@ -11,7 +11,11 @@ rewritten where the code moved, ported as they were otherwise. The table below k
 games' notes and NativeXRenderer's decisions still point at the right row. A change ported here becomes a commit of this
 branch with the old commit's message brought up to date.
 
-The first game on it is The Beatles: Rock Band (TBRBRecomp, branch `feat/sdk-0.13`).
+It was the `feat/sdk-0.13` branch until 2026-12-08, when it became this fork's `main` (upstream's v0.10.0, the old
+`main`, is the tag `recomp-v0.10.0`'s history). The old line is `ghmetal` (`recomp` before it), kept for the games
+that have not moved; no new work goes there.
+
+The first game on it is The Beatles: Rock Band (TBRBRecomp).
 
 ## On the nightly of 2026-12-07
 
@@ -205,7 +209,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 
 ## Working on this branch
 
-- **A change**: commit it on `feat/sdk-0.13` with a message that explains it (author
+- **A change**: commit it on `main` with a message that explains it (author
   `Gustavo Garcia <44309076+ElGuslml@users.noreply.github.com>`), set its row here, push when Gustavo says so, then
   move each game's `thirdparty/rexglue-sdk` submodule to the new commit and test it there.
 - **Debug instrumentation** never goes on this branch: keep it on a local branch on top of it.
