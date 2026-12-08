@@ -682,6 +682,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
     return write_index;
   }
   memory::RingBuffer reader(primary_buffer, primary_buffer_size_);
+  buffer_address_ = primary_buffer_ptr_;
   reader.SetReadOffset(read_index * sizeof(u32));
   reader.SetWriteOffset(write_index * sizeof(u32));
   // The submissions this run covers (SetSubmissionTags): taken now, all added before the write
@@ -734,6 +735,8 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
   }
   memory::RingBuffer reader(indirect_buffer, count * sizeof(u32));
   reader.SetWriteOffset(count * sizeof(u32));
+  const u32 caller_buffer_address = buffer_address_;
+  buffer_address_ = ptr;
   do {
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("indirect buffer failed to execute a packet");
@@ -741,6 +744,7 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
       break;
     }
   } while (reader.GetReadCount());
+  buffer_address_ = caller_buffer_address;
 }
 
 void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
@@ -751,6 +755,8 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
   }
   memory::RingBuffer reader(packet_buffer, count * sizeof(u32));
   reader.SetWriteOffset(count * sizeof(u32));
+  const u32 caller_buffer_address = buffer_address_;
+  buffer_address_ = ptr;
   do {
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("ExecutePacket failed to execute a packet");
@@ -758,6 +764,7 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
       break;
     }
   } while (reader.GetReadCount());
+  buffer_address_ = caller_buffer_address;
 }
 
 bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
@@ -827,6 +834,10 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
   u32 opcode = (packet >> 8) & 0x7F;
   u32 count = ((packet >> 16) & 0x3FFF) + 1;
   auto data_start_offset = reader->GetReadOffset();
+  // The header is the dword before the data, the ring's last one when the data starts at its top.
+  packet_address_ =
+      buffer_address_ +
+      u32((data_start_offset + reader->GetCapacity() - sizeof(u32)) % reader->GetCapacity());
 
   if (reader->GetReadCount() < count * sizeof(u32)) {
     REXGPU_FAIL(false, "ExecutePacketType3 overflow (read count {:08X}, packet count {:08X})",

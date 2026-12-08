@@ -158,6 +158,14 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   /** Value in an occlusion query result that marks it finished. */
   static constexpr u32 kQueryFinished = std::byteswap(0xFFFFFEEDu);
 
+  /**
+   * The guest physical address of the type-3 packet being executed (its header), in the primary
+   * ring or in an indirect buffer: for a subclass that matches an executed draw with the place the
+   * game wrote it (NativeXRenderer's observer). Valid during ExecutePacketType3 and what it calls,
+   * IssueDraw included.
+   */
+  u32 packet_address() const { return packet_address_; }
+
   static constexpr u32 kReadbackBufferSizeIncrement = 16 * 1024 * 1024;
   static constexpr size_t kMaxReadbackBuffers = 256;
   static constexpr u64 kReadbackBufferEvictionAgeFrames = 60;
@@ -460,6 +468,11 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   u32 primary_buffer_ptr_ = 0;
   u32 primary_buffer_size_ = 0;
+
+  // The guest physical address of the buffer the packets are read from (the primary ring, or the
+  // indirect buffer it calls), and of the type-3 packet being executed: packet_address().
+  u32 buffer_address_ = 0;
+  u32 packet_address_ = 0;
 
   u32 read_ptr_index_ = 0;
   u32 read_ptr_update_freq_ = 0;
