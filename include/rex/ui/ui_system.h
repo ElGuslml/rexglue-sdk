@@ -25,6 +25,7 @@
 #include <rex/input_keys.h>
 #include <rex/module.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/game_menu.h>
 #include <rex/platform/locale.h>
 #include <rex/platform/native_window.h>
 #include <rex/ui/window.h>
@@ -155,6 +156,10 @@ class REX_UI_API UISettings final : public SettingOwner {
       bool, virtual_keyboard, true,
       "The text a title asks for (XamShowKeyboardUI: a name) on an on-screen keyboard typed with "
       "the controller (or the keyboard and mouse); false: a text box for the keyboard only");
+  REX_SETTING(bool, game_menu, true,
+              "The title's own menu, where it has one: holding BACK (or the button the title "
+              "chooses) for 2 seconds opens a panel at the window's right edge; false: BACK "
+              "reaches the title as it is pressed");
 };
 
 /**
@@ -407,6 +412,22 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
 
   /** Reports whether the invite card shows an invite still to be answered. Any thread. */
   virtual bool IsInvitePromptOpen() const = 0;
+
+  /**
+   * Sets the title's own menu (GameMenuConfig): holding its button (BACK) for its time where the
+   * condition allows opens a panel at the window's right edge with the rows the title builds, over
+   * the game, which keeps running a little dimmed. A shorter press reaches the title when it is
+   * let go, as a press of its own (a new packet). While the panel shows the title reads the pads at
+   * rest; the D-pad or the left stick moves, A, left and right change, B or the button closes; the
+   * keyboard's arrows, Enter and Escape and the mouse work too. ui.game_menu false turns it off.
+   * Any thread.
+   *
+   * @param config The menu, or one with an empty build to remove it (a panel open closes).
+   */
+  virtual void SetGameMenu(ui::GameMenuConfig config) = 0;
+
+  /** Reports whether the game menu's panel is open or opening. Any thread. */
+  virtual bool IsGameMenuOpen() const = 0;
 
   /**
    * @return The displays, empty when headless.

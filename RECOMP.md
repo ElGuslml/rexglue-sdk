@@ -206,6 +206,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 139 | new | ported | input: ReleaseUIBlock without the input lock (the UI thread and a pad read waited for each other) |
 | 140 | new | ported | graphics: a texture cache loads a texture from a host resolve copy (TryLoadTextureDataFromResolveCache; from change 19, for NativeXRenderer) |
 | 141 | new | ported | settings: the games' old names of SDK 0.13's renames as aliases (vsync, gpu_backend, the resolution scale, anisotropic_override, ..., user_language); SettingsRegistry::SetAliasNotices |
+| 142 | new | ported | ui: a title's own menu, a panel at the window's right edge opened by holding BACK for 2 seconds where the title allows (IUISystem::SetGameMenu, `ui.game_menu`); a shorter press handed back to the title on its release (IInputSystem::HostFilterResult: hide and add) |
 | 143 | new | new | gpu: the command processor keeps the guest physical address of the type-3 packet it executes (packet_address(); change 26's address, for NativeXRenderer's observer, its D200) |
 
 ## Working on this branch

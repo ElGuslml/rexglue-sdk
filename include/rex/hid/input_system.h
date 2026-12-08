@@ -135,6 +135,34 @@ REX_DECLARE_INTERFACE(IInputSystem, 15)
   };
 
   /**
+   * What a host input filter does with a read (HostInputFilter). Ignored while a UI block hides the
+   * pad from the title. A bool converts to it: true takes the read, false leaves it.
+   */
+  struct HostFilterResult {
+    /**
+     * Take the read: the title gets the pad at rest, and the buttons held stay hidden from it until
+     * released.
+     */
+    bool take = false;
+    /**
+     * These buttons, held in this read, stay hidden from the title until released, the others
+     * reach it: a press the host waits on (a button held for a time) without taking the pad.
+     */
+    u16 hide = 0;
+    /**
+     * These buttons read pressed in this read, after the hiding: a press handed back to the title,
+     * such as a short one of a button the host waited on. The read changes, so its packet number
+     * does too. Not with take.
+     */
+    u16 add = 0;
+
+    constexpr HostFilterResult() = default;
+    // A filter that answers a bool takes the read or not.
+    // NOLINTNEXTLINE(google-explicit-constructor)
+    constexpr HostFilterResult(bool take_read) : take(take_read) {}
+  };
+
+  /**
    * Watches a user's pad on each read by the title (GetState, and the pad keys of GetKeystroke),
    * also while a UI block hides it from the title. Runs on the reading thread with the input lock
    * held: it must not call back into the input system or wait for the UI thread.
@@ -143,10 +171,10 @@ REX_DECLARE_INTERFACE(IInputSystem, 15)
    * @param state The pad as held, after deadzone and guide masking, before the block and the
    *              buttons hidden from the title.
    * @param blocked A UI block hides the pad from the title.
-   * @return True to take the read: the title gets the pad at rest, and the buttons held stay
-   *         hidden from it until released. Ignored while blocked.
+   * @return What to do with the read (HostFilterResult); true takes it. Ignored while blocked.
    */
-  using HostInputFilter = MoveOnlyFunction<bool(u32 user, const PadState& state, bool blocked)>;
+  using HostInputFilter =
+      MoveOnlyFunction<HostFilterResult(u32 user, const PadState& state, bool blocked)>;
 
   virtual InputSettings& GetSettings() = 0;
 

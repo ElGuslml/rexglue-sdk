@@ -42,6 +42,7 @@
 #include "ui/overlay/bind_table.h"
 #include "ui/overlay/overlay_context.h"
 #include "ui/overlay/overlay_registry.h"
+#include "ui/game_menu.h"
 #include "ui/invite_prompt.h"
 #include "ui/quit_prompt.h"
 
@@ -122,7 +123,11 @@ struct UISystem::State {
   u32 prompt_count = 0;
   ui::QuitPrompt quit_prompt;
   ui::InvitePrompt invite_prompt;
-  /** The input system's host filter while the window is open: both prompts' parts. */
+  ui::GameMenu game_menu;
+  /**
+   * The input system's host filter while the window is open: the game menu's, the invite card's
+   * and the quit prompt's parts.
+   */
   ScopeGuard prompts_filter;
   std::atomic<u32> overlay_language{0}; /**< SetOverlayLanguage's XLanguage, 0 for none. */
   std::mutex toast_mutex;

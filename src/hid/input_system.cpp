@@ -623,21 +623,26 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
   }
   CheckToldKindLocked(user);
   rex::hid::PadState state = *raw;
-  bool taken = false;
+  IInputSystem::HostFilterResult verdict;
   {
     std::lock_guard filter_lock(filter_mutex);
     if (host_filter) {
-      taken = host_filter(user, *raw, blocked);
+      verdict = host_filter(user, *raw, blocked);
     }
   }
   if (blocked) {
     state = {};
-  } else if (taken) {
+  } else if (verdict.take) {
     consumed[user] |= raw->buttons;
     state = {};
-  } else if (consumed[user] != 0) {
-    consumed[user] &= state.buttons;
-    state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
+  } else {
+    // The buttons the filter hides join those hidden until released; then the press it hands back.
+    consumed[user] |= static_cast<u16>(raw->buttons & verdict.hide);
+    if (consumed[user] != 0) {
+      consumed[user] &= state.buttons;
+      state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
+    }
+    state.buttons = static_cast<u16>(state.buttons | verdict.add);
   }
   // SetPrimaryPressWindow: a new press on another user's controller makes it user 0's. This read
   // sees that user's new controller (user 0's old one) at rest; user 0's next read sees the press.

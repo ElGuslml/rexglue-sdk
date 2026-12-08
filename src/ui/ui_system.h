@@ -93,6 +93,8 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   void ShowInvitePrompt(std::string inviter, MoveOnlyFunction<void(bool)> answer) override;
   void SetInvitePromptCondition(MoveOnlyFunction<bool()> condition) override;
   bool IsInvitePromptOpen() const override;
+  void SetGameMenu(ui::GameMenuConfig config) override;
+  bool IsGameMenuOpen() const override;
   std::vector<ui::Monitor> GetDisplays() override;
   std::vector<platform::HostLocale> GetPreferredLocales() override;
 

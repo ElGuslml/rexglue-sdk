@@ -406,6 +406,7 @@ Every program has these settings. Declared by [`UISettings`](../devices/ui.md).
 | `ui.quit_prompt` | `bool` | `true` |  | Asks before quitting where the title offers it: B on a screen such as its title screen opens a confirmation (A quits, B cancels). |
 | `ui.debug_hotkeys` | `bool` | `true` |  | The developer keys: the debug overlay (F3), the settings overlay (F4) and the console (`` ` ``). Off, they do nothing; the achievements' key (F7) stays. |
 | `ui.virtual_keyboard` | `bool` | `true` |  | The text a title asks for (`XamShowKeyboardUI`, such as a name) is typed on an on-screen keyboard with the controller, the keyboard or the mouse. Off, a text box for the keyboard only. |
+| `ui.game_menu` | `bool` | `true` |  | The title's own menu, where it has one (`IUISystem::SetGameMenu`): holding BACK (or the button the title chooses) for 2 seconds opens a panel at the window's right edge, and a shorter press reaches the title when it is let go. Off, BACK reaches the title as it is pressed. |
 
 ### ui.sdl
 

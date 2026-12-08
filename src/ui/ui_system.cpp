@@ -78,7 +78,8 @@ u32 LanguageForCode(std::string_view code) {
 UISystem::State::State(UISystem& owner_system)
     : owner(owner_system),
       quit_prompt(owner_system, owner_system.GetSettings()),
-      invite_prompt(owner_system) {}
+      invite_prompt(owner_system),
+      game_menu(owner_system, owner_system.GetSettings()) {}
 
 UISystem::State::~State() = default;
 
@@ -374,14 +375,20 @@ void UISystem::State::OpenWindow() {
   }
   quit_prompt.Attach(input, [this] { RequestClose(); });
   invite_prompt.Attach();
+  game_menu.Attach(input);
   if (input) {
-    // Both see every read: the invite card takes START while it shows, the quit prompt opens on
-    // B.
-    prompts_filter =
-        input->SetHostInputFilter([this](u32 user, const rex::hid::PadState& pad, bool blocked) {
-          const bool card_took = invite_prompt.Filter(user, pad, blocked);
-          const bool prompt_took = quit_prompt.Filter(user, pad, blocked);
-          return card_took || prompt_took;
+    // All three see every read: the game menu's button held opens it (a shorter press handed back
+    // to the title), the invite card takes START while it shows, the quit prompt opens on B. While
+    // the game menu has the pads (open, its block not begun yet) the other two see them blocked.
+    prompts_filter = input->SetHostInputFilter(
+        [this](u32 user, const rex::hid::PadState& pad,
+               bool blocked) -> rex::hid::IInputSystem::HostFilterResult {
+          rex::hid::IInputSystem::HostFilterResult result = game_menu.Filter(user, pad, blocked);
+          const bool others_blocked = blocked || game_menu.IsOpen();
+          const bool card_took = invite_prompt.Filter(user, pad, others_blocked);
+          const bool prompt_took = quit_prompt.Filter(user, pad, others_blocked);
+          result.take = result.take || card_took || prompt_took;
+          return result;
         });
   }
 }
@@ -405,6 +412,7 @@ void UISystem::State::CloseWindow() {
   prompts_filter.Reset();
   quit_prompt.Detach();
   invite_prompt.Detach();
+  game_menu.Detach();
   watches.clear();
   ReleaseToast();
   achievements = nullptr;
@@ -735,6 +743,14 @@ void UISystem::SetInvitePromptCondition(MoveOnlyFunction<bool()> condition) {
 
 bool UISystem::IsInvitePromptOpen() const {
   return state_->invite_prompt.IsOpen();
+}
+
+void UISystem::SetGameMenu(ui::GameMenuConfig config) {
+  state_->game_menu.Set(std::move(config));
+}
+
+bool UISystem::IsGameMenuOpen() const {
+  return state_->game_menu.IsOpen();
 }
 
 void UISystem::State::SyncOverlayBlock() {
