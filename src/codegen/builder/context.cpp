@@ -486,8 +486,10 @@ void BuilderContext::EmitMidAsmHook() {
   const std::string r1 = R(1);
   // A hook that takes r1 reads the guest's stack frame by it (a local at [r1 + offset]): it gets r1 as it was before the
   // call moves it under the red zone, a copy in a block of the hook's own (change 144). The hook call's own frame still
-  // starts below the red zone.
+  // starts below the red zone. After the call r1 is the copy again, so a hook that writes r1 (a frame on a stack of its
+  // own, then the thread's back at the function's exit) is heard; one that does not leaves it as it was (change 146).
   const bool takes_r1 = std::ranges::contains(mid_asm_hook->second.registers, "r1");
+  const std::string r1_back = takes_r1 ? std::format("{} = hook_r1;", r1) : std::format("{}.u64 += rex::ppc::kRedZone;", r1);
   if (takes_r1) {
     Println("\t{{");
     Println("\tPPCRegister hook_r1 = {};", r1);
@@ -561,7 +563,7 @@ void BuilderContext::EmitMidAsmHook() {
 
   if (returns_bool) {
     Println(")) {{");
-    Println("\t\t{}.u64 += rex::ppc::kRedZone;", r1);
+    Println("\t\t{}", r1_back);
 
     if (mid_asm_hook->second.return_on_true)
       Println("\t\treturn;");
@@ -571,7 +573,7 @@ void BuilderContext::EmitMidAsmHook() {
     Println("\t}}");
 
     Println("\telse {{");
-    Println("\t\t{}.u64 += rex::ppc::kRedZone;", r1);
+    Println("\t\t{}", r1_back);
 
     if (mid_asm_hook->second.return_on_false)
       Println("\t\treturn;");
@@ -581,7 +583,7 @@ void BuilderContext::EmitMidAsmHook() {
     Println("\t}}");
   } else {
     Println(");");
-    Println("\t{}.u64 += rex::ppc::kRedZone;", r1);
+    Println("\t{}", r1_back);
 
     if (mid_asm_hook->second.ret)
       Println("\treturn;");

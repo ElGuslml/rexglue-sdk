@@ -209,6 +209,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 143 | new | new | gpu: the command processor keeps the guest physical address of the type-3 packet it executes (packet_address(); change 26's address, for NativeXRenderer's observer, its D200) |
 | 144 | new | new | codegen: a midasm hook may take r1 again: it gets r1 as it was before the hook call moves r1 under the red zone (a copy, in a block of the hook's own); upstream's check refused it (Guitar Hero: Warriors of Rock's 13 hooks that read the guest's stack frame) |
 | 145 | new | new | settings: two more old names the games' launcher writes: d3d12_allow_variable_refresh_rate_and_tearing as gpu.d3d12.allow_tearing, resolution_scale ignored (both axes' scale before 0.13; the launcher writes 1 beside draw_resolution_scale_x/y) |
+| 146 | new | new | codegen: a midasm hook that takes r1 writes it back: after the call r1 is the hook's copy (change 144 gave the hook a copy and added the red zone back, so a hook that moves r1 to a stack of its own, as Guitar Hero: Warriors of Rock's depth sort past 999 entries, was not heard and the sort overran its 8 KB frame) |
 
 ## Working on this branch
 
