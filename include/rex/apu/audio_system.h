@@ -61,7 +61,9 @@ class REX_APU_API AudioSettings final : public SettingOwner {
       "others; stereo: always folded to stereo (as force_stereo); mono: folded, then the same "
       "sound on both sides (one earphone, one speaker)",
       kInitOnly);
-  REX_SETTING(i32, volume, 100, "The player's volume in percent, a factor of gain", Range{0, 100});
+  REX_SETTING(i32, volume, 100,
+              "The player's volume in percent, a factor of gain; above 100 the loudest moments can clip",
+              Range{0, 200});
   REX_SETTING(
       bool, wasapi_exclusive, false,
       "Windows: the sound through WASAPI in exclusive mode on the output device, a few "

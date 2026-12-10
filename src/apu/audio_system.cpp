@@ -357,7 +357,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
         settings_.mute.Get() || (settings_.mute_unfocused.Get() && !s.focused.load());
     const f32 master_target =
         muted ? 0.0f
-              : static_cast<f32>(settings_.gain.Get() * std::clamp(settings_.volume.Get(), 0, 100) /
+              : static_cast<f32>(settings_.gain.Get() * std::clamp(settings_.volume.Get(), 0, 200) /
                                  100.0);
     f32 constant_gain = master_target;
     if (s.master_applied != master_target) {

@@ -47,7 +47,7 @@ ported changes met it:
   pipelines without a frame wait, the type-0 register ranges, the GPU driver setting, `XGetLanguage` from
   `kernel.user_language`, the profile in UTF-8, controllers read on several threads, the active device and its pad type,
   the guest object's dereference, STFS under a lock, the Vision camera's exports, overlapped socket calls, the guest
-  clock, the audio's volume to 200 %, config files in a folder whose name is not ASCII, the kernel's object references
+  clock, config files in a folder whose name is not ASCII, the kernel's object references
   and APCs, the runtime DLLs and modules staged when only they changed (the host relinks on them).
 
 ## States
@@ -181,7 +181,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 114 | `830bb99a` | ported (with 110) | Input: GameInput's raw reports only with an Xbox One instrument connected |
 | 115 | `a3136681` | ported (with 112) | Input: each gamepad's own Guitar Hero III layout |
 | 116 | `2f6ca38f` | ported | Graphics: PrimitiveProcessor can skip its next index request |
-| 117 | `54c082db` | upstream | audio: the volume up to 200 % |
+| 117 | `54c082db` | ported | audio: the volume up to 200 % (apu.volume; upstream stops at 100, so the launcher's values above it were refused) |
 | 118 | `b7e00f72` | ported | Kernel: XeKeysSetKey and XeKeysAesCbc keep and use a title's AES keys |
 | 119 | `26494135` | upstream | Sockets: overlapped WSARecvFrom and WSASendTo, and WSAGetOverlappedResult |
 | 120 | `a125d46c` | upstream | Sockets: WSAWaitForMultipleEvents waits for its timeout and names the event |
