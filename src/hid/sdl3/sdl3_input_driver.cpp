@@ -42,6 +42,7 @@
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 
+#include "hid/input_internal.h"
 #include "hid/sdl3/gameinput_instruments.h"
 
 namespace rex::hid::sdl3 {
@@ -277,10 +278,24 @@ RemapSources RemapFor(SDL_GamepadType type, std::string_view text, std::string_v
  */
 constexpr u32 kInputLeftStick = 34;
 constexpr u32 kInputRightStick = 35;
-constexpr size_t kSongActions = 8;
-enum SongAction : u8 { kGreen, kRed, kYellow, kBlue, kOrange, kOpen, kStar, kWhammy };
+constexpr size_t kSongActions = 12;
+enum SongAction : u8 {
+  kGreen,
+  kRed,
+  kYellow,
+  kBlue,
+  kOrange,
+  kOpen,
+  kStar,
+  kWhammy,
+  kStrumUp,
+  kStrumDown,
+  kTilt,
+  kKick,
+};
 constexpr std::array<std::string_view, kSongActions> kSongActionNames = {
-    "green", "red", "yellow", "blue", "orange", "open", "star", "whammy"};
+    "green", "red", "yellow", "blue", "orange", "open", "star", "whammy",
+    "strum_up", "strum_down", "tilt", "kick"};
 using SongSources = std::array<u64, kSongActions>;
 constexpr u64 kDpadInputs = Bit(SDL_GAMEPAD_BUTTON_DPAD_UP) | Bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN) |
                             Bit(SDL_GAMEPAD_BUTTON_DPAD_LEFT) | Bit(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
@@ -293,6 +308,26 @@ constexpr SongSources kDefaultSongSources = {
     Bit(SDL_GAMEPAD_BUTTON_EAST),
     Bit(SDL_GAMEPAD_BUTTON_BACK) | kDpadInputs,
     Bit(kInputLeftStick) | Bit(kInputRightStick),
+    0,
+    0,
+    0,
+    0,
+};
+/** An Xbox 360 guitar's own inputs, strummed (hid.sdl.gamepad_strum_song_binds). */
+constexpr SongSources kDefaultStrumSources = {
+    Bit(SDL_GAMEPAD_BUTTON_SOUTH),         Bit(SDL_GAMEPAD_BUTTON_EAST),
+    Bit(SDL_GAMEPAD_BUTTON_NORTH),         Bit(SDL_GAMEPAD_BUTTON_WEST),
+    Bit(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), 0,
+    Bit(SDL_GAMEPAD_BUTTON_BACK),          Bit(kInputRightStick),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_UP),       Bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    0,                                     0,
+};
+/** An Xbox 360 drum kit's own inputs (hid.sdl.gamepad_drum_song_binds). */
+constexpr SongSources kDefaultDrumSources = {
+    Bit(SDL_GAMEPAD_BUTTON_SOUTH), Bit(SDL_GAMEPAD_BUTTON_EAST),           Bit(SDL_GAMEPAD_BUTTON_NORTH),
+    Bit(SDL_GAMEPAD_BUTTON_WEST),  Bit(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), 0,
+    Bit(SDL_GAMEPAD_BUTTON_BACK),  0,                                      0,
+    0,                             0,                                      Bit(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
 };
 /** The index of Start in kControlNames, the pause menu's in a song. */
 constexpr size_t kControlStart = 10;
@@ -301,8 +336,9 @@ constexpr size_t kControlStart = 10;
  * gamepad_song_binds' section for a controller (its serial number's, else its GUID's) over Guitar
  * Hero III's own inputs.
  */
-SongSources SongSourcesFor(std::string_view text, std::string_view serial, std::string_view guid) {
-  SongSources sources = kDefaultSongSources;
+SongSources SongSourcesFor(std::string_view text, std::string_view serial, std::string_view guid,
+                           const SongSources& defaults = kDefaultSongSources) {
+  SongSources sources = defaults;
   std::optional<std::string_view> by_serial;
   std::optional<std::string_view> by_guid;
   ForEachPiece(text, ';', [&](std::string_view section) {
@@ -766,6 +802,12 @@ struct SDL3InputDriver::State {
     bool dpad_left_stuck = false;
     /** The buttons for songs on Guitar Hero III's layout (hid.sdl.gamepad_song_binds). */
     SongSources song_sources = kDefaultSongSources;
+    /** Strummed as a guitar, and as a drum kit (hid.sdl.gamepad_strum_song_binds, _drum_). */
+    SongSources strum_sources = kDefaultStrumSources;
+    SongSources drum_sources = kDefaultDrumSources;
+    /** The right stick as the controller gives it, before a calibrated bar or tilt takes it. */
+    i16 raw_rx = 0;
+    i16 raw_ry = 0;
     i32 right_x_still_value = 0;
     std::chrono::steady_clock::time_point right_x_still_since{};
     /**
@@ -817,6 +859,9 @@ struct SDL3InputDriver::State {
   std::string calibration_text;
   /** hid.sdl.gamepad_song_binds, set by its watch on the writing thread. */
   std::string song_binds_text;
+  /** hid.sdl.gamepad_strum_song_binds and gamepad_drum_song_binds, likewise. */
+  std::string strum_binds_text;
+  std::string drum_binds_text;
   /** hid.sdl.gamepad_tilt_calibration, set by its watch on the writing thread. */
   std::string tilt_text;
   /** hid.sdl.gamepad_ignore, set by its watch on the writing thread. */
@@ -900,11 +945,15 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
   SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(controller.sdl)), guid, sizeof(guid));
   std::string calibration_text_copy;
   std::string song_text;
+  std::string strum_text;
+  std::string drum_text;
   std::string tilt_text_copy;
   {
     std::lock_guard<std::mutex> remap_guard(remap_mutex);
     calibration_text_copy = calibration_text;
     song_text = song_binds_text;
+    strum_text = strum_binds_text;
+    drum_text = drum_binds_text;
     tilt_text_copy = tilt_text;
   }
   WhammyCalibration tilt = WhammyCalibrationFor(tilt_text_copy, serial ? serial : "", guid);
@@ -937,6 +986,8 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
         SDL_GetGamepadName(controller.sdl));
   }
   controller.song_sources = song;
+  controller.strum_sources = SongSourcesFor(strum_text, serial ? serial : "", guid, kDefaultStrumSources);
+  controller.drum_sources = SongSourcesFor(drum_text, serial ? serial : "", guid, kDefaultDrumSources);
   WhammyCalibration whammy =
       WhammyCalibrationFor(calibration_text_copy, serial ? serial : "", guid);
   if (whammy.axis < 0 && guitar_ps3_protocol.load(std::memory_order_relaxed) &&
@@ -1179,6 +1230,11 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
     return;
   }
   PadState& pad = controller->state;
+  if (event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX) {
+    controller->raw_rx = event.gaxis.value;
+  } else if (event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY) {
+    controller->raw_ry = static_cast<i16>(~event.gaxis.value);
+  }
   if (controller->whammy.axis == event.gaxis.axis) {
     pad.thumb_rx = CalibratedWhammy(controller->whammy, event.gaxis.value);
   }
@@ -1393,6 +1449,20 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     }
     state->remap_changed = true;
   });
+  strum_binds_watch_ = gamepad_strum_song_binds.Bind([state = state_](const std::string& text) {
+    {
+      std::lock_guard<std::mutex> guard(state->remap_mutex);
+      state->strum_binds_text = text;
+    }
+    state->remap_changed = true;
+  });
+  drum_binds_watch_ = gamepad_drum_song_binds.Bind([state = state_](const std::string& text) {
+    {
+      std::lock_guard<std::mutex> guard(state->remap_mutex);
+      state->drum_binds_text = text;
+    }
+    state->remap_changed = true;
+  });
   calibration_watch_ = gamepad_whammy_calibration.Bind([state = state_](const std::string& text) {
     {
       std::lock_guard<std::mutex> guard(state->remap_mutex);
@@ -1457,6 +1527,8 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     device_remap_watch_.Reset();
     calibration_watch_.Reset();
     song_binds_watch_.Reset();
+    strum_binds_watch_.Reset();
+    drum_binds_watch_.Reset();
     ps3_watch_.Reset();
     tilt_watch_.Reset();
     ignore_watch_.Reset();
@@ -1477,6 +1549,8 @@ void SDL3InputDriver::Shutdown() {
   device_remap_watch_.Reset();
   calibration_watch_.Reset();
   song_binds_watch_.Reset();
+  strum_binds_watch_.Reset();
+  drum_binds_watch_.Reset();
   ps3_watch_.Reset();
   tilt_watch_.Reset();
   ignore_watch_.Reset();
@@ -1570,11 +1644,12 @@ void SDL3InputDriver::EnumerateDevices(std::vector<PadDevice>& out) {
     SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(sdl)), guid, sizeof(guid));
     device.identity.guid = guid;
     device.whammy_bar = controller.whammy.axis >= 0 || controller.right_x_rest == RightXRest::kBar;
+    device.whammy_rests = controller.right_x_rest == RightXRest::kBar;
     out.push_back(std::move(device));
   }
 }
 
-Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id) {
+Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id, SongMode mode) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
@@ -1588,24 +1663,22 @@ Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id) {
     State::PollGipTilt(*controller);
   }
   const PadState& pad_state = controller->state;
-  // A stick's push: its distance from the centre past a sixth (a stick's drift), 0 to 1.
+  // The sticks as the controller gives them (a calibrated bar or tilt takes the right stick's place
+  // in its state). A guitar whose right stick's X rests at -32768 has its bar there.
+  const bool right_bar = controller->right_x_rest == RightXRest::kBar;
+  const i16 right_x = controller->whammy.axis >= 0 ? controller->raw_rx : pad_state.thumb_rx;
+  const i16 right_y = controller->tilt.axis >= 0 ? controller->raw_ry : pad_state.thumb_ry;
+  // A stick's push: its distance from the centre past a sixth (a stick's drift), 0 to 1; a bar's
+  // travel from its rest.
   const auto stick = [&](bool right) {
-    const f64 x = right ? pad_state.thumb_rx : pad_state.thumb_lx;
-    const f64 y = right ? pad_state.thumb_ry : pad_state.thumb_ly;
+    if (right && right_bar) {
+      return std::clamp((right_x + 32768.0) / 65535.0, 0.0, 1.0);
+    }
+    const f64 x = right ? right_x : pad_state.thumb_lx;
+    const f64 y = right ? right_y : pad_state.thumb_ly;
     constexpr f64 kDeadZone = 0.16;
     const f64 push = std::min(1.0, std::sqrt(x * x + y * y) / 32767.0);
     return std::max(0.0, (push - kDeadZone) / (1.0 - kDeadZone));
-  };
-  // How far the inputs of sources are pressed, 0 to 1: a button all or nothing.
-  const auto travel = [&](u64 sources) {
-    f64 t = (sources & controller->physical_buttons) != 0 ? 1.0 : 0.0;
-    if ((sources & Bit(kInputLeftTrigger)) != 0) {
-      t = std::max(t, controller->physical_triggers[0] / 255.0);
-    }
-    if ((sources & Bit(kInputRightTrigger)) != 0) {
-      t = std::max(t, controller->physical_triggers[1] / 255.0);
-    }
-    return t;
   };
   // Pressed: a button; a trigger past the driver's threshold; a stick past half way.
   const auto pressed = [&](u64 sources) {
@@ -1617,59 +1690,59 @@ Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id) {
            ((sources & Bit(kInputLeftStick)) != 0 && stick(false) > 0.5) ||
            ((sources & Bit(kInputRightStick)) != 0 && stick(true) > 0.5);
   };
-  const SongSources& song = controller->song_sources;
-  PadState pad;
-  u16 buttons = 0;
+  const SongSources& song = mode == SongMode::kStrum   ? controller->strum_sources
+                            : mode == SongMode::kDrums ? controller->drum_sources
+                                                       : controller->song_sources;
+  detail::SongInputs in;
   // Start, for the pause menu, where the menus have it.
-  if ((controller->sources[kControlStart] & controller->physical_buttons) != 0) {
-    buttons |= kPadStart;
+  in.start = (controller->sources[kControlStart] & controller->physical_buttons) != 0;
+  in.green = pressed(song[kGreen]);
+  in.red = pressed(song[kRed]);
+  in.yellow = pressed(song[kYellow]);
+  in.blue = pressed(song[kBlue]);
+  in.orange = pressed(song[kOrange]);
+  in.open = pressed(song[kOpen]);
+  in.star = pressed(song[kStar]);
+  in.strum_up = pressed(song[kStrumUp]);
+  in.strum_down = pressed(song[kStrumDown]);
+  in.kick = pressed(song[kKick]);
+  // The tilt: its buttons, or a calibrated tilt (the right stick's Y, 0 to 32767) past half way.
+  in.tilt = pressed(song[kTilt]) || (controller->tilt.axis >= 0 && pad_state.thumb_ry > 16384);
+  // The whammy bar: a button swings (WhammyFromButton), a trigger as far as it is pressed, a stick
+  // pushed (on Guitar Hero III's layout as it is: its code reads either axis of that stick), a
+  // calibrated bar's travel. The one furthest.
+  const u64 whammy_sources = song[kWhammy];
+  f64 best = 0.0;
+  if ((whammy_sources & controller->physical_buttons) != 0) {
+    best = detail::WhammyFromButton();
   }
-  if (pressed(song[kRed])) {
-    buttons |= kPadLeftShoulder;
+  if ((whammy_sources & Bit(kInputLeftTrigger)) != 0) {
+    best = std::max(best, controller->physical_triggers[0] / 255.0);
   }
-  if (pressed(song[kYellow])) {
-    buttons |= kPadRightShoulder;
+  if ((whammy_sources & Bit(kInputRightTrigger)) != 0) {
+    best = std::max(best, controller->physical_triggers[1] / 255.0);
   }
-  if (pressed(song[kOrange])) {
-    buttons |= kPadA;
-  }
-  if (pressed(song[kOpen])) {
-    buttons |= kPadB;
-  }
-  if (pressed(song[kStar])) {
-    buttons |= kPadBack;
-  }
-  pad.buttons = buttons;
-  pad.left_trigger = pressed(song[kGreen]) ? 0xFF : 0;
-  pad.right_trigger = pressed(song[kBlue]) ? 0xFF : 0;
-  // The whammy bar on the right stick, the left one at rest. Guitar Hero III's code takes the bar
-  // from the left stick when its length is above 0, else from the right one, and whammying from
-  // either axis of that stick moving: a stick of the bar's goes as it is (X and Y, the one pushed
-  // furthest), a button or a trigger as the X's travel. At rest a stick is at the title's own
-  // centre: it reads an axis as a byte, (x + 32767) >> 8 and (32767 - y) >> 8, so XInput's 0 is
-  // 127, one short of its 128, and a left stick at 0 had a length that took the bar from it.
-  constexpr i16 kCentreX = 1;
-  constexpr i16 kCentreY = -1;
-  pad.thumb_lx = kCentreX;
-  pad.thumb_rx = kCentreX;
-  pad.thumb_ly = kCentreY;
-  pad.thumb_ry = kCentreY;
-  f64 best = travel(song[kWhammy] & ~(Bit(kInputLeftStick) | Bit(kInputRightStick)));
-  if (best > 0.0) {
-    pad.thumb_rx = static_cast<i16>(std::max<long>(kCentreX, std::lround(best * 32767.0)));
+  if (controller->whammy.axis >= 0) {
+    best = std::max(best, std::clamp((pad_state.thumb_rx + 32768.0) / 65535.0, 0.0, 1.0));
   }
   for (const bool right : {false, true}) {
-    if ((song[kWhammy] & Bit(right ? kInputRightStick : kInputLeftStick)) == 0) {
+    if ((whammy_sources & Bit(right ? kInputRightStick : kInputLeftStick)) == 0) {
       continue;
     }
     const f64 push = stick(right);
     if (push > 0.0 && push >= best) {
       best = push;
-      pad.thumb_rx = right ? pad_state.thumb_rx : pad_state.thumb_lx;
-      pad.thumb_ry = right ? pad_state.thumb_ry : pad_state.thumb_ly;
+      if (mode == SongMode::kGh3 && !(right && right_bar)) {
+        in.whammy_stick = true;
+        in.stick_x = right ? right_x : pad_state.thumb_lx;
+        in.stick_y = right ? right_y : pad_state.thumb_ly;
+      } else {
+        in.whammy_stick = false;
+      }
     }
   }
-  return pad;
+  in.whammy = best;
+  return detail::SongPadState(mode, in);
 }
 
 Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {

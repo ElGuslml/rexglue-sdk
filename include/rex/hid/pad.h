@@ -143,6 +143,12 @@ struct PadDevice {
    * at -32768 (a guitar that reports itself as a gamepad). A gamepad played as a guitar keeps it.
    */
   bool whammy_bar = false;
+  /**
+   * The right stick's X was found resting at -32768 (a guitar that reports itself as a gamepad),
+   * not merely calibrated: with hid.song_binds_every_instrument only this keeps a gamepad off
+   * Guitar Hero III's layout, so that a controller's calibrated bar plays on its buttons for songs.
+   */
+  bool whammy_rests = false;
 };
 
 }  // namespace rex::hid

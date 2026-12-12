@@ -85,6 +85,19 @@ class REX_HID_API InputSettings final : public SettingOwner {
       "A, a fret pressed plays, Star Power on the D-pad, the whammy bar on either stick, and "
       "in a song on the pad's buttons for songs (hid.sdl.gamepad_song_binds). Real guitars, "
       "drum kits, the keyboard's pad and a gamepad with a calibrated whammy bar keep theirs");
+  REX_SETTING(
+      bool, song_binds_every_instrument, false,
+      "Buttons for songs apart from the menus' for every gamepad and the keyboard's pad that "
+      "plays guitar or drums (not a real guitar or drum kit): a guitar on Guitar Hero III's "
+      "layout (gh3) or strummed on an Xbox 360 guitar's controls from its own buttons (strum, "
+      "in gamepad_guitar_layout and keyboard_guitar_layout), a drum kit on an Xbox 360 drum "
+      "kit's (hid.sdl.gamepad_strum_song_binds, gamepad_drum_song_binds, hid.keybind_song_*, "
+      "keybind_drum_*); a whammy bar on a button swings while held, a tilt may be a button. "
+      "Off: only gh3 has them. A launcher writes it");
+  REX_SETTING(bool, keybind_song_only, false,
+              "The keyboard's keys in a song are only keybind_song_* and keybind_drum_*: an action "
+              "without keys has none. Off: it is on the key of the menus' control it stands on. A "
+              "launcher that writes every song key sets it");
   REX_SETTING(std::string, gamepad_device_guitar_layout, "",
               "gamepad_guitar_layout for particular gamepads: pad=gh3 or pad=guitar entries "
               "separated by commas, a pad named as in gamepad_device_subtypes. One not named plays "

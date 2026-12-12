@@ -21,6 +21,13 @@
 
 namespace rex::hid {
 
+/**
+ * How a pad plays in a song on its own buttons for songs (IInputDriver::GetDeviceSongState): Guitar
+ * Hero III's controller layout (the title's own controller code: a fret pressed plays), an Xbox 360
+ * guitar's controls from those buttons (strummed), or an Xbox 360 drum kit's.
+ */
+enum class SongMode : u8 { kNone, kGh3, kStrum, kDrums };
+
 /** The memory tag of input devices, named "HID". */
 inline constexpr memory::Tag kHID{6};
 
@@ -67,11 +74,13 @@ class IInputDriver : public IDriver {
    * @return The PadButton bits, 0 when none or the pad is gone.
    */
   /**
-   * Returns a pad's state in a song played on Guitar Hero III's controller layout (the title's
-   * own controller code; IInputSystem::PlaysGh3Layout): the controls that code reads, from the
-   * pad's buttons for songs. The default is the pad's state.
+   * Returns a pad's state in a song played on its buttons for songs, apart from the menus': for
+   * SongMode::kGh3 the controls Guitar Hero III's controller code reads (IInputSystem::
+   * PlaysGh3Layout), for kStrum an Xbox 360 guitar's, for kDrums an Xbox 360 drum kit's. The
+   * default is the pad's state.
    */
-  [[nodiscard]] virtual Result<PadState> GetDeviceSongState(PadDeviceID id) {
+  [[nodiscard]] virtual Result<PadState> GetDeviceSongState(PadDeviceID id, SongMode mode) {
+    static_cast<void>(mode);
     return GetDeviceState(id);
   }
 

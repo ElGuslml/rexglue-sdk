@@ -73,6 +73,17 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
       "action left out keeps the layout's own: LT, LB, RB, RT, A, B, Back or the D-pad, "
       "either stick");
   REX_SETTING(
+      std::string, gamepad_strum_song_binds, "",
+      "As gamepad_song_binds, for a gamepad strummed as a guitar in a song "
+      "(hid.gamepad_guitar_layout strum, with hid.song_binds_every_instrument): action green red "
+      "yellow blue orange star whammy strum_up strum_down tilt; left out, an Xbox 360 guitar's "
+      "own: A, B, Y, X, LB, Back, the right stick, the D-pad's up and down, none");
+  REX_SETTING(
+      std::string, gamepad_drum_song_binds, "",
+      "As gamepad_song_binds, for a gamepad playing drums in a song (with "
+      "hid.song_binds_every_instrument): action red yellow blue orange green kick star; left "
+      "out, an Xbox 360 drum kit's own: B, Y, X, RB, A, LB, Back");
+  REX_SETTING(
       std::string, gamepad_whammy_calibration, "",
       "Whammy bars a launcher calibrated: controller=axis:rest:full entries separated by "
       "commas, a controller named as in gamepad_device_remap, axis one of lx ly rx ry lt rt, "
@@ -108,7 +119,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   u64 GetDeviceRevision() const override;
   void EnumerateDevices(std::vector<PadDevice>& out) override;
   [[nodiscard]] Result<PadState> GetDeviceState(PadDeviceID id) override;
-  [[nodiscard]] Result<PadState> GetDeviceSongState(PadDeviceID id) override;
+  [[nodiscard]] Result<PadState> GetDeviceSongState(PadDeviceID id, SongMode mode) override;
   [[nodiscard]] Result<PadCapabilities> GetDeviceCapabilities(PadDeviceID id) override;
   [[nodiscard]] u16 TakeDevicePresses(PadDeviceID id) override;
   [[nodiscard]] Result<void> SetDeviceVibration(PadDeviceID id,
@@ -122,6 +133,8 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   ScopeGuard device_remap_watch_;
   ScopeGuard calibration_watch_;
   ScopeGuard song_binds_watch_;
+  ScopeGuard strum_binds_watch_;
+  ScopeGuard drum_binds_watch_;
   ScopeGuard ps3_watch_;
   ScopeGuard tilt_watch_;
   ScopeGuard ignore_watch_;

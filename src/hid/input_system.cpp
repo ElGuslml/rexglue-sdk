@@ -273,6 +273,12 @@ struct InputSystem::State {
   bool PlayAsGuitarLocked(detail::Device& device, rex::hid::PadState& state);
   /** The device plays on Guitar Hero III's layout (PlaysGh3Layout). */
   bool Gh3LayoutDevice(const detail::Device& device) const;
+  /**
+   * How the device plays in a song on its own buttons for songs (SongMode::kNone: on the menus'):
+   * Guitar Hero III's layout, and with hid.song_binds_every_instrument a guitar strummed or a drum
+   * kit.
+   */
+  rex::hid::SongMode SongModeOf(const detail::Device& device) const;
   /** The title's gate, asked now: open without one. */
   bool TapGateOpen() const;
   Result<InputSystem::PadReading> ReadUserLocked(u32 user);
@@ -411,11 +417,13 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
   detail::DeviceKey chosen_key;
   const detail::Device* chosen =
       ChooseDeviceLocked(user, chosen_key) ? FindDeviceLocked(chosen_key) : nullptr;
-  const bool song_layout = chosen && Gh3LayoutDevice(*chosen) && TapGateOpen();
+  const bool song_layout =
+      chosen && SongModeOf(*chosen) != rex::hid::SongMode::kNone && TapGateOpen();
   for (const detail::DeviceKey& key : users[user]) {
     const detail::Device* known = FindDeviceLocked(key);
-    const bool song = song_layout && known && Gh3LayoutDevice(*known);
-    auto state = song ? sources[key.source]->GetDeviceSongState(key.id)
+    const rex::hid::SongMode mode = known ? SongModeOf(*known) : rex::hid::SongMode::kNone;
+    const bool song = song_layout && mode != rex::hid::SongMode::kNone;
+    auto state = song ? sources[key.source]->GetDeviceSongState(key.id, mode)
                       : sources[key.source]->GetDeviceState(key.id);
     if (!state) {
       continue;
@@ -434,8 +442,9 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
         break;
       }
     }
-    // Guitar Hero III's layout plays a device as it is: no tap, no whammy bar made of its stick.
-    const bool gh3 = device && Gh3LayoutDevice(*device);
+    // A device with buttons for songs plays as it is: no tap, no whammy bar made of its stick (its
+    // song's state has its own).
+    const bool gh3 = device && SongModeOf(*device) != rex::hid::SongMode::kNone;
     if (device && !gh3) {
       state->buttons = ApplyTapsLocked(*device, state->buttons);
     }
@@ -488,28 +497,44 @@ bool InputSystem::State::TapGateOpen() const {
 }
 
 bool InputSystem::State::Gh3LayoutDevice(const detail::Device& device) const {
+  return SongModeOf(device) == rex::hid::SongMode::kGh3;
+}
+
+rex::hid::SongMode InputSystem::State::SongModeOf(const detail::Device& device) const {
+  using rex::hid::SongMode;
   const InputSettings& settings = owner.GetSettings();
-  // The keyboard's pad: its own setting, hid.keyboard_guitar_layout, when the title is told it is
-  // a guitar (not while it sings or plays drums), or a gamepad: Guitar Hero III's own engine plays
-  // a controller on that layout with no hook. The idle pad plays nothing.
+  const bool every = settings.song_binds_every_instrument.Get();
+  // A guitar's style: gh3 (Guitar Hero III's layout), strum (strummed on its buttons for songs,
+  // with hid.song_binds_every_instrument), else none (an Xbox 360 guitar on the menus' buttons).
+  const auto guitar_mode = [&](std::string_view layout, bool gh3_allowed) {
+    if (EqualsIgnoringCase(layout, "gh3") && gh3_allowed) return SongMode::kGh3;
+    if (every && EqualsIgnoringCase(layout, "strum")) return SongMode::kStrum;
+    return SongMode::kNone;
+  };
   if (device.synthetic) {
-    if (device.key.source != keyboard_mouse_source || device.subtype != detail::kSubtypeGamepad ||
-        !EqualsIgnoringCase(settings.keyboard_guitar_layout.Get(), "gh3")) {
-      return false;
+    if (device.key.source != keyboard_mouse_source || device.subtype != detail::kSubtypeGamepad) {
+      return SongMode::kNone;
     }
     const u8 reported = ReportedSubtype(device, device.subtype);
-    return detail::IsGuitarSubtype(reported) || reported == detail::kSubtypeGamepad;
+    if (detail::IsGuitarSubtype(reported) || reported == detail::kSubtypeGamepad) {
+      return guitar_mode(settings.keyboard_guitar_layout.Get(), true);
+    }
+    return every && reported == detail::kSubtypeDrumKit ? SongMode::kDrums : SongMode::kNone;
   }
-  // A real controller the title is told is a guitar (not a real guitar, a drum kit or a controller
-  // set to sing), and not a guitar SDL takes for a controller (its whammy bar found resting or
-  // calibrated). Its own layout (a guitar through an adapter that Windows sees as a gamepad plays
-  // as a guitar while the others play as controllers), else every gamepad's.
-  const std::string own_text = settings.gamepad_device_guitar_layout.Get();
-  const std::string_view own = DeviceGuitarLayout(own_text, device.pad.identity);
-  const std::string every = settings.gamepad_guitar_layout.Get();
-  const std::string_view layout = own.empty() ? std::string_view(every) : own;
-  return EqualsIgnoringCase(layout, "gh3") && device.subtype == detail::kSubtypeGamepad &&
-         !device.pad.whammy_bar && detail::IsGuitarSubtype(ReportedSubtype(device, device.subtype));
+  if (device.subtype != detail::kSubtypeGamepad) {
+    return SongMode::kNone;  // a real guitar or drum kit: its own controls
+  }
+  const u8 reported = ReportedSubtype(device, device.subtype);
+  if (detail::IsGuitarSubtype(reported)) {
+    // Its own style, else every gamepad's. A guitar SDL takes for a controller (its whammy bar found
+    // resting; without song_binds_every_instrument, calibrated too) is not on Guitar Hero III's.
+    const std::string own_text = settings.gamepad_device_guitar_layout.Get();
+    const std::string_view own = DeviceGuitarLayout(own_text, device.pad.identity);
+    const std::string every_text = settings.gamepad_guitar_layout.Get();
+    const std::string_view layout = own.empty() ? std::string_view(every_text) : own;
+    return guitar_mode(layout, every ? !device.pad.whammy_rests : !device.pad.whammy_bar);
+  }
+  return every && reported == detail::kSubtypeDrumKit ? SongMode::kDrums : SongMode::kNone;
 }
 
 u16 InputSystem::State::ApplyTapsLocked(detail::Device& device, u16 pad_buttons) {

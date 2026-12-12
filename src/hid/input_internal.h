@@ -11,7 +11,10 @@
 #pragma once
 
 #include <array>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -43,12 +46,108 @@ inline constexpr u8 kSubtypeGamepad = 0x01;
 inline constexpr u8 kSubtypeGuitar = 0x06;
 inline constexpr u8 kSubtypeGuitarAlternate = 0x07;
 inline constexpr u8 kSubtypeGuitarBass = 0x0B;
+inline constexpr u8 kSubtypeDrumKit = 0x08;
 
 /** Reports whether a device subtype is a guitar's: Rock Band's, Guitar Hero's or a bass. */
 inline bool IsGuitarSubtype(u8 subtype) {
   return subtype == kSubtypeGuitar || subtype == kSubtypeGuitarAlternate ||
          subtype == kSubtypeGuitarBass;
 }
+
+/**
+ * A song's actions on a pad's buttons for songs (IInputDriver::GetDeviceSongState), and the state
+ * the title reads from them (SongPadState).
+ */
+struct SongInputs {
+  bool green = false, red = false, yellow = false, blue = false, orange = false, open = false;
+  bool star = false, strum_up = false, strum_down = false, tilt = false, kick = false, start = false;
+  /** The whammy bar, 0 at rest to 1 all the way. */
+  f64 whammy = 0.0;
+  /** Guitar Hero III's layout: a stick as the bar goes as it is (X and Y, Guitar Hero III's code). */
+  bool whammy_stick = false;
+  i16 stick_x = 0;
+  i16 stick_y = 0;
+};
+
+/**
+ * A whammy bar on a button or a key, all or nothing: held, it swings between 55 % and 100 % about
+ * five times a second. A title's whammy effect (Guitar Hero III's code, a guitar's) counts the bar
+ * moving on a sustain, so a bar held still bends the note but did nothing else.
+ */
+inline f64 WhammyFromButton() {
+  using namespace std::chrono;
+  const f64 t = duration<f64>(steady_clock::now().time_since_epoch()).count();
+  constexpr f64 kPi = 3.14159265358979323846;
+  return 0.775 + 0.225 * std::sin(2.0 * kPi * 5.0 * t);
+}
+
+/** The state the title reads in a song from a pad's actions, for each SongMode. */
+inline rex::hid::PadState SongPadState(rex::hid::SongMode mode, const SongInputs& in) {
+  using rex::hid::SongMode;
+  rex::hid::PadState pad;
+  u16 buttons = in.start ? rex::hid::kPadStart : 0;
+  const f64 whammy = std::clamp(in.whammy, 0.0, 1.0);
+  switch (mode) {
+    case SongMode::kStrum: {
+      // An Xbox 360 guitar: the frets on A, B, Y, X and LB, the strum on the D-pad's up and down,
+      // Star Power on Back, the whammy bar on the right stick's X from -32768 at rest, the tilt on
+      // its Y.
+      if (in.green) buttons |= rex::hid::kPadA;
+      if (in.red) buttons |= rex::hid::kPadB;
+      if (in.yellow) buttons |= rex::hid::kPadY;
+      if (in.blue) buttons |= rex::hid::kPadX;
+      if (in.orange) buttons |= rex::hid::kPadLeftShoulder;
+      if (in.strum_up) buttons |= rex::hid::kPadDPadUp;
+      if (in.strum_down) buttons |= rex::hid::kPadDPadDown;
+      if (in.star) buttons |= rex::hid::kPadBack;
+      pad.thumb_rx = static_cast<i16>(std::lround(-32768.0 + whammy * 65535.0));
+      pad.thumb_ry = in.tilt ? INT16_MAX : 0;
+      break;
+    }
+    case SongMode::kDrums: {
+      // An Xbox 360 drum kit: the pads on B, Y, X and A, the orange cymbal on RB, the kick pedal
+      // on LB, Star Power on Back.
+      if (in.red) buttons |= rex::hid::kPadB;
+      if (in.yellow) buttons |= rex::hid::kPadY;
+      if (in.blue) buttons |= rex::hid::kPadX;
+      if (in.orange) buttons |= rex::hid::kPadRightShoulder;
+      if (in.green) buttons |= rex::hid::kPadA;
+      if (in.kick) buttons |= rex::hid::kPadLeftShoulder;
+      if (in.star) buttons |= rex::hid::kPadBack;
+      break;
+    }
+    default: {
+      // Guitar Hero III's layout: the frets on LT, LB, RB, RT and A, the open note on B, Star
+      // Power (and a tilt) on Back, the whammy bar on the right stick. At rest a stick is at the
+      // title's own centre: its code reads an axis as a byte, (x + 32767) >> 8 and (32767 - y) >> 8,
+      // so XInput's 0 is 127, one short of its 128, and a left stick at 0 had a length that took
+      // the bar from it.
+      if (in.red) buttons |= rex::hid::kPadLeftShoulder;
+      if (in.yellow) buttons |= rex::hid::kPadRightShoulder;
+      if (in.orange) buttons |= rex::hid::kPadA;
+      if (in.open) buttons |= rex::hid::kPadB;
+      if (in.star || in.tilt) buttons |= rex::hid::kPadBack;
+      pad.left_trigger = in.green ? 0xFF : 0;
+      pad.right_trigger = in.blue ? 0xFF : 0;
+      constexpr i16 kCentreX = 1;
+      constexpr i16 kCentreY = -1;
+      pad.thumb_lx = kCentreX;
+      pad.thumb_rx = kCentreX;
+      pad.thumb_ly = kCentreY;
+      pad.thumb_ry = kCentreY;
+      if (in.whammy_stick) {
+        pad.thumb_rx = in.stick_x;
+        pad.thumb_ry = in.stick_y;
+      } else if (whammy > 0.0) {
+        pad.thumb_rx = static_cast<i16>(std::max<long>(kCentreX, std::lround(whammy * 32767.0)));
+      }
+      break;
+    }
+  }
+  pad.buttons = buttons;
+  return pad;
+}
+
 
 inline constexpr u16 kKeystrokeKeyDown = 0x0001;
 inline constexpr u16 kKeystrokeKeyUp = 0x0002;
@@ -205,6 +304,27 @@ enum KeyBind : u8 {
   kBindRStickLeft,
   kBindRStickRight,
   kBindGuide,
+  // The keys in a song (hid.song_binds_every_instrument), apart from the menus': empty, a song's
+  // action is on the key of the control it is on in the menus (a guitar's frets on A, B, Y, X and
+  // LB's, a drum kit's pads on B, Y, X, RB and A's).
+  kBindSongGreen,
+  kBindSongRed,
+  kBindSongYellow,
+  kBindSongBlue,
+  kBindSongOrange,
+  kBindSongOpen,
+  kBindSongStar,
+  kBindSongWhammy,
+  kBindSongStrumUp,
+  kBindSongStrumDown,
+  kBindSongTilt,
+  kBindDrumRed,
+  kBindDrumYellow,
+  kBindDrumBlue,
+  kBindDrumOrange,
+  kBindDrumGreen,
+  kBindDrumKick,
+  kBindDrumStar,
   kBindCount,
 };
 
@@ -235,6 +355,24 @@ inline constexpr std::array<hid::BindingConfig, kBindCount> kKeyBindDescs = {{
     {"keybind_rstick_left", "Left", "Keys for the right stick left", 0, PadAxes::kNone},
     {"keybind_rstick_right", "Right", "Keys for the right stick right", 0, PadAxes::kNone},
     {"keybind_guide", "", "Keys for the guide button", 0, PadAxes::kNone},
+    {"keybind_song_green", "", "Keys for a guitar's green fret in a song", 0, PadAxes::kNone},
+    {"keybind_song_red", "", "Keys for a guitar's red fret in a song", 0, PadAxes::kNone},
+    {"keybind_song_yellow", "", "Keys for a guitar's yellow fret in a song", 0, PadAxes::kNone},
+    {"keybind_song_blue", "", "Keys for a guitar's blue fret in a song", 0, PadAxes::kNone},
+    {"keybind_song_orange", "", "Keys for a guitar's orange fret in a song", 0, PadAxes::kNone},
+    {"keybind_song_open", "", "Keys for an open note in a song", 0, PadAxes::kNone},
+    {"keybind_song_star", "", "Keys for Star Power in a song", 0, PadAxes::kNone},
+    {"keybind_song_whammy", "", "Keys for the whammy bar in a song", 0, PadAxes::kNone},
+    {"keybind_song_strum_up", "", "Keys for strumming up in a song", 0, PadAxes::kNone},
+    {"keybind_song_strum_down", "", "Keys for strumming down in a song", 0, PadAxes::kNone},
+    {"keybind_song_tilt", "", "Keys for the guitar's tilt in a song", 0, PadAxes::kNone},
+    {"keybind_drum_red", "", "Keys for a drum kit's red pad in a song", 0, PadAxes::kNone},
+    {"keybind_drum_yellow", "", "Keys for a drum kit's yellow pad in a song", 0, PadAxes::kNone},
+    {"keybind_drum_blue", "", "Keys for a drum kit's blue pad in a song", 0, PadAxes::kNone},
+    {"keybind_drum_orange", "", "Keys for a drum kit's orange cymbal in a song", 0, PadAxes::kNone},
+    {"keybind_drum_green", "", "Keys for a drum kit's green pad in a song", 0, PadAxes::kNone},
+    {"keybind_drum_kick", "", "Keys for a drum kit's kick pedal in a song", 0, PadAxes::kNone},
+    {"keybind_drum_star", "", "Keys for Star Power on a drum kit in a song", 0, PadAxes::kNone},
 }};
 
 /** The keyboard and mouse as a pad, or as a keyboard that sends its keys as keystrokes. */
@@ -256,7 +394,8 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
    * where that layout reads the frets, RB's key as the open note (B), Back's as Star Power, the
    * right stick's keys as the whammy bar; the D-pad's keys (the strum) do nothing.
    */
-  Result<rex::hid::PadState> GetDeviceSongState(rex::hid::PadDeviceID id) override;
+  Result<rex::hid::PadState> GetDeviceSongState(rex::hid::PadDeviceID id,
+                                                rex::hid::SongMode mode) override;
   Result<rex::hid::PadCapabilities> GetDeviceCapabilities(rex::hid::PadDeviceID id) override;
   Result<void> SetDeviceVibration(rex::hid::PadDeviceID id,
                                   const rex::hid::PadVibration& vibration) override;

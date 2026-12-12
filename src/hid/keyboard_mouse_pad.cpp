@@ -9,6 +9,7 @@
  */
 
 #include <algorithm>
+#include <initializer_list>
 #include <array>
 #include <cstring>
 #include <string>
@@ -344,7 +345,8 @@ bool KeyboardMousePad::IsPressed(size_t index) const {
   return IsBindPressed(key_down_, binds_[index], bare_modifiers_);
 }
 
-Result<rex::hid::PadState> KeyboardMousePad::GetDeviceSongState(rex::hid::PadDeviceID id) {
+Result<rex::hid::PadState> KeyboardMousePad::GetDeviceSongState(rex::hid::PadDeviceID id,
+                                                                rex::hid::SongMode mode) {
   if (!IsEnabled() || id != kKeyboardMouseDevice) {
     return std::unexpected(NotConnected());
   }
@@ -356,46 +358,47 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceSongState(rex::hid::PadDev
     return rex::hid::PadState{};
   }
   std::lock_guard guard(mutex_);
-  // The keyboard's frets are its A, B, Y, X and LB keys (an Xbox 360 guitar's green, red, yellow,
-  // blue and orange), so each goes where Guitar Hero III's layout reads the fret, and RB's key, a
-  // guitar's nothing, is the open note. The D-pad's keys, the guitar's strum, do nothing here (on
-  // this layout the D-pad is Star Power: every strum would be one). Start stays the menus'.
-  rex::hid::PadState state;
-  u16 buttons = 0;
-  if (IsPressed(kBindStart)) {
-    buttons |= rex::hid::kPadStart;
+  // A song's keys (hid.keybind_song_*, keybind_drum_*), or where one has none the key of the menus'
+  // control it stands on: a guitar's frets on A, B, Y, X and LB's (an Xbox 360 guitar's green, red,
+  // yellow, blue and orange), the open note on RB's, Star Power on Back's, the whammy bar on the
+  // right stick's, the strum on the D-pad's up and down; a drum kit's pads on B, Y, X, RB and A's,
+  // its kick on LB's. On Guitar Hero III's layout the D-pad's keys do nothing (the D-pad is Star
+  // Power there: every strum would be one). Start stays the menus'.
+  const auto key = [&](size_t song, std::initializer_list<size_t> menus) {
+    if (!binds_[song].empty() || settings_.keybind_song_only.Get()) {
+      return IsPressed(song);
+    }
+    return std::ranges::any_of(menus, [&](size_t index) { return IsPressed(index); });
+  };
+  detail::SongInputs in;
+  in.start = IsPressed(kBindStart);
+  if (mode == rex::hid::SongMode::kDrums) {
+    in.red = key(kBindDrumRed, {kBindB});
+    in.yellow = key(kBindDrumYellow, {kBindY});
+    in.blue = key(kBindDrumBlue, {kBindX});
+    in.orange = key(kBindDrumOrange, {kBindRightShoulder});
+    in.green = key(kBindDrumGreen, {kBindA});
+    in.kick = key(kBindDrumKick, {kBindLeftShoulder});
+    in.star = key(kBindDrumStar, {kBindBack});
+  } else {
+    in.green = key(kBindSongGreen, {kBindA});
+    in.red = key(kBindSongRed, {kBindB});
+    in.yellow = key(kBindSongYellow, {kBindY});
+    in.blue = key(kBindSongBlue, {kBindX});
+    in.orange = key(kBindSongOrange, {kBindLeftShoulder});
+    in.open = key(kBindSongOpen, {kBindRightShoulder});
+    in.star = key(kBindSongStar, {kBindBack});
+    in.tilt = key(kBindSongTilt, {});
+    if (mode == rex::hid::SongMode::kStrum) {
+      in.strum_up = key(kBindSongStrumUp, {kBindDPadUp});
+      in.strum_down = key(kBindSongStrumDown, {kBindDPadDown});
+    }
+    // The whammy bar: a key, all or nothing, swings while held (WhammyFromButton).
+    if (key(kBindSongWhammy, {kBindRStickLeft, kBindRStickRight, kBindRStickUp, kBindRStickDown})) {
+      in.whammy = detail::WhammyFromButton();
+    }
   }
-  if (IsPressed(kBindB)) {
-    buttons |= rex::hid::kPadLeftShoulder;
-  }
-  if (IsPressed(kBindY)) {
-    buttons |= rex::hid::kPadRightShoulder;
-  }
-  if (IsPressed(kBindLeftShoulder)) {
-    buttons |= rex::hid::kPadA;
-  }
-  if (IsPressed(kBindRightShoulder)) {
-    buttons |= rex::hid::kPadB;
-  }
-  if (IsPressed(kBindBack)) {
-    buttons |= rex::hid::kPadBack;
-  }
-  state.buttons = buttons;
-  state.left_trigger = IsPressed(kBindA) ? 0xFF : 0;
-  state.right_trigger = IsPressed(kBindX) ? 0xFF : 0;
-  // The whammy bar: the right stick's keys, all or nothing, as a key gives it; the sticks otherwise
-  // at the title's own centre (Guitar Hero III's code reads an axis as a byte, (x + 32767) >> 8 and
-  // (32767 - y) >> 8, so XInput's 0 is one short of its centre and a left stick at 0 took the bar
-  // from it, which then never moved).
-  constexpr i16 kCentreX = 1;
-  constexpr i16 kCentreY = -1;
-  const bool whammy = IsPressed(kBindRStickLeft) || IsPressed(kBindRStickRight) ||
-                      IsPressed(kBindRStickUp) || IsPressed(kBindRStickDown);
-  state.thumb_lx = kCentreX;
-  state.thumb_ly = kCentreY;
-  state.thumb_rx = whammy ? INT16_MAX : kCentreX;
-  state.thumb_ry = kCentreY;
-  return state;
+  return detail::SongPadState(mode, in);
 }
 
 Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceID id) {
