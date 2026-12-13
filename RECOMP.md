@@ -210,6 +210,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | 144 | new | new | codegen: a midasm hook may take r1 again: it gets r1 as it was before the hook call moves r1 under the red zone (a copy, in a block of the hook's own); upstream's check refused it (Guitar Hero: Warriors of Rock's 13 hooks that read the guest's stack frame) |
 | 145 | new | new | settings: two more old names the games' launcher writes: d3d12_allow_variable_refresh_rate_and_tearing as gpu.d3d12.allow_tearing, resolution_scale ignored (both axes' scale before 0.13; the launcher writes 1 beside draw_resolution_scale_x/y) |
 | 146 | new | new | codegen: a midasm hook that takes r1 writes it back: after the call r1 is the hook's copy (change 144 gave the hook a copy and added the red zone back, so a hook that moves r1 to a stack of its own, as Guitar Hero: Warriors of Rock's depth sort past 999 entries, was not heard and the sort overran its 8 KB frame) |
+| next | new | new | hid: GetStateForUI never waits for the input lock (the last state given again while it is held): the on-screen keyboard's dialog read the pads on the UI thread while a title thread held the lock in GetState and waited for the UI thread to pump SDL's events, and both waited for good (Guitar Hero: Warriors of Rock froze with the keyboard open) |
 
 ## Working on this branch
 
