@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/filesystem/file_stat.h>
@@ -314,8 +315,20 @@ class Node final : public NonCopyable {
    */
   [[nodiscard]] Result<Backing> EnsureWriteBacking();
 
+  /** Adds a child to children_ and to the index by name. */
+  Node* Adopt(std::unique_ptr<Node> child);
+
+  /** Takes a child out of children_ and of the index by name. */
+  std::unique_ptr<Node> Release(Node& child);
+
   FileStat info_;                               /**< Name, paths, attributes, sizes and times. */
   std::vector<std::unique_ptr<Node>> children_; /**< Children in insertion order. */
+  /**
+   * The children by their name in ASCII lower case, the first of a name when two share it. A folder
+   * can hold hundreds of thousands of files, which GetChild would otherwise search one by one for
+   * every file listed (a quadratic mount).
+   */
+  std::unordered_map<std::string, Node*> index_;
   std::vector<Backing> backings_;  /**< Top first. Never empty for a node in the tree. */
   std::atomic<u32> generation_{0}; /**< Raised when the top backing changes. */
   Provider* provider_;
