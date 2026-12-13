@@ -186,6 +186,9 @@ REX_DECLARE_INTERFACE(IInputSystem, 15)
    * keyboard): their states merged, while a UI block hides them from the title too, and without the
    * keyboard and mouse source's pad (its keys are typed there) or the idle pad.
    *
+   * Never waits for the input lock (a title thread may hold it while it waits for the UI thread):
+   * while the lock is held, the user's last state is given again.
+   *
    * @param user Slot 0 to 3.
    * @return The merged state, or kNotFound when the user has no controller.
    */

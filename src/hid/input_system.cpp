@@ -1,5 +1,7 @@
 #include "hid/input_system.h"
 
+#include <optional>
+#include <array>
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -197,6 +199,11 @@ struct InputSystem::State {
   std::atomic<u32> release_pending{0};
   /** Its own lock: the UI thread sets the filter, and must never wait for the input lock. */
   std::mutex filter_mutex;
+  /**
+   * Each user's last state GetStateForUI gave (the UI thread's only): given again while a title
+   * thread holds the input lock, which the UI thread must never wait for.
+   */
+  std::array<std::optional<rex::hid::PadState>, detail::kMaxUsers> ui_last;
   IInputSystem::HostInputFilter host_filter;
   u64 host_filter_serial = 0;
   /** The title's gate of the taps (SetTapGate), read at each read. */
@@ -882,7 +889,17 @@ Result<rex::hid::PadState> InputSystem::GetStateForUI(u32 user) {
   std::vector<ConnectionEvent> events;
   Result<rex::hid::PadState> result = std::unexpected(NotFound("the user has no controller"));
   {
-    std::lock_guard lock(state.mutex);
+    // The UI thread (the on-screen keyboard's dialog) must never wait for the input lock: a title
+    // thread may hold it in GetState while it waits for the UI thread to pump SDL's events
+    // (SDL3InputDriver's Pump, RunOnUIThread), and each would wait for the other for good (a song
+    // list's search froze the game with the keyboard open). Taken, the last state is given again.
+    std::unique_lock lock(state.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+      if (user < detail::kMaxUsers && state.ui_last[user]) {
+        return *state.ui_last[user];
+      }
+      return std::unexpected(NotFound("the input is busy"));
+    }
     if (state.started && user < detail::kMaxUsers) {
       state.RefreshDevicesLocked(events);
       rex::hid::PadState merged;
@@ -906,6 +923,9 @@ Result<rex::hid::PadState> InputSystem::GetStateForUI(u32 user) {
       }
       if (any) {
         result = merged;
+        state.ui_last[user] = merged;
+      } else {
+        state.ui_last[user].reset();
       }
     }
   }
