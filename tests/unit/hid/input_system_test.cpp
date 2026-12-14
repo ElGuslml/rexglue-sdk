@@ -236,6 +236,48 @@ REX_TEST_CASE("a host input filter sees the pad while a UI block is held", "[hid
   });
 }
 
+REX_TEST_CASE("a host input filter hides a button until released and hands a press back", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    rex::hid::IInputSystem::HostFilterResult verdict;
+    auto guard = input.SetHostInputFilter(
+        [&](u32, const rex::hid::PadState&, bool) { return verdict; });
+    const u32 rest = input.GetState(0)->packet;
+
+    // BACK hidden, A still the title's.
+    verdict.hide = rex::hid::kPadBack;
+    g_fake[0].states[1] = Buttons(rex::hid::kPadBack | rex::hid::kPadA);
+    auto held = input.GetState(0);
+    REQUIRE(held.has_value());
+    CHECK(held->state.buttons == rex::hid::kPadA);
+    // Hidden until released, whatever the filter says next.
+    verdict = {};
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    g_fake[0].states[1] = Buttons(0);
+    auto released = input.GetState(0);
+    CHECK(released->state.buttons == 0);
+
+    // Handed back: pressed in the read, with a new packet number.
+    verdict.add = rex::hid::kPadBack;
+    auto handed = input.GetState(0);
+    REQUIRE(handed.has_value());
+    CHECK(handed->state.buttons == rex::hid::kPadBack);
+    CHECK(handed->packet != released->packet);
+    CHECK(handed->packet != rest);
+    verdict = {};
+    auto after = input.GetState(0);
+    CHECK(after->state.buttons == 0);
+    CHECK(after->packet != handed->packet);
+
+    // A UI block wins over the press handed back.
+    verdict.add = rex::hid::kPadBack;
+    input.AcquireUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    input.ReleaseUIBlock();
+  });
+}
+
 REX_TEST_CASE("any user takes a keystroke from the user that has one", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};

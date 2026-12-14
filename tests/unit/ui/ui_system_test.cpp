@@ -1054,3 +1054,287 @@ REX_TEST_CASE("an invite still waiting at Shutdown is ignored", "[ui][online]") 
   CHECK(calls == 1);
   CHECK_FALSE(joined);
 }
+
+namespace {
+
+using GameMenuClock = std::chrono::steady_clock;
+
+rex::ui::GameMenuPage TitledPage() {
+  rex::ui::GameMenuPage page;
+  page.title = "Menu";
+  return page;
+}
+
+// The fake pad of user 0, at rest, read once.
+void GameMenuPad(rex::hid::IInputSystem& input) {
+  using namespace rex::test_input;
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  ++g_fake[0].revision;
+  REQUIRE(input.GetState(0).has_value());
+}
+
+// Holds BACK, reading the pad as a title does, until the menu opens; then lets it go.
+// @return Whether the title saw BACK meanwhile.
+bool HoldGameMenuOpen(UIApp& app, rex::ui::IUISystem& ui, rex::hid::IInputSystem& input,
+                      NullRenderer& renderer) {
+  using namespace rex::test_input;
+  g_fake[0].states[1] = Buttons(rex::hid::kPadBack);
+  bool back_seen = false;
+  const auto held = GameMenuClock::now();
+  while (!ui.IsGameMenuOpen() && GameMenuClock::now() - held < std::chrono::seconds(5)) {
+    auto reading = input.GetState(0);
+    REQUIRE(reading.has_value());
+    back_seen = back_seen || (reading->state.buttons & rex::hid::kPadBack) != 0;
+    Frames(app, ui, renderer, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  REQUIRE(ui.IsGameMenuOpen());
+  CHECK(GameMenuClock::now() - held >= std::chrono::milliseconds(250));
+  Frames(app, ui, renderer, 3);
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  Frames(app, ui, renderer, 1);
+  return back_seen;
+}
+
+// A press of a button on user 0's pad as the title reads it, then the panel's frames.
+void GameMenuPress(UIApp& app, rex::ui::IUISystem& ui, rex::hid::IInputSystem& input,
+                   NullRenderer& renderer, rex::u16 button) {
+  using namespace rex::test_input;
+  g_fake[0].states[1] = Buttons(button);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  Frames(app, ui, renderer, 2);
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  Frames(app, ui, renderer, 1);
+}
+
+}  // namespace
+
+REX_TEST_CASE("the game menu's button let go early reaches the title when let go",
+              "[ui][game_menu]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  GameMenuPad(input);
+  rex::ui::GameMenuConfig config;
+  config.build = [](rex::u32) { return TitledPage(); };
+  config.hold_seconds = 0.5f;
+  ui.SetGameMenu(std::move(config));
+
+  // Held: hidden from the title.
+  g_fake[0].states[1] = Buttons(rex::hid::kPadBack);
+  auto pressed = input.GetState(0);
+  REQUIRE(pressed.has_value());
+  CHECK(pressed->state.buttons == 0);
+  Frames(app, ui, renderer, 2);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  // Let go before the time: the title reads it pressed, a new packet, then released.
+  g_fake[0].states[1] = Buttons(0);
+  auto handed = input.GetState(0);
+  REQUIRE(handed.has_value());
+  CHECK(handed->state.buttons == rex::hid::kPadBack);
+  CHECK(handed->packet != pressed->packet);
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  (void)input.GetState(0);
+  (void)input.GetState(0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  Frames(app, ui, renderer, 2);
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the game menu opens when its button is held, and B closes it", "[ui][game_menu]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  GameMenuPad(input);
+  int built = 0;
+  int closed = 0;
+  rex::ui::GameMenuConfig config;
+  config.build = [&](rex::u32) {
+    ++built;
+    return TitledPage();
+  };
+  config.closed = [&] { ++closed; };
+  config.hold_seconds = 0.3f;
+  ui.SetGameMenu(std::move(config));
+
+  CHECK_FALSE(HoldGameMenuOpen(app, ui, input, renderer));
+  CHECK(built == 1);
+  CHECK(ui.IsExclusiveInputActive());
+  // B closes it; the title never sees that B either.
+  g_fake[0].states[1] = Buttons(rex::hid::kPadB);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  Frames(app, ui, renderer, 3);
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  CHECK(closed == 1);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  g_fake[0].states[1] = Buttons(0);
+  (void)input.GetState(0);
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the game menu's button is the title's where the condition says no",
+              "[ui][game_menu]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  GameMenuPad(input);
+  std::atomic<bool> allowed = false;
+  rex::ui::GameMenuConfig config;
+  config.build = [](rex::u32) { return TitledPage(); };
+  config.condition = [&] { return allowed.load(); };
+  config.hold_seconds = 0.3f;
+  ui.SetGameMenu(std::move(config));
+
+  g_fake[0].states[1] = Buttons(rex::hid::kPadBack);
+  const auto held = GameMenuClock::now();
+  while (GameMenuClock::now() - held < std::chrono::milliseconds(450)) {
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadBack);
+    Frames(app, ui, renderer, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+
+  // Allowed when the press begins, then no more during the hold: no menu, the button hidden
+  // until let go and not handed back.
+  allowed = true;
+  g_fake[0].states[1] = Buttons(rex::hid::kPadBack);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  Frames(app, ui, renderer, 1);
+  allowed = false;
+  const auto changed = GameMenuClock::now();
+  while (GameMenuClock::now() - changed < std::chrono::milliseconds(450)) {
+    CHECK(input.GetState(0)->state.buttons == 0);
+    Frames(app, ui, renderer, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  g_fake[0].states[1] = Buttons(0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+
+  // ui.game_menu false: the same.
+  allowed = true;
+  REQUIRE(ui.GetSettings().game_menu.Set(false));
+  g_fake[0].states[1] = Buttons(rex::hid::kPadBack);
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadBack);
+  g_fake[0].states[1] = Buttons(0);
+  (void)input.GetState(0);
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the game menu's rows change with the D-pad and A", "[ui][game_menu]") {
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  GameMenuPad(input);
+  int value = 1;
+  bool on = false;
+  int pressed = 0;
+  rex::ui::GameMenuConfig config;
+  config.build = [&](rex::u32) {
+    using Row = rex::ui::GameMenuRow;
+    rex::ui::GameMenuPage page;
+    page.title = "Menu";
+    Row note;
+    note.kind = Row::Kind::kNote;
+    note.label = "A note the cursor skips";
+    page.rows.push_back(std::move(note));
+    Row choice;
+    choice.kind = Row::Kind::kChoice;
+    choice.label = "Size";
+    choice.values = {"80 %", "100 %", "120 %"};
+    choice.get = [&] { return value; };
+    choice.set = [&](rex::i32 index) { value = index; };
+    page.rows.push_back(std::move(choice));
+    Row hidden;
+    hidden.kind = Row::Kind::kButton;
+    hidden.label = "Hidden";
+    hidden.shown = [] { return false; };
+    hidden.press = [&] { pressed += 100; };
+    page.rows.push_back(std::move(hidden));
+    Row toggle;
+    toggle.kind = Row::Kind::kSwitch;
+    toggle.label = "Switch";
+    toggle.get = [&] { return on ? 1 : 0; };
+    toggle.set = [&](rex::i32 state) { on = state != 0; };
+    page.rows.push_back(std::move(toggle));
+    Row button;
+    button.kind = Row::Kind::kButton;
+    button.label = "Reset";
+    button.press = [&] { ++pressed; };
+    page.rows.push_back(std::move(button));
+    return page;
+  };
+  config.hold_seconds = 0.3f;
+  ui.SetGameMenu(std::move(config));
+  CHECK_FALSE(HoldGameMenuOpen(app, ui, input, renderer));
+
+  // The cursor on the first row it can choose: the choice. Right steps, not past the end.
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadRight);
+  CHECK(value == 2);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadRight);
+  CHECK(value == 2);
+  // A holds it: down and up change it (a guitar's strum bar) and B lets it go without closing.
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadA);
+  CHECK(value == 2);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadDown);
+  CHECK(value == 1);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadDown);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadDown);
+  CHECK(value == 0);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadUp);
+  CHECK(value == 1);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadB);
+  CHECK(ui.IsGameMenuOpen());
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadLeft);
+  CHECK(value == 0);
+  // Down: the switch (the hidden row skipped). A turns it over, left turns it off.
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadDown);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadA);
+  CHECK(on);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadLeft);
+  CHECK_FALSE(on);
+  // Down: the button; down again goes around to the choice, held by A and let go by A.
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadDown);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadA);
+  CHECK(pressed == 1);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadDown);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadA);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadUp);
+  CHECK(value == 1);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadA);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadDPadDown);
+  CHECK(value == 1);
+  CHECK(ui.IsGameMenuOpen());
+  // The menu removed: the panel closes.
+  ui.SetGameMenu({});
+  Frames(app, ui, renderer, 2);
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  app.Shutdown();
+}
