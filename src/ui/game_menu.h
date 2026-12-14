@@ -14,6 +14,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <string>
 
 #include <rex/hid/input_system.h>
 #include <rex/hid/pad.h>
@@ -116,6 +117,8 @@ class GameMenu {
    * card shows at rest (the title's hint).
    */
   f32 HoldProgress(f32& hold_seconds, u16& button, bool& hint) const;
+  /** The card's word (GameMenuConfig::card_label), empty for the default. */
+  std::string CardLabel() const;
 
   IUISystem& ui_;
   UISettings& settings_;

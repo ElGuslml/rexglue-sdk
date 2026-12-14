@@ -28,6 +28,7 @@ struct GameMenuRow {
     kSwitch, /**< On or off, changed with A, left or right. */
     kButton, /**< An action, run with A. */
     kNote,   /**< A line of text, skipped by the cursor. */
+    kGroup,  /**< A group's title above the rows after it (small capitals), skipped by the cursor. */
   };
 
   Kind kind = Kind::kNote;
@@ -45,10 +46,26 @@ struct GameMenuRow {
   MoveOnlyFunction<void()> press;
   /** Whether the row shows now, read every frame. Empty: always. */
   MoveOnlyFunction<bool()> shown;
+  /**
+   * kChoice, kSwitch: the default value's index (the console's): a dot beside the value while it
+   * differs, and X sets it back. -1: none.
+   */
+  i32 default_index = -1;
+  /** kButton: drawn as the panel's main action (filled with the accent). */
+  bool primary = false;
+  /** The hint in the accent's color (a change that waits for something). */
+  bool hint_accent = false;
+  /**
+   * kChoice: a picture of the value now, beside it (UTF-8 path of a PNG, JPEG, BMP or TGA file);
+   * empty for none. Read every frame; each file is read once while the panel shows.
+   */
+  MoveOnlyFunction<std::string()> picture;
 };
 
 /** What the panel shows: a title, a line under it, the rows. */
 struct GameMenuPage {
+  /** A short line above the title in small spaced capitals (where the menu is: "PAUSE · LIVE"). */
+  std::string eyebrow;
   std::string title;
   std::string subtitle;
   std::vector<GameMenuRow> rows;
@@ -84,8 +101,15 @@ struct GameMenuConfig {
   MoveOnlyFunction<void()> closed;
   /** The button held, a PadButton. */
   u16 button = rex::hid::kPadBack;
-  /** How long it is held. */
+  /**
+   * How long it is held. 0: its press opens the menu at once, taken from the title (where the title
+   * has no use for the button), and the card shows only as condition's hint.
+   */
   f32 hold_seconds = 2.0f;
+  /** The hold's card's word beside the button (UTF-8); empty: "Menu" in the overlay's language. */
+  std::string card_label;
+  /** How much the game beside the panel is dimmed (0 none: what the panel changes is seen). */
+  f32 dim = 0.45f;
 };
 
 }  // namespace rex::ui

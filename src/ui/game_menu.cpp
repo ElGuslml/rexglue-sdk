@@ -13,12 +13,18 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <rex/input_keys.h>
 #include <rex/logging/log_category.h>
@@ -26,6 +32,7 @@
 #include <rex/ui/ui_system.h>
 
 #include "ui/overlay/dialog_draw.h"
+#include "ui/overlay/image_decode.h"
 
 namespace rex::ui {
 namespace {
@@ -43,7 +50,8 @@ enum Nav : u32 {
   kNavRight = 1u << 3,
   kNavAccept = 1u << 4,
   kNavClose = 1u << 5,
-  kNavBits = 6,
+  kNavReset = 1u << 6,
+  kNavBits = 7,
 };
 constexpr u32 kNavRepeats = kNavUp | kNavDown | kNavLeft | kNavRight;
 // A held direction repeats: first after kRepeatDelay, then every kRepeatInterval.
@@ -55,28 +63,37 @@ constexpr f32 kSlideSeconds = 0.18f;
 // The hold's card fades in over this long.
 constexpr f32 kCardFadeSeconds = 0.15f;
 
-// The layout, in pixels of a 720-line screen.
-constexpr f32 kPanelWidth = 360.0f;
-constexpr f32 kPad = 26.0f;
-constexpr f32 kTitleEm = 20.0f;
-constexpr f32 kSubtitleEm = 13.0f;
-constexpr f32 kLabelEm = 15.0f;
-constexpr f32 kHintEm = 12.0f;
-constexpr f32 kNoteEm = 13.0f;
-constexpr f32 kRowInset = 10.0f;  // The rows' sides inside the panel.
-constexpr f32 kRowPadX = 12.0f;   // The text inside a row.
-constexpr f32 kRowPadY = 10.0f;
-constexpr f32 kRowGap = 4.0f;
+// The layout, in pixels of a 720-line screen (GXNova's look: the launcher's Customize pages). A text's
+// size is Painter's em: its line is 1.2 em.
+constexpr f32 kPanelWidth = 404.0f;
+constexpr f32 kPad = 28.0f;
+constexpr f32 kEyebrowEm = 8.0f;   // JetBrains Mono, spaced
+constexpr f32 kTitleEm = 22.5f;    // Unbounded ExtraBold
+constexpr f32 kSubtitleEm = 10.5f;
+constexpr f32 kLabelEm = 11.0f;    // Manrope SemiBold
+constexpr f32 kValueEm = 11.0f;    // Manrope Bold
+constexpr f32 kGroupEm = 7.5f;     // JetBrains Mono, spaced
+constexpr f32 kHintEm = 8.5f;
+constexpr f32 kNoteEm = 10.0f;
+constexpr f32 kRowInset = 18.0f;  // The rows' sides inside the panel.
+constexpr f32 kRowPadX = 10.0f;   // The text inside a row.
+constexpr f32 kRowPadY = 6.0f;
+constexpr f32 kRowGap = 2.0f;
+constexpr f32 kGroupHeight = 22.0f;
 constexpr f32 kRowRounding = 8.0f;
-constexpr f32 kArrow = 9.0f;  // A choice's arrows.
-constexpr f32 kArrowGap = 8.0f;
-constexpr f32 kSwitchWidth = 36.0f, kSwitchHeight = 20.0f;
-constexpr f32 kLegendHeight = 22.0f;
-constexpr f32 kLegendEm = 12.5f;
+constexpr f32 kArrow = 5.5f;  // A choice's chevrons.
+constexpr f32 kArrowGap = 9.0f;
+constexpr f32 kSwitchWidth = 34.0f, kSwitchHeight = 18.0f;
+constexpr f32 kPictureWidth = 18.0f, kPictureHeight = 28.0f;
+constexpr f32 kLegendHeight = 20.0f;
+constexpr f32 kLegendEm = 9.5f;
 constexpr f32 kLegendGap = 14.0f;
+constexpr f32 kTracking = 0.18f;  // the small capitals' letter spacing, in em
 
-constexpr Color kGreen = Color::FromRGBA(0.376f, 0.690f, 0.188f);
-constexpr Color kRed = Color::FromRGBA(0.784f, 0.188f, 0.188f);
+// The controller's letters as the launcher draws them (its palette's kGlyphA, B, X).
+constexpr Color kGreen = Color::FromRGB8(0x5BC489);
+constexpr Color kRed = Color::FromRGB8(0xF07B6B);
+constexpr Color kBlue = Color::FromRGB8(0x6AA6F2);
 
 struct Texts {
   const char* move;
@@ -84,18 +101,19 @@ struct Texts {
   const char* close;
   const char* menu; /**< The hold's card, beside the button's pill. */
   const char* done; /**< A, while a choice is being changed. */
+  const char* reset; /**< X: the row's default value. */
 };
 
 // XLanguage (IUISystem::GetOverlayLanguage) -> texts; the others (Korean, Chinese, Polish, Russian)
 // get English.
 const Texts& TextsFor(u32 language) {
-  static const Texts kEnglish = {"Move", "Change", "Close", "Menu", "Done"};
-  static const Texts kJapanese = {"移動", "変更", "閉じる", "メニュー", "決定"};
-  static const Texts kGerman = {"Bewegen", "Ändern", "Schließen", "Menü", "Fertig"};
-  static const Texts kFrench = {"Déplacer", "Modifier", "Fermer", "Menu", "Valider"};
-  static const Texts kSpanish = {"Mover", "Cambiar", "Cerrar", "Menú", "Listo"};
-  static const Texts kItalian = {"Sposta", "Cambia", "Chiudi", "Menu", "Fatto"};
-  static const Texts kPortuguese = {"Mover", "Alterar", "Fechar", "Menu", "Concluir"};
+  static const Texts kEnglish = {"Move", "Change", "Close", "Menu", "Done", "Reset"};
+  static const Texts kJapanese = {"移動", "変更", "閉じる", "メニュー", "決定", "リセット"};
+  static const Texts kGerman = {"Bewegen", "Ändern", "Schließen", "Menü", "Fertig", "Zurücksetzen"};
+  static const Texts kFrench = {"Déplacer", "Modifier", "Fermer", "Menu", "Valider", "Réinitialiser"};
+  static const Texts kSpanish = {"Mover", "Cambiar", "Cerrar", "Menú", "Listo", "Restablecer"};
+  static const Texts kItalian = {"Sposta", "Cambia", "Chiudi", "Menu", "Fatto", "Ripristina"};
+  static const Texts kPortuguese = {"Mover", "Alterar", "Fechar", "Menu", "Concluir", "Redefinir"};
   switch (language) {
     case 2:
       return kJapanese;
@@ -206,7 +224,7 @@ class GameMenu::HoldCard final : public DialogBase {
     u16 button = 0;
     bool hint = false;
     const f32 held = owner_.HoldProgress(hold_seconds, button, hint);
-    if ((held <= 0.0f && !hint) || hold_seconds <= 0.0f) {
+    if (held <= 0.0f && !hint) {
       return false;
     }
     // A short press shows nothing, where the card does not show at rest.
@@ -218,19 +236,22 @@ class GameMenu::HoldCard final : public DialogBase {
       shown_ = true;
       shown_since_ = now;
     }
-    Paint(io, std::min(1.0f, Seconds(now - shown_since_) / kCardFadeSeconds), held / hold_seconds,
-          ButtonName(button));
+    // Without a hold (the press opens the menu) the card is the hint alone, its pill empty.
+    const std::string label = owner_.CardLabel();
+    Paint(io, std::min(1.0f, Seconds(now - shown_since_) / kCardFadeSeconds),
+          hold_seconds > 0.0f ? held / hold_seconds : 0.0f, ButtonName(button),
+          label.empty() ? std::string_view(texts_.menu) : std::string_view(label));
     return true;
   }
 
  private:
-  void Paint(ImGuiIO& io, f32 alpha, f32 fill, const char* name) const {
+  void Paint(ImGuiIO& io, f32 alpha, f32 fill, const char* name, std::string_view word) const {
     const Painter p(owner_.ui_, ImGui::GetForegroundDrawList(), Painter::ScaleFor(io), alpha);
     const DialogStyle& s = p.style();
     constexpr f32 kMargin = 20.0f, kCardPad = 12.0f, kKeyEm = 12.0f, kTextEm = 15.0f;
     const f32 key_height = p.Px(22.0f);
     const f32 key_width = p.Measure(Font::kCondensedBold, kKeyEm, name, 0.08f) + p.Px(18.0f);
-    const f32 text_width = p.Measure(Font::kSemiBold, kTextEm, texts_.menu);
+    const f32 text_width = p.Measure(Font::kSemiBold, kTextEm, word);
     const f32 width = p.Px(kCardPad) * 2.0f + key_width + p.Px(10.0f) + text_width;
     const f32 height = p.Px(kCardPad) * 2.0f + std::max(key_height, p.LineHeight(kTextEm));
     // In the window's bottom right corner, rising as it fades in.
@@ -247,7 +268,7 @@ class GameMenu::HoldCard final : public DialogBase {
     p.Text(
         Font::kSemiBold, kTextEm,
         ImVec2(key_min.x + key_width + p.Px(10.0f), y0 + (height - p.LineHeight(kTextEm)) * 0.5f),
-        s.text, texts_.menu);
+        s.text, word);
   }
 
   GameMenu& owner_;
@@ -281,6 +302,13 @@ class GameMenu::Panel final : public DialogBase {
 
   /** Destroyed without closing (CancelPrompts, as the title unloads): the title reads the pads. */
   ~Panel() override {
+    if (ImGui::GetCurrentContext()) {
+      for (auto& [path, texture] : pictures_) {
+        if (texture) {
+          ImGui::UnregisterUserTexture(texture.get());
+        }
+      }
+    }
     if (!closed_) {
       std::lock_guard lock(owner_.mutex_);
       owner_.open_ = false;
@@ -379,6 +407,9 @@ class GameMenu::Panel final : public DialogBase {
         if (fired & kNavAccept) {
           Activate(row);
         }
+        if (fired & kNavReset) {
+          Reset(row);
+        }
       }
     }
     Paint(io, now);
@@ -389,7 +420,7 @@ class GameMenu::Panel final : public DialogBase {
   static bool Shown(GameMenuRow& row) { return !row.shown || row.shown(); }
 
   static bool Selectable(GameMenuRow& row) {
-    return row.kind != GameMenuRow::Kind::kNote && Shown(row);
+    return row.kind != GameMenuRow::Kind::kNote && row.kind != GameMenuRow::Kind::kGroup && Shown(row);
   }
 
   void PollKeyboard(u32& pressed, u32& held) const {
@@ -513,40 +544,84 @@ class GameMenu::Panel final : public DialogBase {
         }
         break;
       case GameMenuRow::Kind::kNote:
+      case GameMenuRow::Kind::kGroup:
         break;
     }
   }
 
-  // The width of what a row shows at its right (a choice's arrows and value, a switch).
-  f32 ValueWidth(const Painter& p, GameMenuRow& row) const {
+  // X: the row's default value.
+  static void Reset(GameMenuRow& row) {
+    if (row.default_index < 0 || !row.get || !row.set || row.get() == row.default_index) {
+      return;
+    }
+    row.set(row.default_index);
+  }
+
+  // The width of what a row shows at its right (a choice's chevrons, picture and value, a switch).
+  f32 ValueWidth(const Painter& p, GameMenuRow& row) {
     switch (row.kind) {
       case GameMenuRow::Kind::kChoice: {
         const i32 index = ChoiceIndex(row);
         const std::string_view value =
             row.values.empty() ? std::string_view() : row.values[static_cast<size_t>(index)];
-        return p.Px(kArrow + kArrowGap) * 2.0f + p.Measure(Font::kSemiBold, kLabelEm, value);
+        f32 width = p.Px(kArrow + kArrowGap) * 2.0f + p.Measure(Font::kBold, kValueEm, value) + p.Px(20.0f);
+        if (row.picture && Picture(row.picture())) {
+          width += p.Px(kPictureWidth + 8.0f);
+        }
+        return width;
       }
       case GameMenuRow::Kind::kSwitch:
         return p.Px(kSwitchWidth);
-      case GameMenuRow::Kind::kButton:
-        return p.Px(kArrow);
       default:
         return 0.0f;
     }
   }
 
   f32 RowHeight(const Painter& p, GameMenuRow& row, f32 text_width) const {
-    if (row.kind == GameMenuRow::Kind::kNote) {
-      return p.Px(kRowPadY * 0.5f) * 2.0f + p.Paragraph(Font::kRegular, kNoteEm, ImVec2(0, 0),
-                                                        text_width, p.style().muted, row.label, 0,
-                                                        false);
+    switch (row.kind) {
+      case GameMenuRow::Kind::kGroup:
+        return p.Px(kGroupHeight);
+      case GameMenuRow::Kind::kNote:
+        return p.Px(kRowPadY * 0.5f) * 2.0f + p.Paragraph(Font::kRegular, kNoteEm, ImVec2(0, 0),
+                                                          text_width, p.style().muted, row.label, 0,
+                                                          false);
+      case GameMenuRow::Kind::kButton:
+        return p.Px(32.0f);
+      default:
+        break;
     }
     f32 height = p.Px(kRowPadY) * 2.0f + p.LineHeight(kLabelEm);
     if (!row.hint.empty()) {
-      height += p.Px(2.0f) + p.Paragraph(Font::kRegular, kHintEm, ImVec2(0, 0), text_width,
-                                         p.style().muted, row.hint, 3, false);
+      height += p.Paragraph(Font::kSemiBold, kHintEm, ImVec2(0, 0), text_width, p.style().muted,
+                            row.hint, 2, false);
     }
-    return height;
+    return std::max(height, p.Px(row.picture ? kPictureHeight + 4.0f : 30.0f));
+  }
+
+  // A choice's picture (GameMenuRow::picture): a PNG read once while the panel shows, as an ImGui
+  // texture; null when there is none or it cannot be read.
+  ImTextureData* Picture(const std::string& path) {
+    if (path.empty()) {
+      return nullptr;
+    }
+    auto found = pictures_.find(path);
+    if (found == pictures_.end()) {
+      std::unique_ptr<ImTextureData> texture;
+      std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+      const std::vector<u8> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      int width = 0, height = 0;
+      std::vector<u8> rgba = bytes.empty() ? std::vector<u8>()
+                                           : DecodeImageRGBA(bytes.data(), bytes.size(), width, height);
+      if (!rgba.empty() && width > 0 && height > 0) {
+        texture = std::make_unique<ImTextureData>();
+        texture->Create(ImTextureFormat_RGBA32, width, height);
+        std::memcpy(texture->GetPixels(), rgba.data(), rgba.size());
+        texture->UseColors = true;
+        ImGui::RegisterUserTexture(texture.get());
+      }
+      found = pictures_.emplace(path, std::move(texture)).first;
+    }
+    return found->second.get();
   }
 
   void Paint(ImGuiIO& io, Clock::time_point now) {
@@ -560,9 +635,12 @@ class GameMenu::Panel final : public DialogBase {
     const f32 x0 = std::floor(io.DisplaySize.x - width * slide);
     const f32 height = io.DisplaySize.y;
 
-    // The game a little dimmed; the panel the whole height at the right edge.
-    back.list()->AddRectFilled(ImVec2(0, 0), io.DisplaySize,
-                               back.Pack(s.dim_background, 0.45f * slide));
+    // The game a little dimmed (as the title asks: not at all where the panel changes what it shows);
+    // the panel the whole height at the right edge.
+    const f32 dim = config_ ? config_->dim : 0.45f;
+    if (dim > 0.0f) {
+      back.list()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, back.Pack(s.dim_background, dim * slide));
+    }
     back.Shadow(ImVec2(x0, 0), ImVec2(x0 + width, height), 0.0f);
     back.Rect(ImVec2(x0, 0), ImVec2(x0 + width, height), s.background);
     back.list()->AddLine(ImVec2(x0, 0), ImVec2(x0, height), back.Pack(s.border),
@@ -587,20 +665,19 @@ class GameMenu::Panel final : public DialogBase {
     const f32 x = x0 + pad;
     f32 y = pad;
 
-    // The title and the line under it, then a rule.
-    p.Text(Font::kSemiBold, kTitleEm, ImVec2(x, y), s.text,
-           p.Ellipsize(Font::kSemiBold, kTitleEm, page_.title, inner));
+    // GXNova's page head: a line in small spaced capitals, the title, a line under it.
+    if (!page_.eyebrow.empty()) {
+      p.Text(Font::kMono, kEyebrowEm, ImVec2(x, y), s.muted,
+             p.Ellipsize(Font::kMono, kEyebrowEm, page_.eyebrow, inner), kTracking);
+      y += p.LineHeight(kEyebrowEm) + p.Px(6.0f);
+    }
+    p.Text(Font::kTitle, kTitleEm, ImVec2(x, y), s.text,
+           p.Ellipsize(Font::kTitle, kTitleEm, page_.title, inner));
     y += p.LineHeight(kTitleEm);
     if (!page_.subtitle.empty()) {
-      y += p.Px(2.0f);
-      y +=
-          p.Paragraph(Font::kRegular, kSubtitleEm, ImVec2(x, y), inner, s.muted, page_.subtitle, 2);
+      y += p.Paragraph(Font::kRegular, kSubtitleEm, ImVec2(x, y), inner, s.muted, page_.subtitle, 2);
     }
-    y += p.Px(14.0f);
-    p.list()->AddLine(ImVec2(x, y), ImVec2(x + inner, y), p.Pack(s.border),
-                      std::max(1.0f, p.Px(1.0f)));
-    y += p.Px(12.0f);
-
+    y += p.Px(10.0f);
     // The legend's place at the bottom, the rows between.
     std::vector<Hint> hints = Hints();
     std::vector<std::pair<size_t, size_t>> lines;
@@ -609,7 +686,7 @@ class GameMenu::Panel final : public DialogBase {
     const f32 legend_height = static_cast<f32>(lines.size()) * p.Px(kLegendHeight) +
                               static_cast<f32>(lines.size() - 1) * p.Px(6.0f);
     const f32 rows_top = y;
-    const f32 rows_bottom = height - pad - legend_height - p.Px(14.0f);
+    const f32 rows_bottom = height - pad - legend_height - p.Px(18.0f);
 
     const f32 row_left = x0 + p.Px(kRowInset);
     const f32 row_width = width - p.Px(kRowInset) * 2.0f;
@@ -648,14 +725,13 @@ class GameMenu::Panel final : public DialogBase {
     }
     ImGui::PopClipRect();
 
-    // The legend, each line centered.
+    // The legend under a hairline, from the left.
     f32 legend_y = height - pad - legend_height;
+    p.list()->AddLine(ImVec2(x0 + p.Px(16.0f), legend_y - p.Px(12.0f)),
+                      ImVec2(x0 + width - p.Px(16.0f), legend_y - p.Px(12.0f)), p.Pack(s.border),
+                      std::max(1.0f, p.Px(1.0f)));
     for (const auto& [first, last] : lines) {
-      f32 line_width = 0.0f;
-      for (size_t i = first; i < last; ++i) {
-        line_width += hint_widths[i] + (i > first ? p.Px(kLegendGap) : 0.0f);
-      }
-      f32 hint_x = x + std::max(0.0f, (inner - line_width) * 0.5f);
+      f32 hint_x = x;
       for (size_t i = first; i < last; ++i) {
         DrawHint(p, hints[i], ImVec2(hint_x, legend_y));
         hint_x += hint_widths[i] + p.Px(kLegendGap);
@@ -678,8 +754,14 @@ class GameMenu::Panel final : public DialogBase {
                   text_width, s.muted, row.label);
       return;
     }
+    if (row.kind == GameMenuRow::Kind::kGroup) {
+      // A group's title: small spaced capitals near the bottom of its place.
+      p.Text(Font::kMono, kGroupEm, ImVec2(text_x, max.y - p.LineHeight(kGroupEm) - p.Px(3.0f)), s.dim,
+             row.label, kTracking);
+      return;
+    }
 
-    // The mouse: a click chooses the row; on a choice's arrows it steps, elsewhere it is A.
+    // The mouse: a click chooses the row; on a choice's chevrons it steps, elsewhere it is A.
     ImGui::SetCursorScreenPos(min);
     ImGui::PushID(static_cast<int>(index));
     const bool clicked = ImGui::InvisibleButton("##row", ImVec2(width, height));
@@ -687,33 +769,63 @@ class GameMenu::Panel final : public DialogBase {
     ImGui::PopID();
     const bool selected = static_cast<int>(index) == cursor_;
     const bool editing = selected && editing_;
-    if (selected) {
-      p.Rect(min, max, s.raised, kRowRounding);
-      p.Rect(min, ImVec2(min.x + p.Px(3.0f), max.y), s.accent, 1.5f);
-      if (editing) {
-        p.Border(min, max, s.accent, kRowRounding);
+    const f32 center_y = (min.y + max.y) * 0.5f;
+    const f32 right = max.x - p.Px(kRowPadX);
+
+    if (row.kind == GameMenuRow::Kind::kButton) {
+      // A pill: the main action filled with the accent, the others outlined.
+      const f32 r = height * 0.5f / p.scale();
+      if (row.primary) {
+        p.Rect(min, max, selected ? s.accent : s.accent.Scaled(0.85f), r);
+      } else {
+        p.Rect(min, max, selected ? s.hover : Color::FromRGBA(0, 0, 0, 0), r);
+        p.Border(min, max, selected ? s.accent : s.border.WithAlpha(0.18f), r);
       }
+      const Color ink = row.primary ? s.on_accent : s.text;
+      if (row.primary) {
+        p.Text(Font::kBold, kLabelEm, ImVec2(min.x + p.Px(16.0f), center_y - p.LineHeight(kLabelEm) * 0.5f), ink,
+               row.label);
+        if (!row.hint.empty()) {
+          const f32 w = p.Measure(Font::kSemiBold, kHintEm, row.hint);
+          p.Text(Font::kSemiBold, kHintEm, ImVec2(max.x - p.Px(16.0f) - w, center_y - p.LineHeight(kHintEm) * 0.5f),
+                 ink, row.hint);
+        }
+      } else {
+        const f32 w = p.Measure(Font::kSemiBold, kLabelEm, row.label);
+        p.Text(Font::kSemiBold, kLabelEm, ImVec2((min.x + max.x - w) * 0.5f, center_y - p.LineHeight(kLabelEm) * 0.5f),
+               selected ? s.text : s.muted, row.label);
+      }
+      if (clicked) {
+        cursor_ = static_cast<int>(index);
+        Activate(row);
+      }
+      return;
+    }
+
+    // The cursor's row: outlined with the accent over its tint.
+    if (selected) {
+      p.Rect(min, max, Color::Lerp(s.background.WithAlpha(1.0f), s.accent, 0.14f).WithAlpha(0.92f), kRowRounding);
+      p.Border(min, max, s.accent, kRowRounding);
     } else if (hovered) {
       p.Rect(min, max, s.raised.WithAlpha(0.6f), kRowRounding);
     }
 
     const f32 value_width = ValueWidth(p, row);
-    const f32 label_room = std::max(p.Px(40.0f), text_width - value_width - p.Px(12.0f));
-    const f32 label_y = min.y + p.Px(kRowPadY);
+    const f32 label_room = std::max(p.Px(40.0f), text_width - value_width - p.Px(8.0f));
     const f32 line = p.LineHeight(kLabelEm);
-    const Color label_color =
-        row.kind == GameMenuRow::Kind::kButton && selected ? s.accent : s.text;
-    p.Text(Font::kSemiBold, kLabelEm, ImVec2(text_x, label_y), label_color,
+    const f32 hint_height =
+        row.hint.empty() ? 0.0f : p.Paragraph(Font::kSemiBold, kHintEm, ImVec2(0, 0), label_room, s.muted, row.hint, 2, false);
+    const f32 label_y = center_y - (line + hint_height) * 0.5f;
+    p.Text(Font::kSemiBold, kLabelEm, ImVec2(text_x, label_y), s.text,
            p.Ellipsize(Font::kSemiBold, kLabelEm, row.label, label_room));
     if (!row.hint.empty()) {
-      p.Paragraph(Font::kRegular, kHintEm, ImVec2(text_x, label_y + line + p.Px(2.0f)), text_width,
-                  s.muted, row.hint, 3);
+      p.Paragraph(Font::kSemiBold, kHintEm, ImVec2(text_x, label_y + line), label_room,
+                  row.hint_accent ? Color::Lerp(s.accent, colors::kWhite, 0.3f) : s.dim, row.hint, 2);
     }
 
-    const f32 right = max.x - p.Px(kRowPadX);
-    const f32 center_y = label_y + line * 0.5f;
     f32 left_arrow_end = 0.0f;
     f32 right_arrow_start = 0.0f;
+    f32 leftmost = right;
     switch (row.kind) {
       case GameMenuRow::Kind::kChoice: {
         const i32 count = static_cast<i32>(row.values.size());
@@ -722,36 +834,56 @@ class GameMenu::Panel final : public DialogBase {
             count == 0 ? std::string_view() : row.values[static_cast<size_t>(current)];
         const f32 arrow = p.Px(kArrow);
         const f32 gap = p.Px(kArrowGap);
-        const f32 value_x = right - arrow - gap - p.Measure(Font::kSemiBold, kLabelEm, value);
-        const f32 left_x = value_x - gap - arrow;
-        // ‹ value ›, each arrow dim at its end of the list; the accent's while it is being changed.
-        const Color active = editing ? s.accent : selected ? s.text : s.muted;
-        Triangle(p, ImVec2(left_x, center_y), arrow, false, current > 0 ? active : s.dim);
-        p.Text(Font::kSemiBold, kLabelEm, ImVec2(value_x, label_y), editing ? s.accent : s.text,
-               value);
-        Triangle(p, ImVec2(right - arrow, center_y), arrow, true,
-                 current < count - 1 ? active : s.dim);
+        const f32 value_w = p.Measure(Font::kBold, kValueEm, value);
+        const f32 value_right = right - arrow - gap;
+        f32 value_left = value_right - value_w;
+        const Color chevron = editing || selected ? s.accent : s.dim;
+        if (editing) {
+          // The value held by A: in an accent pill.
+          const ImVec2 pill_min(value_left - p.Px(10.0f), center_y - p.Px(12.0f));
+          const ImVec2 pill_max(value_right + p.Px(6.0f), center_y + p.Px(12.0f));
+          p.Rect(pill_min, pill_max, s.accent, 12.0f);
+          value_left = pill_min.x;
+        }
+        p.Text(Font::kBold, kValueEm, ImVec2(value_right - value_w, center_y - p.LineHeight(kValueEm) * 0.5f),
+               editing ? s.on_accent : s.text, value);
+        f32 left_edge = value_left;
+        if (row.picture) {
+          if (ImTextureData* texture = Picture(row.picture())) {
+            const ImVec2 pic_min(value_left - p.Px(8.0f + kPictureWidth), center_y - p.Px(kPictureHeight) * 0.5f);
+            const ImVec2 pic_max(pic_min.x + p.Px(kPictureWidth), pic_min.y + p.Px(kPictureHeight));
+            p.list()->AddImageRounded(texture->GetTexRef(), pic_min, pic_max, ImVec2(0, 0), ImVec2(1, 1),
+                                      p.Pack(colors::kWhite), p.Px(3.0f));
+            p.Border(pic_min, pic_max, colors::kWhite.WithAlpha(0.35f), 3.0f);
+            left_edge = pic_min.x;
+          }
+        }
+        const f32 left_x = left_edge - gap * 0.6f - arrow;
+        Chevron(p, ImVec2(left_x, center_y), arrow, false, current > 0 ? chevron : s.dim.WithAlpha(0.4f));
+        Chevron(p, ImVec2(right - arrow, center_y), arrow, true, current < count - 1 ? chevron : s.dim.WithAlpha(0.4f));
         left_arrow_end = left_x + arrow + gap * 0.5f;
         right_arrow_start = right - arrow - gap * 0.5f;
+        leftmost = left_x;
         break;
       }
       case GameMenuRow::Kind::kSwitch: {
         const bool on = row.get && row.get() != 0;
         const ImVec2 track_min(right - p.Px(kSwitchWidth), center_y - p.Px(kSwitchHeight) * 0.5f);
         const ImVec2 track_max(right, center_y + p.Px(kSwitchHeight) * 0.5f);
-        p.Rect(track_min, track_max, on ? s.accent : s.hover, kSwitchHeight * 0.5f);
-        const f32 knob = p.Px(kSwitchHeight - 6.0f);
-        const f32 knob_x = on ? track_max.x - p.Px(3.0f) - knob : track_min.x + p.Px(3.0f);
+        p.Rect(track_min, track_max, on ? s.accent : colors::kWhite.WithAlpha(0.12f), kSwitchHeight * 0.5f);
+        const f32 knob = p.Px(kSwitchHeight - 5.0f);
+        const f32 knob_x = on ? track_max.x - p.Px(2.5f) - knob : track_min.x + p.Px(2.5f);
         p.list()->AddCircleFilled(ImVec2(knob_x + knob * 0.5f, center_y), knob * 0.5f,
                                   p.Pack(on ? s.on_accent : s.text));
+        leftmost = track_min.x;
         break;
       }
-      case GameMenuRow::Kind::kButton:
-        Triangle(p, ImVec2(right - p.Px(kArrow), center_y), p.Px(kArrow), true,
-                 selected ? s.accent : s.muted);
-        break;
       default:
         break;
+    }
+    // A value other than the default: the accent's dot before it.
+    if (row.default_index >= 0 && row.get && row.get() != row.default_index) {
+      p.list()->AddCircleFilled(ImVec2(leftmost - p.Px(10.0f), center_y), p.Px(2.5f), p.Pack(s.accent));
     }
 
     if (clicked) {
@@ -770,48 +902,48 @@ class GameMenu::Panel final : public DialogBase {
     }
   }
 
-  // A small triangle pointing left or right, its box `size` wide, centered on `center.y`.
-  static void Triangle(const Painter& p, ImVec2 left_middle, f32 size, bool right, Color color) {
-    const f32 half = size * 0.55f;
+  // A chevron ‹ or ›, `size` wide, centered on `left_middle.y`.
+  static void Chevron(const Painter& p, ImVec2 left_middle, f32 size, bool right, Color color) {
+    const f32 half = size;
     const ImU32 packed = p.Pack(color);
-    if (right) {
-      p.list()->AddTriangleFilled(ImVec2(left_middle.x, left_middle.y - half),
-                                  ImVec2(left_middle.x + size, left_middle.y),
-                                  ImVec2(left_middle.x, left_middle.y + half), packed);
-    } else {
-      p.list()->AddTriangleFilled(ImVec2(left_middle.x + size, left_middle.y - half),
-                                  ImVec2(left_middle.x, left_middle.y),
-                                  ImVec2(left_middle.x + size, left_middle.y + half), packed);
-    }
+    const f32 thick = std::max(1.0f, p.Px(1.8f));
+    const ImVec2 a = right ? ImVec2(left_middle.x, left_middle.y - half) : ImVec2(left_middle.x + size, left_middle.y - half);
+    const ImVec2 b = right ? ImVec2(left_middle.x + size, left_middle.y) : ImVec2(left_middle.x, left_middle.y);
+    const ImVec2 c = right ? ImVec2(left_middle.x, left_middle.y + half) : ImVec2(left_middle.x + size, left_middle.y + half);
+    const ImVec2 points[] = {a, b, c};
+    p.list()->AddPolyline(points, 3, packed, ImDrawFlags_None, thick);
   }
 
   // --- The legend: the D-pad moves, A changes, B closes; while a choice is held, the D-pad
   // changes it and A lets it go.
 
   struct Hint {
-    enum class Icon : u8 { kUpDown, kDisc };
+    enum class Icon : u8 { kDpad, kUpDown, kLeftRight, kDisc };
     Icon icon;
     const char* letter;
     Color color;
     const char* label;
   };
 
-  std::vector<Hint> Hints() const {
+  std::vector<Hint> Hints() {
     if (editing_) {
-      return {{Hint::Icon::kUpDown, nullptr, Color{}, texts_.change},
+      return {{Hint::Icon::kDpad, nullptr, Color{}, texts_.move},
+              {Hint::Icon::kUpDown, nullptr, Color{}, texts_.change},
               {Hint::Icon::kDisc, "A", kGreen, texts_.done}};
     }
-    return {{Hint::Icon::kUpDown, nullptr, Color{}, texts_.move},
-            {Hint::Icon::kDisc, "A", kGreen, texts_.change},
-            {Hint::Icon::kDisc, "B", kRed, texts_.close}};
+    std::vector<Hint> hints = {{Hint::Icon::kDpad, nullptr, Color{}, texts_.move},
+                               {Hint::Icon::kLeftRight, nullptr, Color{}, texts_.change}};
+    if (cursor_ >= 0 && page_.rows[static_cast<size_t>(cursor_)].default_index >= 0) {
+      hints.push_back({Hint::Icon::kDisc, "X", kBlue, texts_.reset});
+    }
+    hints.push_back({Hint::Icon::kDisc, "B", kRed, texts_.close});
+    return hints;
   }
 
-  static f32 IconWidth(const Painter& p, const Hint& hint) {
-    return hint.icon == Hint::Icon::kDisc ? p.Px(kLegendHeight) : p.Px(kLegendHeight + 8.0f);
-  }
+  static f32 IconWidth(const Painter& p, const Hint&) { return p.Px(kLegendHeight); }
 
   static f32 HintWidth(const Painter& p, const Hint& hint) {
-    return IconWidth(p, hint) + p.Px(7.0f) + p.Measure(Font::kRegular, kLegendEm, hint.label);
+    return IconWidth(p, hint) + p.Px(6.0f) + p.Measure(Font::kSemiBold, kLegendEm, hint.label);
   }
 
   static void LayLegend(const Painter& p, const std::vector<Hint>& hints, f32 room,
@@ -836,30 +968,38 @@ class GameMenu::Panel final : public DialogBase {
     const DialogStyle& s = p.style();
     const f32 height = p.Px(kLegendHeight);
     const f32 icon = IconWidth(p, hint);
+    const Color outline = colors::kWhite.WithAlpha(0.6f);
+    const ImVec2 center(pos.x + icon * 0.5f, pos.y + height * 0.5f);
+    const f32 u = p.Px(1.0f);
+    const ImU32 ink = p.Pack(s.text);
+    const f32 thick = std::max(1.0f, 1.4f * u);
     if (hint.icon == Hint::Icon::kDisc) {
-      const ImVec2 center(pos.x + height * 0.5f, pos.y + height * 0.5f);
-      p.list()->AddCircleFilled(center, height * 0.5f, p.Pack(hint.color));
-      constexpr f32 kLetterEm = kLegendEm + 0.5f;
-      const f32 letter_width = p.Measure(Font::kCondensedBold, kLetterEm, hint.letter);
-      p.Text(Font::kCondensedBold, kLetterEm,
-             ImVec2(center.x - letter_width * 0.5f, center.y - p.LineHeight(kLetterEm) * 0.5f),
-             colors::kWhite, hint.letter);
+      // An outlined disc with the button's letter in its color.
+      p.list()->AddCircle(center, height * 0.5f - u, p.Pack(outline), 0, std::max(1.0f, 1.2f * u));
+      const f32 letter_width = p.Measure(Font::kBold, kLegendEm, hint.letter);
+      p.Text(Font::kBold, kLegendEm, ImVec2(center.x - letter_width * 0.5f, center.y - p.LineHeight(kLegendEm) * 0.5f),
+             hint.color, hint.letter);
     } else {
-      // A pill with an arrow up and an arrow down: the D-pad (or the stick, or the arrows).
-      p.Rect(pos, ImVec2(pos.x + icon, pos.y + height), s.hover, kLegendHeight * 0.5f);
-      const f32 u = p.Px(1.0f);
-      const f32 cx = pos.x + icon * 0.5f;
-      const f32 cy = pos.y + height * 0.5f;
-      const ImU32 ink = p.Pack(s.text);
-      p.list()->AddTriangleFilled(ImVec2(cx - 4.5f * u, cy - 1.5f * u), ImVec2(cx, cy - 7.0f * u),
-                                  ImVec2(cx + 4.5f * u, cy - 1.5f * u), ink);
-      p.list()->AddTriangleFilled(ImVec2(cx - 4.5f * u, cy + 1.5f * u),
-                                  ImVec2(cx + 4.5f * u, cy + 1.5f * u), ImVec2(cx, cy + 7.0f * u),
-                                  ink);
+      // A key: a rounded box with the D-pad's cross, or arrows up and down, or left and right.
+      p.Border(ImVec2(pos.x + u, pos.y + u), ImVec2(pos.x + icon - u, pos.y + height - u), outline, 5.0f);
+      if (hint.icon == Hint::Icon::kDpad) {
+        p.list()->AddLine(ImVec2(center.x - 4.5f * u, center.y), ImVec2(center.x + 4.5f * u, center.y), ink, thick);
+        p.list()->AddLine(ImVec2(center.x, center.y - 4.5f * u), ImVec2(center.x, center.y + 4.5f * u), ink, thick);
+      } else if (hint.icon == Hint::Icon::kUpDown) {
+        p.list()->AddTriangleFilled(ImVec2(center.x - 3.5f * u, center.y - 1.5f * u), ImVec2(center.x, center.y - 6.0f * u),
+                                    ImVec2(center.x + 3.5f * u, center.y - 1.5f * u), ink);
+        p.list()->AddTriangleFilled(ImVec2(center.x - 3.5f * u, center.y + 1.5f * u),
+                                    ImVec2(center.x + 3.5f * u, center.y + 1.5f * u), ImVec2(center.x, center.y + 6.0f * u),
+                                    ink);
+      } else {
+        p.list()->AddLine(ImVec2(center.x - 5.5f * u, center.y), ImVec2(center.x + 5.5f * u, center.y), ink, thick);
+        Chevron(p, ImVec2(center.x - 5.5f * u, center.y), 3.0f * u, false, s.text);
+        Chevron(p, ImVec2(center.x + 2.5f * u, center.y), 3.0f * u, true, s.text);
+      }
     }
-    p.Text(Font::kRegular, kLegendEm,
-           ImVec2(pos.x + icon + p.Px(7.0f), pos.y + (height - p.LineHeight(kLegendEm)) * 0.5f),
-           s.muted, hint.label);
+    p.Text(Font::kSemiBold, kLegendEm,
+           ImVec2(pos.x + icon + p.Px(6.0f), pos.y + (height - p.LineHeight(kLegendEm)) * 0.5f), s.text,
+           hint.label);
   }
 
   GameMenu& owner_;
@@ -877,6 +1017,8 @@ class GameMenu::Panel final : public DialogBase {
   u32 held_before_ = 0;
   u32 armed_ = 0;
   std::array<Clock::time_point, kNavBits> repeat_at_{};
+  /** The rows' pictures read while the panel shows (Picture), by path. */
+  std::map<std::string, std::unique_ptr<ImTextureData>> pictures_;
 };
 
 // --- GameMenu.
@@ -945,6 +1087,9 @@ u32 GameMenu::NavBits(const rex::hid::PadState& state, u16 menu_button) {
   if (buttons & rex::hid::kPadA) {
     bits |= kNavAccept;
   }
+  if (buttons & rex::hid::kPadX) {
+    bits |= kNavReset;
+  }
   if (buttons & (rex::hid::kPadB | rex::hid::kPadStart | menu_button)) {
     bits |= kNavClose;
   }
@@ -990,6 +1135,14 @@ HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, boo
       if (config_->condition && !config_->condition()) {
         return {};
       }
+      if (config_->hold_seconds <= 0.0f) {
+        // Opened by the press itself (a screen where the title has no use for the button): taken, and what is
+        // held then is not new to the panel.
+        open_ = true;
+        nav_pressed_ = 0;
+        ui_.PostTask([this] { OpenPanel(); });
+        return true;
+      }
       hold.phase = Phase::kHolding;
       hold.since = now;
       hold.reads = 0;
@@ -1033,6 +1186,11 @@ HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, boo
     }
   }
   return {};
+}
+
+std::string GameMenu::CardLabel() const {
+  std::lock_guard lock(mutex_);
+  return config_ ? config_->card_label : std::string();
 }
 
 f32 GameMenu::HoldProgress(f32& hold_seconds, u16& button, bool& hint) const {

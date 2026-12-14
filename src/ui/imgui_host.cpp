@@ -379,9 +379,12 @@ void ImGuiHost::AddDialogFonts() {
     const char* name;
   };
   const std::array<Source, static_cast<size_t>(DialogFont::kCount)> sources = {{
-      {fonts::kBarlowRegular, fonts::kBarlowRegularSize, "Barlow Regular"},
-      {fonts::kBarlowSemiBold, fonts::kBarlowSemiBoldSize, "Barlow SemiBold"},
+      {fonts::kManropeRegular, fonts::kManropeRegularSize, "Manrope Regular"},
+      {fonts::kManropeSemiBold, fonts::kManropeSemiBoldSize, "Manrope SemiBold"},
       {fonts::kBarlowCondensedBold, fonts::kBarlowCondensedBoldSize, "Barlow Condensed Bold"},
+      {fonts::kManropeBold, fonts::kManropeBoldSize, "Manrope Bold"},
+      {fonts::kUnboundedExtraBold, fonts::kUnboundedExtraBoldSize, "Unbounded ExtraBold"},
+      {fonts::kJetBrainsMonoMedium, fonts::kJetBrainsMonoMediumSize, "JetBrains Mono Medium"},
   }};
   for (size_t i = 0; i < sources.size(); ++i) {
     ImFontConfig config;
@@ -392,7 +395,7 @@ void ImGuiHost::AddDialogFonts() {
         io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(sources[i].data),
                                        static_cast<int>(sources[i].size), 16.0f, &config);
     if (dialog_fonts_[i] && !japanese_font_.empty()) {
-      // The glyphs Barlow lacks (Japanese, and the kanji Chinese shares) come from MS Gothic.
+      // The glyphs the fonts lack (Japanese, and the kanji Chinese shares) come from MS Gothic.
       ImFontConfig merge;
       merge.MergeMode = true;
       merge.FontDataOwnedByAtlas = false;

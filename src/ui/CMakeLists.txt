@@ -28,10 +28,12 @@ add_library(
   video_mode.cpp
   window_settings.cpp
 )
-# The fonts of the SDK's dialogs on this branch (resources/fonts: Barlow, SIL Open Font License 1.1),
+# The fonts of the SDK's dialogs on this branch (resources/fonts: GXNova's Manrope, Unbounded and JetBrains Mono, and
+# Barlow Condensed; SIL Open Font License 1.1),
 # embedded as byte arrays (ui/ui_fonts.h). The file is rewritten only when a font changes.
-set(REXUI_FONTS "kBarlowRegular:Barlow-Regular.ttf" "kBarlowSemiBold:Barlow-SemiBold.ttf"
-                "kBarlowCondensedBold:BarlowCondensed-Bold.ttf"
+set(REXUI_FONTS "kManropeRegular:Manrope-Regular.ttf" "kManropeSemiBold:Manrope-SemiBold.ttf"
+                "kBarlowCondensedBold:BarlowCondensed-Bold.ttf" "kManropeBold:Manrope-Bold.ttf"
+                "kUnboundedExtraBold:Unbounded-ExtraBold.ttf" "kJetBrainsMonoMedium:JetBrainsMono-Medium.ttf"
 )
 set(REXUI_FONTS_CPP "${CMAKE_CURRENT_BINARY_DIR}/ui_fonts_data.cpp")
 # Built with string(APPEND) only: the C++ has semicolons, which a CMake list would split on.

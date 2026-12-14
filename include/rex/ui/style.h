@@ -357,13 +357,18 @@ struct SettingsStyle {
 };
 
 /**
- * The fonts of DialogStyle's dialogs: Barlow (resources/fonts, SIL Open Font License 1.1), with MS
- * Gothic merged for Japanese where Windows has it. IUISystem::GetDialogFont gives them.
+ * The fonts of DialogStyle's dialogs, GXNova's (the games' launcher): Manrope for the text, Unbounded
+ * for titles, JetBrains Mono for labels, and Barlow Condensed where a narrow face is needed
+ * (resources/fonts, SIL Open Font License 1.1), with MS Gothic merged for Japanese where Windows has
+ * it. IUISystem::GetDialogFont gives them.
  */
 enum class DialogFont : u8 {
-  kRegular,
-  kSemiBold,
-  kCondensedBold,
+  kRegular,       /**< Manrope Regular */
+  kSemiBold,      /**< Manrope SemiBold */
+  kCondensedBold, /**< Barlow Condensed Bold */
+  kBold,          /**< Manrope Bold */
+  kTitle,         /**< Unbounded ExtraBold */
+  kMono,          /**< JetBrains Mono Medium */
   kCount,
 };
 
@@ -374,18 +379,20 @@ enum class DialogFont : u8 {
  * height. Colors at full opacity: the dialogs fade them.
  */
 struct DialogStyle {
-  Color background = Color::FromRGBA(0.082f, 0.102f, 0.129f, 0.97f); /**< #151A21 */
-  /** Icon wells, the progress track, buttons (#20262F). */
-  Color raised = Color::FromRGBA(0.125f, 0.149f, 0.184f);
-  /** A button under the mouse (#2E3642). */
-  Color hover = Color::FromRGBA(0.180f, 0.212f, 0.259f);
+  /** GXNova's panels: a dark glass with a warm tint (the launcher's kGlassPanel, #100706 at 0.87). */
+  Color background = Color::FromRGB8(0x100706, 0.87f);
+  /** Icon wells, the progress track, buttons (#1D1D21). */
+  Color raised = Color::FromRGB8(0x1D1D21);
+  /** A button under the mouse (#2A2A30). */
+  Color hover = Color::FromRGB8(0x2A2A30);
   Color border = Color::FromRGBA(1.00f, 1.00f, 1.00f, 0.08f);
-  Color text = Color::FromRGBA(0.914f, 0.925f, 0.945f);      /**< #E9ECF1 */
-  Color muted = Color::FromRGBA(0.639f, 0.675f, 0.725f);     /**< #A3ACB9 */
-  Color dim = Color::FromRGBA(0.486f, 0.525f, 0.584f);       /**< #7C8695 */
-  Color accent = Color::FromRGBA(0.878f, 0.663f, 0.231f);    /**< #E0A93B */
-  Color on_accent = Color::FromRGBA(0.090f, 0.071f, 0.039f); /**< #17120A */
-  Color success = Color::FromRGBA(0.357f, 0.769f, 0.537f);   /**< #5BC489 */
+  Color text = Color::FromRGB8(0xF4EEE8);
+  Color muted = Color::FromRGB8(0xA9A9B2);
+  Color dim = Color::FromRGB8(0x80808A);
+  /** The game's own color: a title sets it (GH Warriors of Rock's #F26B3A, the launcher's palette). */
+  Color accent = Color::FromRGB8(0xF26B3A);
+  Color on_accent = Color::FromRGB8(0x1A0703);
+  Color success = Color::FromRGB8(0x5BC489);
   Color shadow = Color::FromRGBA(0.00f, 0.00f, 0.00f, 0.35f);
   /** Behind a modal dialog. */
   Color dim_background = Color::FromRGBA(0.00f, 0.00f, 0.00f, 0.59f);
