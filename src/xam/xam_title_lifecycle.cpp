@@ -17,6 +17,7 @@ Result<void> XAMTitleLifecycle::AttachTitle(const XAMKernelInterfaces& title) {
   auto state = std::make_unique<XAMState>(title);
   std::lock_guard lock(state_mutex_);
   state->SetInviteGate(invite_gate_);
+  state->SetTitleData(title_data_);
   state_ = std::move(state);
   return {};
 }
@@ -92,6 +93,23 @@ void XAMTitleLifecycle::SetInviteGate(MoveOnlyFunction<bool()> gate) {
   if (state_) {
     state_->SetInviteGate(std::move(shared));
   }
+}
+
+void XAMTitleLifecycle::SetTitleData(std::vector<u8> data) {
+  std::shared_ptr<const std::vector<u8>> block;
+  if (!data.empty()) {
+    block = std::make_shared<const std::vector<u8>>(std::move(data));
+  }
+  std::lock_guard lock(state_mutex_);
+  title_data_ = block;
+  if (state_) {
+    state_->SetTitleData(std::move(block));
+  }
+}
+
+std::vector<IXAMOnline::TitlePeer> XAMTitleLifecycle::GetTitlePeers() {
+  std::lock_guard lock(state_mutex_);
+  return state_ ? state_->GetTitlePeers() : std::vector<TitlePeer>();
 }
 
 }  // namespace rex::xam

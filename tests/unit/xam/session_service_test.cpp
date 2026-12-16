@@ -739,3 +739,96 @@ REX_TEST_CASE("Online play: a friend who joined by an invite is not taken to the
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
   CHECK(friend_.invites == 1);
 }
+
+namespace {
+
+/** Loses one frame in every `every`, as the internet may. */
+class LossyTransport final : public Transport {
+ public:
+  LossyTransport(std::unique_ptr<Transport> inner, u32 every)
+      : inner_(std::move(inner)), every_(every) {}
+  void SendTo(const Endpoint& to, const u8* data, size_t size) override {
+    if (++sent_ % every_ != 0) {
+      inner_->SendTo(to, data, size);
+    }
+  }
+  void Poll(u32 timeout_ms, const Receive& receive) override { inner_->Poll(timeout_ms, receive); }
+
+ private:
+  std::unique_ptr<Transport> inner_;
+  const u32 every_;
+  std::atomic<u32> sent_ = 0;
+};
+
+TitleData::Block MakeBlock(size_t size, u8 seed) {
+  std::vector<u8> bytes(size);
+  for (size_t i = 0; i < size; ++i) {
+    bytes[i] = static_cast<u8>(seed + i * 7 + (i >> 9));
+  }
+  return std::make_shared<const std::vector<u8>>(std::move(bytes));
+}
+
+}  // namespace
+
+REX_TEST_CASE("Online play: each title's data reaches its peers whole", "[xam][online]") {
+  constexpr u64 kHostId = 0x0009000000000301ull;
+  constexpr u64 kFriendId = 0x0009000000000302ull;
+  u16 port = 0;
+  auto host_transport = CreateUdpTransport(0, &port, kLoopback);
+  REQUIRE(host_transport);
+  const Endpoint host_endpoint = Endpoint::Udp(kLoopback, port);
+  auto friend_transport = CreateUdpTransport(0, &port, kLoopback);
+  REQUIRE(friend_transport);
+  VirtualNet host_net(kHostId, kTitle,
+                      std::make_unique<LossyTransport>(std::move(host_transport), 5));
+  VirtualNet friend_net(kFriendId, kTitle,
+                        std::make_unique<LossyTransport>(std::move(friend_transport), 3));
+  SessionService host(host_net, kHostId, "Host", [](u32) {});
+  SessionService friend_(friend_net, kFriendId, "Friend", [](u32) {});
+
+  // Set before and after the other connects; sizes past one window, and not a whole piece.
+  const TitleData::Block first = MakeBlock(40 * TitleData::kPieceSize + 13, 1);
+  const TitleData::Block small = MakeBlock(5, 9);
+  host.SetTitleData(first);
+  host_net.Start({});
+  friend_net.Start(host_endpoint);
+  const auto peer = [](const SessionService& service, u64 xuid) {
+    for (const SessionService::TitlePeer& p : service.GetTitlePeers()) {
+      if (p.xuid == xuid) {
+        return p;
+      }
+    }
+    return SessionService::TitlePeer{};
+  };
+  const auto has = [&](const SessionService& service, u64 xuid, const TitleData::Block& block) {
+    const TitleData::Block data = peer(service, xuid).data;
+    return data && *data == *block;
+  };
+  REQUIRE(WaitFor([&] { return has(friend_, kHostId, first); }, 20000));
+  CHECK(!peer(host, kFriendId).data);
+  friend_.SetTitleData(small);
+  REQUIRE(WaitFor([&] { return has(host, kFriendId, small); }, 10000));
+
+  // Another block takes the first's place; taken back, there is none.
+  const TitleData::Block second = MakeBlock(3 * TitleData::kPieceSize, 77);
+  host.SetTitleData(second);
+  REQUIRE(WaitFor([&] { return has(friend_, kHostId, second); }, 10000));
+
+  // Connected is not playing together: a member of a session is.
+  CHECK(peer(host, kFriendId).connected);
+  CHECK(!peer(host, kFriendId).in_session);
+  SessionInfo info;
+  u64 nonce = 0;
+  host.Create(0x1000, kParty, 0, 8, 0, &info, &nonce);
+  host.JoinLocal(0x1000, {0}, {false});
+  host.JoinRemote(0x1000, {kFriendId}, {false});
+  CHECK(peer(host, kFriendId).in_session);
+  CHECK(host.GetTitlePeers().size() == 1);
+  host.LeaveRemote(0x1000, {kFriendId});
+  CHECK(!peer(host, kFriendId).in_session);
+
+  // Gone: nothing is known of it.
+  friend_net.Stop();
+  CHECK(WaitFor([&] { return !peer(host, kFriendId).data; }, 20000));
+  host_net.Stop();
+}

@@ -22,6 +22,7 @@
 
 #include <rex/types.h>
 
+#include "xam/online/title_data.h"
 #include "xam/online/xnet_types.h"
 
 namespace rex::xam::online {
@@ -251,6 +252,18 @@ class SessionService {
   void SetFriendsChanged(std::function<void()> changed);
   static constexpr auto kFriendsCheckInterval = std::chrono::milliseconds(500);
 
+  /** Sets the host app's block of data for the peers (title_data.h), null for none. */
+  void SetTitleData(TitleData::Block block) { title_data_.Set(std::move(block)); }
+
+  /** A connected peer, or a member of one of this title's sessions that is not this one. */
+  struct TitlePeer {
+    u64 xuid = 0;
+    bool connected = false;
+    bool in_session = false; /**< In a session this title is in: playing with it. */
+    TitleData::Block data;   /**< Its block, null while it has not come. */
+  };
+  std::vector<TitlePeer> GetTitlePeers() const;
+
   /** Decodes an advertisement (tests). */
   static std::vector<AdvertisedSession> DecodeSessions(const u8* data, size_t size, u64 owner);
 
@@ -313,6 +326,8 @@ class SessionService {
   const u64 self_xuid_;
   const std::string self_name_;
   std::function<void(u32)> invite_;
+
+  TitleData title_data_;
 
   mutable std::mutex mutex_;
   std::map<u32, UserValues> users_;

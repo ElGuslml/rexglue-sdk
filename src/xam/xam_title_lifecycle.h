@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include <rex/xam/online.h>
 #include <rex/xam/title_lifecycle.h>
@@ -45,16 +46,20 @@ class XAMTitleLifecycle final : public IXAMTitleLifecycle,
   [[nodiscard]] u32 GetTitleID() const override;
   [[nodiscard]] std::unique_ptr<filesystem::IXDBFTitleData> GetTitleXDBF() const override;
   void SetInviteGate(MoveOnlyFunction<bool()> gate) override;
+  void SetTitleData(std::vector<u8> data) override;
+  [[nodiscard]] std::vector<TitlePeer> GetTitlePeers() override;
 
  private:
   /**
-   * Guards state_ against SetInviteGate, the one call from outside the title's lifecycle: the
+   * Guards state_ against the app's calls (IXAMOnline), from outside the title's lifecycle: the
    * others come in order from the kernel.
    */
   std::mutex state_mutex_;
   std::unique_ptr<XAMState> state_;
   /** The app's invite gate, given to each title's state (empty: at once). */
   std::function<bool()> invite_gate_;
+  /** The app's block of data for the peers, given to each title's state (null: none). */
+  std::shared_ptr<const std::vector<u8>> title_data_;
 };
 
 }  // namespace rex::xam

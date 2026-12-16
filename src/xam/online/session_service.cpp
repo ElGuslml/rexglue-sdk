@@ -95,6 +95,7 @@ SessionService::SessionService(VirtualNet& net, u64 self_xuid, std::string self_
       self_xuid_(self_xuid),
       self_name_(std::move(self_name)),
       invite_(std::move(invite)),
+      title_data_(net),
       answer_target_(std::make_shared<AnswerTarget>()) {
   answer_target_->service = this;
   net_.SetControlHandler(
@@ -188,6 +189,7 @@ void SessionService::TryDeliver() {
 }
 
 void SessionService::Tick() {
+  title_data_.Tick();
   const auto now = std::chrono::steady_clock::now();
   std::function<void()> friends_changed;
   {
@@ -672,6 +674,7 @@ void SessionService::OnControl(u64 peer, const u8* data, size_t size) {
 }
 
 void SessionService::OnPeer(u64 peer, bool connected) {
+  title_data_.OnPeer(peer, connected);
   if (!connected) {
     std::lock_guard lock(mutex_);
     remote_.erase(peer);
@@ -692,6 +695,30 @@ void SessionService::OnPeer(u64 peer, bool connected) {
   if (inviter) {
     net_.SendControl(inviter, kChannel, &request, 1);
   }
+}
+
+std::vector<SessionService::TitlePeer> SessionService::GetTitlePeers() const {
+  std::map<u64, TitlePeer> peers;
+  for (const u64 peer : net_.GetConnectedPeers()) {
+    peers[peer].connected = true;
+  }
+  {
+    std::lock_guard lock(mutex_);
+    for (const auto& [obj, session] : sessions_) {
+      for (const SessionMember& member : session.members) {
+        if (member.xuid != self_xuid_ && member.user_index == 0xFE) {
+          peers[member.xuid].in_session = true;
+        }
+      }
+    }
+  }
+  std::vector<TitlePeer> result;
+  for (auto& [xuid, peer] : peers) {
+    peer.xuid = xuid;
+    peer.data = title_data_.Get(xuid);
+    result.push_back(std::move(peer));
+  }
+  return result;
 }
 
 void SessionService::SetInvitePrompt(InvitePrompt prompt) {

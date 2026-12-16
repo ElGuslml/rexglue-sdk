@@ -27,6 +27,7 @@
 #include <rex/kernel/types/content.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/xam/app_manager.h>
+#include <rex/xam/online.h>
 #include <rex/xam/title_lifecycle.h>
 #include "xam/xam_title.h"
 #include <rex/xam/user_profile.h>
@@ -140,6 +141,10 @@ class XAMState : public rex::NonCopyable {
    * @param gate The test, or an empty function for at once.
    */
   void SetInviteGate(std::function<bool()> gate);
+
+  /** The app's block of data for the peers, and the peers' (IXAMOnline). */
+  void SetTitleData(std::shared_ptr<const std::vector<u8>> data);
+  std::vector<IXAMOnline::TitlePeer> GetTitlePeers();
 
   /**
    * Stops the virtual network: the title ends, and nothing it reaches (the title's objects, the
@@ -288,6 +293,7 @@ class XAMState : public rex::NonCopyable {
   std::mutex online_mutex_;
   bool online_started_ = false;
   std::function<bool()> invite_gate_;
+  std::shared_ptr<const std::vector<u8>> title_data_;
   /**
    * The network outlives its sessions, which unhook from it when destroyed; its thread, which
    * calls them, is stopped before either goes (StopOnline in the destructor).

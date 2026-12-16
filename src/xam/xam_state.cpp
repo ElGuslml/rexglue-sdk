@@ -226,6 +226,7 @@ void XAMState::StartOnlineLocked(const online::Endpoint& hub, online::SteamBridg
         }
       });
   online_sessions_->SetInviteGate(invite_gate_);
+  online_sessions_->SetTitleData(title_data_);
   // The Steam friends and invites, before the network's thread polls the bridge.
   if (steam) {
     steam->Attach(online_net_.get(), online_sessions_.get());
@@ -243,6 +244,25 @@ void XAMState::SetInviteGate(std::function<bool()> gate) {
   if (online_sessions_) {
     online_sessions_->SetInviteGate(std::move(gate));
   }
+}
+
+void XAMState::SetTitleData(std::shared_ptr<const std::vector<u8>> data) {
+  std::lock_guard lock(online_mutex_);
+  title_data_ = data;
+  if (online_sessions_) {
+    online_sessions_->SetTitleData(std::move(data));
+  }
+}
+
+std::vector<IXAMOnline::TitlePeer> XAMState::GetTitlePeers() {
+  std::vector<IXAMOnline::TitlePeer> result;
+  std::lock_guard lock(online_mutex_);
+  if (online_sessions_) {
+    for (online::SessionService::TitlePeer& peer : online_sessions_->GetTitlePeers()) {
+      result.push_back({peer.xuid, peer.connected, peer.in_session, std::move(peer.data)});
+    }
+  }
+  return result;
 }
 
 void XAMState::StopOnline() {
