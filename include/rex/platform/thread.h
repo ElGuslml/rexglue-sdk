@@ -164,6 +164,7 @@ struct ThreadPriority {
   static const i32 kNormal = 0;
   static const i32 kAboveNormal = 1;
   static const i32 kHighest = 2;
+  static const i32 kTimeCritical = 15;  // THREAD_PRIORITY_TIME_CRITICAL
 };
 #else
 /** Thread priority values for Thread::SetPriority. */
@@ -173,6 +174,7 @@ struct ThreadPriority {
   static const i32 kNormal = 16;
   static const i32 kAboveNormal = 24;
   static const i32 kHighest = 32;
+  static const i32 kTimeCritical = 32;
 };
 #endif
 

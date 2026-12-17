@@ -34,6 +34,10 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
   REX_SETTING(bool, scribble_heap, false, "Fill new heap memory with a pattern", kLockedInGame);
   REX_SETTING(bool, ignore_thread_priorities, true, "Ignore guest thread priorities");
   REX_SETTING(bool, ignore_thread_affinities, true, "Ignore guest thread affinities");
+  REX_SETTING(bool, time_critical_threads, true,
+              "A guest thread asking for THREAD_PRIORITY_TIME_CRITICAL gets it on the host, also while "
+              "ignore_thread_priorities is on (XAudio2's processing thread, which the sound device's "
+              "worker waits for each frame)");
   REX_SETTING(bool, ffmpeg_verbose, false, "Log FFmpeg messages for XMA decoding");
   REX_SETTING(u32, terminate_timeout_ms, 2000, "Time Unload waits for guest threads to exit",
               Range{0, 60000});

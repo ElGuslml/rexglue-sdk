@@ -329,6 +329,7 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   std::unique_ptr<kernel::ThreadState> thread_state_;
 
   i32 priority_ = 0;
+  bool host_time_critical_ = false;  // runtime.time_critical_threads raised the host thread
 
   struct SuspendWait;
   /**

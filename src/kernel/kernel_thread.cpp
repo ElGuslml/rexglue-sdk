@@ -928,9 +928,21 @@ void KernelThread::SetPriority(i32 increment) {
   } else {
     target_priority = rex::platform::ThreadPriority::kNormal;
   }
+  // XAPI's SetThreadPriority passes THREAD_PRIORITY_TIME_CRITICAL to the kernel as 16, which the scale above leaves
+  // at normal. XAudio2 creates its processing thread time critical, and the audio worker waits for that thread's
+  // pass (the title's mix inside it) every 5.3 ms frame: at normal priority, on a CPU with few cores, the pass waits
+  // behind the title's other threads and the sound comes late.
+  if (increment >= 0x10 && GetRuntimeSettings().time_critical_threads.Get()) {
+    thread_->SetPriority(rex::platform::ThreadPriority::kTimeCritical);
+    host_time_critical_ = true;
+    return;
+  }
   if (!GetRuntimeSettings().ignore_thread_priorities.Get()) {
     thread_->SetPriority(target_priority);
+  } else if (host_time_critical_) {
+    thread_->SetPriority(rex::platform::ThreadPriority::kNormal);
   }
+  host_time_critical_ = false;
 }
 
 bool KernelThread::SetAffinity(u32 affinity) {
