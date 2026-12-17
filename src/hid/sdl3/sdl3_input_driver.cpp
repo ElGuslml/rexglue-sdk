@@ -66,9 +66,12 @@ constexpr u16 kSupportedButtons = 0xF3FF | kPadGuide;
 
 // --- hid.sdl.gamepad_remap ---
 
-/** The controls gamepad_remap can move: A B X Y LB RB LT RT LS RS Start Back Guide (not the D-pad).
+/**
+ * The controls gamepad_remap can move: A B X Y LB RB LT RT LS RS Start Back Guide, and the D-pad's
+ * four directions (GHWoRRecomp issue #19: a Wii guitar through a raphnet adapter strums on buttons a
+ * mapping file may not put on the D-pad, and the strum is the D-pad in the menus).
  */
-constexpr size_t kRemapControls = 13;
+constexpr size_t kRemapControls = 17;
 
 /** For each control, the physical inputs that press it. */
 using RemapSources = std::array<u64, kRemapControls>;
@@ -86,13 +89,17 @@ constexpr u64 Bit(u32 input) {
 }
 
 /** The controls, in RemapSources order. */
-enum RemapControl : u8 { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide };
+enum RemapControl : u8 {
+  kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide, kDUp, kDDown, kDLeft, kDRight
+};
 constexpr std::array<std::string_view, kRemapControls> kControlNames = {
-    "a", "b", "x", "y", "lb", "rb", "lt", "rt", "ls", "rs", "start", "back", "guide"};
+    "a",  "b",  "x",  "y",     "lb",   "rb",    "lt",   "rt",     "ls",
+    "rs", "start", "back", "guide", "dpup", "dpdown", "dpleft", "dpright"};
 /** The guest's button for each control; the triggers are analog. */
 constexpr std::array<u16, kRemapControls> kControlButtons = {
-    kPadA, kPadB,         kPadX,          kPadY,     kPadLeftShoulder, kPadRightShoulder, 0,
-    0,     kPadLeftThumb, kPadRightThumb, kPadStart, kPadBack,         kPadGuide};
+    kPadA,     kPadB,         kPadX,          kPadY,       kPadLeftShoulder, kPadRightShoulder,
+    0,         0,             kPadLeftThumb,  kPadRightThumb, kPadStart,     kPadBack,
+    kPadGuide, kPadDPadUp,    kPadDPadDown,   kPadDPadLeft, kPadDPadRight};
 
 struct InputName {
   std::string_view name;
@@ -149,6 +156,10 @@ constexpr RemapSources kDefaultSources = {
     Bit(SDL_GAMEPAD_BUTTON_BACK),
     Bit(SDL_GAMEPAD_BUTTON_GUIDE) | Bit(SDL_GAMEPAD_BUTTON_MISC1) |
         Bit(SDL_GAMEPAD_BUTTON_TOUCHPAD),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_UP),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_LEFT),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
 };
 
 std::string_view Trim(std::string_view text) {
@@ -476,6 +487,20 @@ bool IsGameInputRockBandGuitar(SDL_Gamepad* gamepad) {
 }
 
 /**
+ * A Rock Band 4 guitar for PS4 or PS5 SDL reads through its PlayStation drivers (GHWoRRecomp issue
+ * #23: the Mad Catz Stratocaster and PDP Jaguar dongles, the PDP Riffmaster, the CRKD guitars; SDL
+ * 3.4's SDL_hidapi_ps4.c / _ps5.c, from the report's device type). SDL gives it an Xbox 360
+ * guitar's layout (the frets A B Y X LB, the strum on the D-pad, the whammy bar on the right stick's
+ * X from -32768) but its pickup selector as the right stick's Y (Guitar Hero's tilt axis), its tilt
+ * as the accelerometer's X (the report's byte over 255 times g) and as the right shoulder past 0xF0.
+ */
+bool IsPlayStationRockBandGuitar(SDL_Gamepad* gamepad) {
+  const SDL_GamepadType type = SDL_GetGamepadType(gamepad);
+  return SDL_GetJoystickType(SDL_GetGamepadJoystick(gamepad)) == SDL_JOYSTICK_TYPE_GUITAR &&
+         (type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5);
+}
+
+/**
  * A controller SDL reads through GameInput that is not an instrument. With GameInput's raw reports
  * on (for the Xbox One guitars above), SDL's GameInput driver also takes every plain controller
  * GameInput lists unless another of SDL's drivers has it already, and which comes first varies: the
@@ -496,6 +521,13 @@ bool IsGameInputGamepad(SDL_Gamepad* gamepad) {
  * (0xA6) on. A launcher's calibration (gip) still wins.
  */
 constexpr WhammyCalibration kGipGuitarTilt{.axis = kGipTiltSource, .rest = 0x00, .full = 0xD0};
+
+/**
+ * A PlayStation Rock Band guitar's tilt by default: the accelerometer's X (in thousandths of m/s2),
+ * from 0 (the guitar level) to the Xbox One guitar's tilted point, 0xD0 of 255 times g (7998), so
+ * that the right stick's Y is all the way from four fifths of that on. A calibration still wins.
+ */
+constexpr WhammyCalibration kPsGuitarTilt{.axis = kAccelSource, .rest = 0, .full = 7998};
 
 /**
  * Xbox One guitars and drum kits: SDL reads them through GameInput's raw reports (with GameInput's
@@ -818,6 +850,12 @@ struct SDL3InputDriver::State {
     bool gip_guitar = false;
     void* gip_device = nullptr;
     /**
+     * A PS4 or PS5 Rock Band guitar (IsPlayStationRockBandGuitar): its tilt the accelerometer's X,
+     * its pickup selector (the right stick's Y), right shoulder (SDL's tilt) and left trigger left
+     * out.
+     */
+    bool ps_guitar = false;
+    /**
      * A plain controller read through GameInput (IsGameInputGamepad): left out of the devices
      * while another driver reads one of the same USB IDs, the last answer kept for the log.
      */
@@ -960,6 +998,9 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
   if (tilt.axis < 0 && controller.gip_guitar) {
     tilt = kGipGuitarTilt;
   }
+  if (tilt.axis < 0 && controller.ps_guitar) {
+    tilt = kPsGuitarTilt;
+  }
   if (tilt.axis == kGipTiltSource && !controller.gip_device) {
     controller.gip_device = gameinput::OpenDevice(SDL_GetGamepadPath(controller.sdl));
   }
@@ -1041,17 +1082,8 @@ void SDL3InputDriver::State::ApplyRemap(Controller& controller) {
     return value;
   };
 
-  // The D-pad is not remapped.
-  constexpr std::pair<u32, u16> kDPad[] = {{SDL_GAMEPAD_BUTTON_DPAD_UP, kPadDPadUp},
-                                           {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kPadDPadDown},
-                                           {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kPadDPadLeft},
-                                           {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kPadDPadRight}};
+  // Every control, the D-pad's directions too (its own directions by default).
   u16 buttons = 0;
-  for (const auto& [input, button] : kDPad) {
-    if ((controller.physical_buttons & Bit(input)) != 0) {
-      buttons = static_cast<u16>(buttons | button);
-    }
-  }
   for (size_t control = 0; control < kRemapControls; ++control) {
     if (kControlButtons[control] != 0 && pressed(controller.sources[control])) {
       buttons = static_cast<u16>(buttons | kControlButtons[control]);
@@ -1168,7 +1200,19 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
   // button without this driver's GameInput), its right shoulder, pickup selector and lower frets'
   // trigger left out.
   controller.gip_guitar = IsGameInputRockBandGuitar(gamepad);
+  controller.ps_guitar = IsPlayStationRockBandGuitar(gamepad);
   ResolveRemapLocked(controller);
+  if (controller.ps_guitar) {
+    REXHID_INFO(
+        "SDL GamepadAdded: a PS4 / PS5 Rock Band guitar (USB {:04X}:{:04X}): played as an Xbox "
+        "360 guitar, its tilt as the right stick's Y ({}), its pickup selector, right shoulder "
+        "(SDL's tilt) and left trigger left out.",
+        SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad),
+        controller.tilt.axis == kAccelSource && controller.tilt.rest == kPsGuitarTilt.rest &&
+                controller.tilt.full == kPsGuitarTilt.full
+            ? std::string("the accelerometer's X, SDL's reading of its tilt byte")
+            : std::string("hid.sdl.gamepad_tilt_calibration's source"));
+  }
   if (controller.gip_guitar) {
     const std::optional<u8> tilt = gameinput::ReadGuitarTilt(controller.gip_device);
     REXHID_INFO(
@@ -1276,7 +1320,7 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
       break;
     // The triggers go through the remap, as the buttons do.
     case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
-      if (controller->gip_guitar) {
+      if (controller->gip_guitar || controller->ps_guitar) {
         break;  // Its lower frets held, which press their frets too: an Xbox 360 guitar has none.
       }
       controller->physical_triggers[0] = static_cast<u8>(event.gaxis.value >> 7);
@@ -1324,6 +1368,11 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
     if (!controller->gip_device && controller->tilt.axis == kGipTiltSource) {
       controller->state.thumb_ry = event.gbutton.down ? 32767 : 0;
     }
+    return;
+  }
+  // A PlayStation Rock Band guitar's right shoulder is SDL's tilt past 0xF0: the tilt comes from
+  // the accelerometer's X instead.
+  if (controller->ps_guitar && event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
     return;
   }
   // The controller's own button; the guest's follow from the remap (the standard layout by

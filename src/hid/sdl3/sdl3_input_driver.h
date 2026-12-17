@@ -55,7 +55,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
       "Controller buttons moved to other Xbox 360 controls: sections "
       "'type:control=input,...' joined by ';'. type is SDL's gamepad type (xbox360, "
       "xboxone, ps3, ps4, ps5, switchpro, joyconpair, standard...) or * for any; control "
-      "is a b x y lb rb lt rt ls rs start back guide; input is the controller's south east "
+      "is a b x y lb rb lt rt ls rs start back guide dpup dpdown dpleft dpright; input is the controller's south east "
       "west north lb rb lt rt ls rs start back guide dpup dpdown dpleft dpright misc1-6 "
       "paddle1-4 touchpad, alternatives joined by '|', none to take the control off. Empty: "
       "the standard layout. Example: 'ps5:a=east,b=south'");

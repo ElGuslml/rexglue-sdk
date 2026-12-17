@@ -370,6 +370,45 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_remap moves buttons to other
   context.RunPosted();
 }
 
+REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_remap moves the D-pad's directions",
+                     "[hid][sdl3]") {
+  // A Wii guitar through a raphnet adapter strums on buttons its mapping may not put on the D-pad
+  // (GHWoRRecomp issue #19): the strum moved there (the sticks' clicks taken off their own controls, as a
+  // launcher's assignment does), and the D-pad's own up taken off.
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  SetRemap("*:dpup=misc1|ls,dpdown=rs,ls=,rs=");
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  {
+    VirtualPad pad(*driver, context);
+    const auto buttons = [&] {
+      auto state = driver->GetDeviceState(pad.id);
+      REQUIRE(state.has_value());
+      return state->buttons;
+    };
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK, true));
+    CHECK(buttons() == rex::hid::kPadDPadUp);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK, false));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_RIGHT_STICK, true));
+    CHECK(buttons() == rex::hid::kPadDPadDown);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_RIGHT_STICK, false));
+    // The D-pad's up is on other buttons now; its right is still its own (not its left: held soon
+    // after the connection, it is a PlayStation 2 guitar adapter's stuck left).
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_UP, true));
+    CHECK(buttons() == 0);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_UP, false));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true));
+    CHECK(buttons() == rex::hid::kPadDPadRight);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false));
+    CHECK(buttons() == 0);
+  }
+  SetRemap("");
+  driver->Shutdown();
+  context.RunPosted();
+}
+
 REX_TEST_CASE_METHOD(Fixture, "sdl3 hid.sdl.gamepad_remap puts buttons and triggers on each other",
                      "[hid][sdl3]") {
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
