@@ -304,7 +304,7 @@ void UISystem::DetachTitle() {
 }
 
 void UISystem::State::CreateToast() {
-  if (!achievements || !imgui || !overlay_context) {
+  if (!achievements || !imgui || !overlay_context || !owner.GetSettings().achievement_toasts.Get()) {
     return;
   }
   std::lock_guard lock(toast_mutex);
