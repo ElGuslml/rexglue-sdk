@@ -124,6 +124,16 @@ class IAchievementManager : public NonCopyable {
    */
   [[nodiscard]] virtual ScopeGuard RegisterNotificationCallback(AchievementCallback callback) = 0;
 
+  /**
+   * Registers a callback for every new unlock, whether it is notified or not, called once the unlock is saved: for
+   * what follows the unlocks outside the title (a launcher's copy of the unlock file, RecompLauncher's Recomp
+   * Achievements). An unlock already held or of an unknown achievement calls nothing.
+   *
+   * @param callback The function that receives each unlock, on the thread that unlocked it.
+   * @return The guard. Destroying it removes the callback. It does nothing for an empty callback.
+   */
+  [[nodiscard]] virtual ScopeGuard RegisterUnlockCallback(AchievementCallback callback) = 0;
+
   virtual void SetUnlockSavePath(std::filesystem::path path) = 0;
 
   virtual void LoadUnlockState() = 0;

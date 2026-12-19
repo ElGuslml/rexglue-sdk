@@ -145,6 +145,7 @@ rex::xam::AchievementUnlockResult AchievementManager::UnlockAchievement(
 
   REXSYS_INFO("Achievement unlocked: {:08X}", id);
   SaveUnlockState();
+  DispatchCallbacks(unlock_callbacks_, event);
   if (notification == rex::xam::AchievementNotification::kShow) {
     DispatchCallbacks(notification_callbacks_, event);
   }
@@ -176,6 +177,19 @@ ScopeGuard AchievementManager::RegisterNotificationCallback(
   return ScopeGuard([this, handle] {
     std::lock_guard guard(mutex_);
     notification_callbacks_.erase(handle);
+  });
+}
+
+ScopeGuard AchievementManager::RegisterUnlockCallback(rex::xam::AchievementCallback callback) {
+  if (!callback) {
+    return ScopeGuard();
+  }
+  std::lock_guard lock(mutex_);
+  const u64 handle = next_listener_handle_++;
+  unlock_callbacks_.emplace(handle, std::move(callback));
+  return ScopeGuard([this, handle] {
+    std::lock_guard guard(mutex_);
+    unlock_callbacks_.erase(handle);
   });
 }
 

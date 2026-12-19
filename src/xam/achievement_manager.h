@@ -46,6 +46,7 @@ class AchievementManager final : public rex::xam::IAchievementManager {
   std::optional<u64> GetUnlockTime(u32 id) const override;
   [[nodiscard]] ScopeGuard RegisterNotificationCallback(
       rex::xam::AchievementCallback callback) override;
+  [[nodiscard]] ScopeGuard RegisterUnlockCallback(rex::xam::AchievementCallback callback) override;
   void SetUnlockSavePath(std::filesystem::path path) override;
   void LoadUnlockState() override;
   void LoadUnlockStateFrom(const std::filesystem::path& user_root, u32 title_id) override;
@@ -63,6 +64,7 @@ class AchievementManager final : public rex::xam::IAchievementManager {
   std::unordered_map<u32, u64> unlocked_achievements_;
   std::filesystem::path unlock_save_path_;
   std::unordered_map<u64, rex::xam::AchievementCallback> notification_callbacks_;
+  std::unordered_map<u64, rex::xam::AchievementCallback> unlock_callbacks_;
   u64 next_listener_handle_ = 1;
 };
 

@@ -132,6 +132,37 @@ REX_TEST_CASE("achievement notifications follow the unlock request", "[xam][achi
   CHECK(notification_count == 1);
 }
 
+REX_TEST_CASE("every new unlock calls the unlock callbacks once it is saved", "[xam][achievements]") {
+  rex::test::TempFolder temp("rex_achievement_unlock_cb_");
+  const auto save_path = temp.path / "12345678.toml";
+  rex::xam::AchievementManager manager;
+  REQUIRE(manager.RegisterAchievement(BuildAchievement(1, "One")).has_value());
+  REQUIRE(manager.RegisterAchievement(BuildAchievement(2, "Two")).has_value());
+  manager.SetUnlockSavePath(save_path);
+
+  std::vector<u32> unlocked;
+  bool saved_first = true;
+  auto unlock_listener = manager.RegisterUnlockCallback([&](const rex::xam::AchievementEvent& event) {
+    unlocked.push_back(event.achievement.id);
+    saved_first = saved_first && std::filesystem::exists(save_path);
+  });
+
+  CHECK(manager.UnlockAchievement(1) == rex::xam::AchievementUnlockResult::kUnlocked);
+  CHECK(manager.UnlockAchievement(1, rex::xam::AchievementNotification::kShow) ==
+        rex::xam::AchievementUnlockResult::kAlreadyUnlocked);
+  CHECK(manager.UnlockAchievement(3) == rex::xam::AchievementUnlockResult::kUnknownAchievement);
+  CHECK(manager.UnlockAchievement(2, rex::xam::AchievementNotification::kShow) ==
+        rex::xam::AchievementUnlockResult::kUnlocked);
+  CHECK(unlocked == std::vector<u32>{1, 2});
+  CHECK(saved_first);
+
+  unlock_listener.Reset();
+  rex::xam::AchievementManager other;
+  REQUIRE(other.RegisterAchievement(BuildAchievement(1, "One")).has_value());
+  CHECK(other.UnlockAchievement(1) == rex::xam::AchievementUnlockResult::kUnlocked);
+  CHECK(unlocked.size() == 2);
+}
+
 REX_TEST_CASE("achievement unlock state persists across manager instances", "[xam][achievements]") {
   rex::test::TempFolder temp("rex_achievement_save_");
   auto save_path = temp.path / "saves" / "12345678.toml";
