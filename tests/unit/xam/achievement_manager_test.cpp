@@ -292,6 +292,19 @@ REX_TEST_CASE("the unlock save is found under names that differ in case",
   CHECK(std::filesystem::exists(found));
 }
 
+REX_TEST_CASE("a callback's guard dropped after its manager does nothing", "[xam][achievements]") {
+  rex::ScopeGuard notification_guard;
+  rex::ScopeGuard unlock_guard;
+  {
+    rex::xam::AchievementManager manager;
+    notification_guard = manager.RegisterNotificationCallback([](const rex::xam::AchievementEvent&) {});
+    unlock_guard = manager.RegisterUnlockCallback([](const rex::xam::AchievementEvent&) {});
+  }
+  notification_guard.Reset();
+  unlock_guard.Reset();
+  SUCCEED();
+}
+
 REX_TEST_CASE("dropping the guard unsubscribes the notification callback", "[xam][achievements]") {
   rex::xam::AchievementManager manager;
   REQUIRE(manager.RegisterAchievement(BuildAchievement(1, "One")).has_value());

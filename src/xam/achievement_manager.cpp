@@ -145,9 +145,9 @@ rex::xam::AchievementUnlockResult AchievementManager::UnlockAchievement(
 
   REXSYS_INFO("Achievement unlocked: {:08X}", id);
   SaveUnlockState();
-  DispatchCallbacks(unlock_callbacks_, event);
+  DispatchCallbacks(&Listeners::unlock, event);
   if (notification == rex::xam::AchievementNotification::kShow) {
-    DispatchCallbacks(notification_callbacks_, event);
+    DispatchCallbacks(&Listeners::notification, event);
   }
   return rex::xam::AchievementUnlockResult::kUnlocked;
 }
@@ -166,31 +166,30 @@ std::optional<u64> AchievementManager::GetUnlockTime(u32 id) const {
   return it->second;
 }
 
-ScopeGuard AchievementManager::RegisterNotificationCallback(
-    rex::xam::AchievementCallback callback) {
+ScopeGuard AchievementManager::RegisterCallback(ListenerMap map,
+                                                rex::xam::AchievementCallback callback) {
   if (!callback) {
     return ScopeGuard();
   }
-  std::lock_guard lock(mutex_);
-  const u64 handle = next_listener_handle_++;
-  notification_callbacks_.emplace(handle, std::move(callback));
-  return ScopeGuard([this, handle] {
-    std::lock_guard guard(mutex_);
-    notification_callbacks_.erase(handle);
+  std::lock_guard lock(listeners_->mutex);
+  const u64 handle = listeners_->next_handle++;
+  ((*listeners_).*map).emplace(handle, std::move(callback));
+  // The listeners by a weak pointer: the guard does nothing once the manager is gone.
+  return ScopeGuard([weak = std::weak_ptr<Listeners>(listeners_), map, handle] {
+    if (const std::shared_ptr<Listeners> listeners = weak.lock()) {
+      std::lock_guard guard(listeners->mutex);
+      ((*listeners).*map).erase(handle);
+    }
   });
 }
 
+ScopeGuard AchievementManager::RegisterNotificationCallback(
+    rex::xam::AchievementCallback callback) {
+  return RegisterCallback(&Listeners::notification, std::move(callback));
+}
+
 ScopeGuard AchievementManager::RegisterUnlockCallback(rex::xam::AchievementCallback callback) {
-  if (!callback) {
-    return ScopeGuard();
-  }
-  std::lock_guard lock(mutex_);
-  const u64 handle = next_listener_handle_++;
-  unlock_callbacks_.emplace(handle, std::move(callback));
-  return ScopeGuard([this, handle] {
-    std::lock_guard guard(mutex_);
-    unlock_callbacks_.erase(handle);
-  });
+  return RegisterCallback(&Listeners::unlock, std::move(callback));
 }
 
 void AchievementManager::SetUnlockSavePath(std::filesystem::path path) {
@@ -289,12 +288,12 @@ void AchievementManager::SaveUnlockState() const {
   }
 }
 
-void AchievementManager::DispatchCallbacks(
-    const std::unordered_map<u64, rex::xam::AchievementCallback>& callbacks,
-    const rex::xam::AchievementEvent& event) const {
+void AchievementManager::DispatchCallbacks(ListenerMap map,
+                                           const rex::xam::AchievementEvent& event) const {
   std::vector<rex::xam::AchievementCallback> snapshot;
   {
-    std::lock_guard lock(mutex_);
+    std::lock_guard lock(listeners_->mutex);
+    const auto& callbacks = (*listeners_).*map;
     snapshot.reserve(callbacks.size());
     for (const auto& [handle, callback] : callbacks) {
       (void)handle;
