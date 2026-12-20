@@ -35,6 +35,9 @@ class SPIRVBuilder : public spv::Builder {
   spv::Id CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id operand1, spv::Id operand2,
                        spv::Id operand3, spv::Id operand4);
 
+  /** Whether CreateNoContraction*Op decorate their results NoContraction (true by default). */
+  bool no_contraction = true;
+
   spv::Id CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id, spv::Id operand);
   spv::Id CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
                                    spv::Id operand2);

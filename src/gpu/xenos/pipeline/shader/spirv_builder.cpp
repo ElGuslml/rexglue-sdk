@@ -42,14 +42,14 @@ spv::Id SPIRVBuilder::CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id ope
 spv::Id SPIRVBuilder::CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id,
                                                  spv::Id operand) {
   spv::Id result = createUnaryOp(op_code, type_id, operand);
-  addDecoration(result, spv::DecorationNoContraction);
+  if (no_contraction) addDecoration(result, spv::DecorationNoContraction);
   return result;
 }
 
 spv::Id SPIRVBuilder::CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
                                                spv::Id operand2) {
   spv::Id result = createBinOp(op_code, type_id, operand1, operand2);
-  addDecoration(result, spv::DecorationNoContraction);
+  if (no_contraction) addDecoration(result, spv::DecorationNoContraction);
   return result;
 }
 

@@ -223,6 +223,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | next-10 | new | new | ui: ui.achievement_toasts (on): false shows no card when the title unlocks an achievement (the list, F7, stays), for a launcher that shows its own: Guitar Hero: Warriors of Rock sets it off when RecompLauncher started it (RecompLauncher toasts every unlock it reads, and both were shown). |
 | next-11 | new | new | build: macOS (clang) compiles the online transports: Winsock's wsa_started_ only on Windows (-Wunused-private-field) |
 | next-12 | new | new | ui: macOS: exclusive fullscreen in the panel's own pixel mode when no size is chosen (not the desktop's scaled mode); the window raised and made key at start |
+| next-13 | new | new | gpu: SPIRVShaderTranslator::SetNoContraction (on by default): off, no NoContraction decorations and the position member Invariant (for NativeXRenderer on Apple GPUs, its D202; from Battlefield 1943 Reborn) |
 
 ## Working on this branch
 

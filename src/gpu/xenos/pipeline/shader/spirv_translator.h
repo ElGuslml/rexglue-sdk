@@ -405,6 +405,18 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetDynamicResolutionScale(bool enabled) { dynamic_resolution_scale_ = enabled; }
 
+  /**
+   * Whether floating point arithmetic carries the NoContraction decoration (true by default: the
+   * console's rounding, no fusing into fused multiply-adds, identical results across shaders). A
+   * host renderer may turn it off where it costs: Apple GPUs (the macOS port), where SPIRV-Cross's
+   * MSL (MoltenVK) writes each such operation as a call to a function that is not inlined and the
+   * GPU spills registers around it, and where Mesa (KosmicKrisp) keeps every one of them unfused.
+   * Off, the position output is also decorated Invariant on its member (MSL's
+   * [[position, invariant]]), so the passes of multipass rendering still place a vertex alike.
+   * Call before translating.
+   */
+  void SetNoContraction(bool on) { no_contraction_ = on; }
+
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
                                              Shader::HostVertexShaderType::kVertex) const override;
@@ -1022,6 +1034,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   f32 shader_resolution_scale_y_;
   /** SetDynamicResolutionScale: the scale read from the system constants instead. */
   bool dynamic_resolution_scale_ = false;
+  bool no_contraction_ = true;  // SetNoContraction
 
   bool is_depth_only_fragment_shader_ = false;
 
