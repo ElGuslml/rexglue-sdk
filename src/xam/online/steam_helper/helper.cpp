@@ -618,7 +618,9 @@ class Helper {
   Options options_;
   Backend::Events events_;
   NativeSocket socket_ = kNoSocket;
-  bool wsa_started_ = false;
+#if defined(_WIN32)
+  bool wsa_started_ = false;  // Winsock only: unused elsewhere, which -Wunused-private-field rejects
+#endif
   sockaddr_in game_{};
   uint8_t buffer_[2048];
 

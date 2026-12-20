@@ -138,7 +138,9 @@ class UdpTransport final : public Transport {
 
  private:
   NativeSocket socket_ = kNoSocket;
-  bool wsa_started_ = false;
+#if REX_PLATFORM_WIN32
+  bool wsa_started_ = false;  // Winsock only: unused elsewhere, which -Wunused-private-field rejects
+#endif
   u8 buffer_[2048];
 };
 
