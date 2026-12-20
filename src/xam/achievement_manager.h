@@ -11,6 +11,7 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -46,6 +47,7 @@ class AchievementManager final : public rex::xam::IAchievementManager {
   std::optional<u64> GetUnlockTime(u32 id) const override;
   [[nodiscard]] ScopeGuard RegisterNotificationCallback(
       rex::xam::AchievementCallback callback) override;
+  [[nodiscard]] ScopeGuard RegisterUnlockCallback(rex::xam::AchievementCallback callback) override;
   void SetUnlockSavePath(std::filesystem::path path) override;
   void LoadUnlockState() override;
   void LoadUnlockStateFrom(const std::filesystem::path& user_root, u32 title_id) override;
@@ -54,16 +56,25 @@ class AchievementManager final : public rex::xam::IAchievementManager {
  private:
   static u64 GetCurrentFileTime();
 
-  void DispatchCallbacks(const std::unordered_map<u64, rex::xam::AchievementCallback>& callbacks,
-                         const rex::xam::AchievementEvent& event) const;
+  // The callbacks, apart from the manager: a guard outlives the manager (a title's XAM state goes
+  // when the title unloads, and an app may drop its guard after that) and then does nothing.
+  struct Listeners {
+    std::mutex mutex;
+    std::unordered_map<u64, rex::xam::AchievementCallback> notification;
+    std::unordered_map<u64, rex::xam::AchievementCallback> unlock;
+    u64 next_handle = 1;
+  };
+  using ListenerMap = std::unordered_map<u64, rex::xam::AchievementCallback> Listeners::*;
+
+  ScopeGuard RegisterCallback(ListenerMap map, rex::xam::AchievementCallback callback);
+  void DispatchCallbacks(ListenerMap map, const rex::xam::AchievementEvent& event) const;
 
   mutable std::mutex mutex_;
   mutable std::mutex save_mutex_;
   std::vector<Achievement> achievements_;
   std::unordered_map<u32, u64> unlocked_achievements_;
   std::filesystem::path unlock_save_path_;
-  std::unordered_map<u64, rex::xam::AchievementCallback> notification_callbacks_;
-  u64 next_listener_handle_ = 1;
+  std::shared_ptr<Listeners> listeners_ = std::make_shared<Listeners>();
 };
 
 }  // namespace rex::xam
