@@ -25,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -44,6 +45,7 @@
 
 #include "hid/input_internal.h"
 #include "hid/sdl3/gameinput_instruments.h"
+#include "hid/sdl3/input_timing.h"
 
 namespace rex::hid::sdl3 {
 
@@ -802,6 +804,8 @@ struct SDL3InputDriver::State {
     PadState state;
     u16 presses = 0;
     i32 xinput_slot = -1;
+    /** Its timing while the poll thread reads it (hid.sdl.poll_rate_hz): logging only. */
+    InputTiming timing;
     /**
      * What the controller itself reports: the SDL_GamepadButton bits held and the two triggers.
      * The guest's buttons and triggers follow from them through sources (ApplyRemap).
@@ -887,6 +891,17 @@ struct SDL3InputDriver::State {
 
   std::atomic<bool> events_up{false};
   std::atomic<bool> gamepad_up{false};
+
+  /**
+   * hid.sdl.poll_rate_hz: a thread that reads the controllers (SDL_UpdateJoysticks, which SDL
+   * allows from any thread) that many times a second, so that each change reaches EventWatch
+   * stamped with the time it was read instead of at the title's next read. timing_on: the
+   * controllers' InputTiming counts.
+   */
+  std::thread poll_thread;
+  std::atomic<bool> poll_running{false};
+  std::atomic<bool> timing_on{false};
+  static void PollLoop(std::shared_ptr<State> state, u32 rate);
 
   /** hid.sdl.gamepad_remap, set by its watch on the writing thread. */
   std::mutex remap_mutex;
@@ -1166,6 +1181,10 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
   Controller controller;
   controller.sdl = gamepad;
   controller.id = PadDeviceID{next_id++};
+  {
+    const char* timing_name = SDL_GetGamepadName(gamepad);
+    controller.timing.SetName(timing_name ? timing_name : "?");
+  }
   controller.xinput_slot = GetXInputSlot(gamepad);
   // The names settings give a pad by (hid.gamepad_device_subtypes): its serial number, else its
   // GUID.
@@ -1272,6 +1291,9 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
   Controller* controller = FindByInstance(event.gaxis.which);
   if (!controller) {
     return;
+  }
+  if (timing_on.load(std::memory_order_relaxed)) {
+    controller->timing.OnAxis(event.gaxis.timestamp);
   }
   PadState& pad = controller->state;
   if (event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX) {
@@ -1382,6 +1404,9 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
   } else {
     controller->physical_buttons &= ~Bit(event.gbutton.button);
   }
+  if (timing_on.load(std::memory_order_relaxed)) {
+    controller->timing.OnButton(event.gbutton.timestamp, event.gbutton.button, event.gbutton.down);
+  }
   ApplyRemap(*controller);
 }
 
@@ -1448,6 +1473,52 @@ void SDL3InputDriver::State::Pump() const {
     return;
   }
   std::ignore = context->RunOnUIThread([] { SDL_PumpEvents(); });
+}
+
+void SDL3InputDriver::State::PollLoop(std::shared_ptr<State> state, u32 rate) {
+  SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+  constexpr u64 kWindowNs = 30'000'000'000ull;
+  const u64 period = 1'000'000'000ull / rate;
+  u64 next = SDL_GetTicksNS();
+  u64 window_start = next;
+  u64 polls = 0, busy = 0, late_sum = 0, late_max = 0;
+  while (state->poll_running.load(std::memory_order_relaxed)) {
+    const u64 start = SDL_GetTicksNS();
+    const u64 late = start > next ? start - next : 0;
+    late_sum += late;
+    late_max = std::max(late_max, late);
+    if (state->gamepad_up.load(std::memory_order_relaxed)) {
+      SDL_UpdateJoysticks();
+    }
+    const u64 end = SDL_GetTicksNS();
+    busy += end - start;
+    ++polls;
+    if (end - window_start >= kWindowNs) {
+      bool any = false;
+      {
+        std::lock_guard<std::mutex> guard(state->mutex);
+        any = !state->controllers.empty();
+      }
+      if (any) {
+        const double seconds = double(end - window_start) / 1e9;
+        REXHID_INFO(
+            "[input timing] the poll thread over {:.0f} s: {} reads ({:.0f} a second of {} asked), woken {:.3f} "
+            "ms late on average (the longest {:.2f} ms), SDL_UpdateJoysticks {:.1f} us a read ({:.2f} % of a "
+            "core)",
+            seconds, polls, double(polls) / seconds, rate, double(late_sum) / double(polls) / 1e6,
+            double(late_max) / 1e6, double(busy) / double(polls) / 1e3,
+            100.0 * double(busy) / double(end - window_start));
+      }
+      window_start = end;
+      polls = busy = late_sum = late_max = 0;
+    }
+    next += period;
+    if (next <= end) {
+      next = end;  // behind (a stall): go on from now, without catching up
+    } else {
+      SDL_DelayNS(next - end);
+    }
+  }
 }
 
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
@@ -1585,6 +1656,16 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
   }
+  const u32 rate = std::min<u32>(poll_rate_hz.Get(), 1000);
+  if (rate > 0 && state_->gamepad_up) {
+    state_->timing_on = true;
+    state_->poll_running = true;
+    state_->poll_thread = std::thread(&State::PollLoop, state_, rate);
+    REXHID_INFO(
+        "SDL: the controllers read {} times a second on a thread of their own (hid.sdl.poll_rate_hz), each "
+        "change timed as it is read; for now measuring only ([input timing] lines every 30 s of use)",
+        rate);
+  }
   return {};
 }
 
@@ -1605,6 +1686,12 @@ void SDL3InputDriver::Shutdown() {
   ignore_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
+  // The poll thread reads through SDL: stopped before SDL's subsystems are.
+  state->poll_running = false;
+  if (state->poll_thread.joinable()) {
+    state->poll_thread.join();
+  }
+  state->timing_on = false;
   const Result<void> ran = state->context->RunOnUIThread([state]() {
     {
       std::lock_guard<std::mutex> guard(state->mutex);
@@ -1708,6 +1795,9 @@ Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id, SongMode mo
   if (!controller) {
     return std::unexpected(NotConnected());
   }
+  if (state_->timing_on.load(std::memory_order_relaxed)) {
+    controller->timing.OnRead(SDL_GetTicksNS(), controller->physical_buttons);
+  }
   if (controller->gip_device) {
     State::PollGipTilt(*controller);
   }
@@ -1803,6 +1893,9 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   State::Controller* controller = state_->FindByID(id);
   if (!controller) {
     return std::unexpected(NotConnected());
+  }
+  if (state_->timing_on.load(std::memory_order_relaxed)) {
+    controller->timing.OnRead(SDL_GetTicksNS(), controller->physical_buttons);
   }
   if (controller->gip_device) {
     State::PollGipTilt(*controller);

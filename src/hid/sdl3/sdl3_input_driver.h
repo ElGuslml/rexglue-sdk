@@ -103,6 +103,15 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
       "guitar's tilt, its GameInput report's byte, 0-255), rest and full its values at rest "
       "and tilted. The right stick's Y, a guitar's tilt, is then that "
       "source, from 0 at rest to 32767 a fifth short of full");
+  REX_SETTING(u32, poll_rate_hz, 0,
+              "Controllers read this many times a second on a thread of their own, apart from the "
+              "title's reads, each change stamped with the time it was read (0: only when the title "
+              "reads them, as SDL's events are pumped then). For now it only measures what reading "
+              "once a frame loses: every 30 s of use the log says, for each controller, how often it "
+              "reports, how long a press waited for the title's next read, the presses and releases "
+              "the title never saw and the switches' bounces, and the thread's own cost. The title's "
+              "input is the same. 1000 at most",
+              Range{0, 1000}, kInitOnly);
   REX_SETTING(
       bool, guitar_whammy_rest, false,
       "A guitar's whammy bar (the right stick's X axis) is at rest, -32768, until the "
