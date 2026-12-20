@@ -128,6 +128,46 @@ SDL_SystemCursor ToSystemCursor(CursorShape shape) {
   return SDL_SYSTEM_CURSOR_DEFAULT;
 }
 
+#if REX_PLATFORM_MAC
+// The mode that maps one to one onto the display's pixels: macOS lists no 1x mode larger than the panel, so the
+// largest 1x mode is its pixel size; of the modes with that many pixels, the densest (2x on a Retina panel: the
+// desktop's sizes in points stay readable) at the highest refresh rate.
+bool GetNativePixelMode(SDL_DisplayID display, SDL_DisplayMode& out) {
+  int count = 0;
+  SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display, &count);
+  if (!modes) {
+    return false;
+  }
+  auto pixels_w = [](const SDL_DisplayMode* m) { return static_cast<i32>(m->w * m->pixel_density + 0.5f); };
+  auto pixels_h = [](const SDL_DisplayMode* m) { return static_cast<i32>(m->h * m->pixel_density + 0.5f); };
+  i32 native_w = 0;
+  i32 native_h = 0;
+  for (int i = 0; i < count; ++i) {
+    const SDL_DisplayMode* m = modes[i];
+    if (m->pixel_density <= 1.0f && i64(m->w) * m->h > i64(native_w) * native_h) {
+      native_w = m->w;
+      native_h = m->h;
+    }
+  }
+  const SDL_DisplayMode* best = nullptr;
+  for (int i = 0; i < count; ++i) {
+    const SDL_DisplayMode* m = modes[i];
+    if (pixels_w(m) != native_w || pixels_h(m) != native_h) {
+      continue;
+    }
+    if (!best || m->pixel_density > best->pixel_density ||
+        (m->pixel_density == best->pixel_density && m->refresh_rate > best->refresh_rate)) {
+      best = m;
+    }
+  }
+  if (best) {
+    out = *best;
+  }
+  SDL_free(modes);
+  return best != nullptr;
+}
+#endif
+
 }  // namespace
 
 struct SDL3UIDriver::State {
@@ -190,6 +230,26 @@ struct SDL3UIDriver::State {
     const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
     i32 width = mode_width;
     i32 height = mode_height;
+#if REX_PLATFORM_MAC
+    // macOS: the desktop mode is often a scaled one ("looks like" 1710x1112 at 2x on a 2560x1664 panel: 3420x2224
+    // pixels drawn, then scaled down by the compositor), so the desktop's size would draw more pixels than the panel
+    // has. Without a size chosen, the panel's own pixels, one to one.
+    if (width <= 0 || height <= 0) {
+      SDL_DisplayMode native = {};
+      if (GetNativePixelMode(display, native)) {
+        if (!SDL_SetWindowFullscreenMode(window, &native)) {
+          REXUI_WARN("SDL_SetWindowFullscreenMode({}x{} at {}x) failed: {}", native.w, native.h,
+                     native.pixel_density, SDL_GetError());
+          return;
+        }
+        REXUI_INFO("Exclusive fullscreen mode {}x{} at {}x ({}x{} pixels, the panel's own) @ {:.3g}Hz on display {}",
+                   native.w, native.h, native.pixel_density, static_cast<i32>(native.w * native.pixel_density),
+                   static_cast<i32>(native.h * native.pixel_density), native.refresh_rate,
+                   static_cast<u32>(display));
+        return;
+      }
+    }
+#endif
     if (width <= 0 || height <= 0) {
       const SDL_DisplayMode* desktop = SDL_GetDesktopDisplayMode(display);
       if (!desktop) {
@@ -519,6 +579,13 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
   CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 #endif
   SDL_ShowWindow(s.window);
+#if REX_PLATFORM_MAC
+  // Started from a terminal (not an .app opened by the Finder), the program is not made the active application:
+  // since macOS 14 SDL no longer forces it (SDL_HINT_MAC_BACKGROUND_APP), and the window opened behind the
+  // terminal's, without the keyboard. A forced raise activates the application and makes the window key.
+  SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "1");
+  SDL_RaiseWindow(s.window);
+#endif
   s.has_focus = (SDL_GetWindowFlags(s.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
   return Ok();
 }

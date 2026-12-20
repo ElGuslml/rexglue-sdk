@@ -222,6 +222,7 @@ Rows from 138 on are new on this branch: what the old changes need from v0.13.1'
 | next-9 | new | new | xam: IAchievementManager::RegisterUnlockCallback, called for every new unlock, notified or not, once it is saved (an unlock already held or of an unknown achievement calls nothing): for what follows the unlocks outside the title. Guitar Hero: Warriors of Rock copies the profile's unlock file where RecompLauncher looks for it (its issue #24), and RecompLauncher's Recomp Achievements bridge needs it. A callback's guard (this one's and RegisterNotificationCallback's) dropped after its manager does nothing: a title's XAM state, the manager with it, goes when the title unloads, before an app's OnShutdown (the guard had erased from freed memory: GH WoR crashed at its exit). Unit tests `[achievements]`. |
 | next-10 | new | new | ui: ui.achievement_toasts (on): false shows no card when the title unlocks an achievement (the list, F7, stays), for a launcher that shows its own: Guitar Hero: Warriors of Rock sets it off when RecompLauncher started it (RecompLauncher toasts every unlock it reads, and both were shown). |
 | next-11 | new | new | build: macOS (clang) compiles the online transports: Winsock's wsa_started_ only on Windows (-Wunused-private-field) |
+| next-12 | new | new | ui: macOS: exclusive fullscreen in the panel's own pixel mode when no size is chosen (not the desktop's scaled mode); the window raised and made key at start |
 
 ## Working on this branch
 
