@@ -76,9 +76,9 @@ REX_TEST_CASE("the audio health log says where a hole is", "[apu]") {
   p.Play(20);
   p.Play(p.Noise(), true, false);  // the mix whole, the device given silence
   p.Play(20);
-  REX_REQUIRE(p.Count("in the title's own mix, its frames there") == 1);
-  REX_REQUIRE(p.Count("no frame came in time") == 1);
-  REX_REQUIRE(p.Count("in what the device was given") == 3);
+  REQUIRE(p.Count("in the title's own mix, its frames there") == 1);
+  REQUIRE(p.Count("no frame came in time") == 1);
+  REQUIRE(p.Count("in what the device was given") == 3);
 }
 
 REX_TEST_CASE("the audio health log finds dips and repeated blocks", "[apu]") {
@@ -86,13 +86,13 @@ REX_TEST_CASE("the audio health log finds dips and repeated blocks", "[apu]") {
   p.Play(20);
   p.Play(p.Noise(0.005f));
   p.Play(20);
-  REX_REQUIRE(p.Count("dip") == 2);  // in the mix and in what the device was given
+  REQUIRE(p.Count("dip") == 2);  // in the mix and in what the device was given
   const Frame again = p.Noise();
   p.Play(again);
   p.Play(p.Noise());
   p.Play(again);
   p.Play(20);
-  REX_REQUIRE(p.Count("the same as one just before it") == 1);
+  REQUIRE(p.Count("the same as one just before it") == 1);
 }
 
 REX_TEST_CASE("the audio health log takes a pause or a quiet passage for no cut", "[apu]") {
@@ -106,16 +106,30 @@ REX_TEST_CASE("the audio health log takes a pause or a quiet passage for no cut"
     p.Play(p.Noise(0.0002f));
   }
   p.Play(20);
-  REX_REQUIRE(p.lines.empty());
+  REQUIRE(p.lines.empty());
 }
 
 REX_TEST_CASE("the audio health log counts every 30 s with sound", "[apu]") {
   Player p;
   p.Play(6000);
-  REX_REQUIRE(p.lines.size() == 1);
-  REX_REQUIRE(p.Count("0 holes with its frames there, 0 for want of a frame, 0 dips, 0 repeated") ==
-              1);
+  REQUIRE(p.lines.size() == 1);
+  REQUIRE(p.Count("0 holes with its frames there, 0 for want of a frame, 0 dips, 0 repeated") == 1);
+  REQUIRE(p.Count(" periods with no frame (0.0 %), at most 0 ms of silence not made up") == 1);
   p.now += std::chrono::seconds(2);  // the title late
   p.Play(5000);
-  REX_REQUIRE(p.Count("the title gave no sound for 2005 ms") == 1);
+  REQUIRE(p.Count("the title gave no sound for 2005 ms") == 1);
+}
+
+REX_TEST_CASE("the audio health log counts a mix that comes too slowly all along", "[apu]") {
+  Player p;
+  for (int i = 0; i < 6000; ++i) {
+    if (i % 3 == 2) {
+      p.health.Mixed(Frame{}, false, 375);  // too close together to be holes
+      p.now += std::chrono::microseconds(5333);
+    } else {
+      p.Play(p.Noise());
+    }
+  }
+  REQUIRE(p.Count("a hole") == 0);
+  REQUIRE(p.Count("periods with no frame (33.3 %), at most 2000 ms of silence not made up") == 1);
 }
