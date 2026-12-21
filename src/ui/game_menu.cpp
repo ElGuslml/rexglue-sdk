@@ -684,13 +684,23 @@ class GameMenu::Panel final : public DialogBase {
     row.set(row.default_index);
   }
 
+  // A choice's value now, cut where it would leave its label less than a third of the row.
+  static std::string ValueText(const Painter& p, GameMenuRow& row, f32 text_width) {
+    if (row.values.empty()) {
+      return {};
+    }
+    f32 room = text_width * 0.66f - p.Px(kArrow + kArrowGap) * 2.0f - p.Px(20.0f);
+    if (row.picture) {
+      room -= p.Px(kPictureWidth + 8.0f);
+    }
+    return p.Ellipsize(Font::kBold, kValueEm, row.values[static_cast<size_t>(ChoiceIndex(row))], room);
+  }
+
   // The width of what a row shows at its right (a choice's chevrons, picture and value, a switch).
-  f32 ValueWidth(const Painter& p, GameMenuRow& row) {
+  f32 ValueWidth(const Painter& p, GameMenuRow& row, f32 text_width) {
     switch (row.kind) {
       case GameMenuRow::Kind::kChoice: {
-        const i32 index = ChoiceIndex(row);
-        const std::string_view value =
-            row.values.empty() ? std::string_view() : row.values[static_cast<size_t>(index)];
+        const std::string value = ValueText(p, row, text_width);
         f32 width = p.Px(kArrow + kArrowGap) * 2.0f + p.Measure(Font::kBold, kValueEm, value) + p.Px(20.0f);
         if (row.picture && Picture(row.picture())) {
           width += p.Px(kPictureWidth + 8.0f);
@@ -759,7 +769,8 @@ class GameMenu::Panel final : public DialogBase {
     const Painter back(owner_.ui_, ImGui::GetBackgroundDrawList(), scale);
     const DialogStyle& s = back.style();
     const f32 width = std::floor(back.Px(kPanelWidth));
-    const f32 x0 = std::floor(io.DisplaySize.x - width * slide);
+    const f32 x0 = std::floor(page_.left ? width * (slide - 1.0f) : io.DisplaySize.x - width * slide);
+    const f32 inner_edge = page_.left ? x0 + width : x0;
     const f32 height = io.DisplaySize.y;
 
     // The game a little dimmed (as the title asks: not at all where the panel changes what it shows);
@@ -770,7 +781,7 @@ class GameMenu::Panel final : public DialogBase {
     }
     back.Shadow(ImVec2(x0, 0), ImVec2(x0 + width, height), 0.0f);
     back.Rect(ImVec2(x0, 0), ImVec2(x0 + width, height), s.background);
-    back.list()->AddLine(ImVec2(x0, 0), ImVec2(x0, height), back.Pack(s.border),
+    back.list()->AddLine(ImVec2(inner_edge, 0), ImVec2(inner_edge, height), back.Pack(s.border),
                          std::max(1.0f, back.Px(1.0f)));
 
     ImGui::SetNextWindowPos(ImVec2(x0, 0), ImGuiCond_Always);
@@ -783,7 +794,7 @@ class GameMenu::Panel final : public DialogBase {
     const Painter p(owner_.ui_, ImGui::GetWindowDrawList(), scale);
     // A click on the game beside the panel closes it.
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && io.MousePos.x >= 0.0f &&
-        io.MousePos.x < x0) {
+        (page_.left ? io.MousePos.x >= x0 + width : io.MousePos.x < x0)) {
       close_ = true;
     }
 
@@ -1092,7 +1103,7 @@ class GameMenu::Panel final : public DialogBase {
       p.Rect(min, max, s.raised.WithAlpha(0.6f), kRowRounding);
     }
 
-    const f32 value_width = ValueWidth(p, row);
+    const f32 value_width = ValueWidth(p, row, text_width);
     const f32 label_room = std::max(p.Px(40.0f), text_width - value_width - p.Px(8.0f));
     const f32 line = p.LineHeight(kLabelEm);
     const f32 hint_height =
@@ -1112,8 +1123,7 @@ class GameMenu::Panel final : public DialogBase {
       case GameMenuRow::Kind::kChoice: {
         const i32 count = static_cast<i32>(row.values.size());
         const i32 current = ChoiceIndex(row);
-        const std::string_view value =
-            count == 0 ? std::string_view() : row.values[static_cast<size_t>(current)];
+        const std::string value = ValueText(p, row, text_width);
         const f32 arrow = p.Px(kArrow);
         const f32 gap = p.Px(kArrowGap);
         const f32 value_w = p.Measure(Font::kBold, kValueEm, value);

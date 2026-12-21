@@ -1445,7 +1445,9 @@ REX_TEST_CASE("the game menu opens when its button is held, and B closes it", "[
   };
   config.build = [&](rex::u32) {
     ++built;
-    return TitledPage();
+    rex::ui::GameMenuPage page = TitledPage();
+    page.left = true;  // the input is the same at either edge
+    return page;
   };
   config.closed = [&] { ++closed; };
   config.hold_seconds = 0.3f;

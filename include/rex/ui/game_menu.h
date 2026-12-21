@@ -89,6 +89,8 @@ struct GameMenuPage {
   std::string title;
   std::string subtitle;
   std::vector<GameMenuRow> rows;
+  /** The panel at the window's left edge, where what its rows change is at the right. */
+  bool left = false;
   /**
    * With sections the menu takes the whole window, and `rows` is not used: the sections at the
    * left, the chosen one's rows in the middle, the chosen row's help at the right. Up and down
