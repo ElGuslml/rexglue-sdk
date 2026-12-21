@@ -911,15 +911,6 @@ struct SDL3InputDriver::State {
   std::atomic<bool> poll_running{false};
   std::atomic<bool> timing_on{false};
   static void PollLoop(std::shared_ptr<State> state, u32 rate);
-  /**
-   * While timing_on: a read of a controller (GetDeviceState, GetDeviceSongState) that waited more
-   * than 5 ms for SDL's events on the UI thread or for the driver's lock, and a poll whose
-   * SDL_UpdateJoysticks took that long, logged at once (the first 50 of each) with their time, so
-   * that a frame that came late can be matched with them.
-   */
-  std::atomic<u32> slow_reads_logged{0};
-  std::atomic<u32> slow_polls_logged{0};
-  void NoteReadWaitsLocked(u64 pump_ns, u64 lock_ns, std::string_view what);
   /** hid.sdl.debounce_ms and min_press_ms in ns, set at Initialize (0: off). */
   u64 debounce_ns = 0;
   u64 min_press_ns = 0;
@@ -1575,23 +1566,13 @@ void SDL3InputDriver::State::Pump() const {
   std::ignore = context->RunOnUIThread([] { SDL_PumpEvents(); });
 }
 
-void SDL3InputDriver::State::NoteReadWaitsLocked(u64 pump_ns, u64 lock_ns, std::string_view what) {
-  constexpr u64 kSlowNs = 5'000'000;
-  if ((pump_ns > kSlowNs || lock_ns > kSlowNs) && slow_reads_logged.fetch_add(1) < 50) {
-    REXHID_WARN(
-        "[input timing] a {} waited {:.1f} ms for SDL's events on the UI thread and {:.1f} ms for the driver's "
-        "lock and the events it applied",
-        what, double(pump_ns) / 1e6, double(lock_ns) / 1e6);
-  }
-}
-
 void SDL3InputDriver::State::PollLoop(std::shared_ptr<State> state, u32 rate) {
   SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
   constexpr u64 kWindowNs = 30'000'000'000ull;
   const u64 period = 1'000'000'000ull / rate;
   u64 next = SDL_GetTicksNS();
   u64 window_start = next;
-  u64 polls = 0, busy = 0, late_sum = 0, late_max = 0, update_max = 0;
+  u64 polls = 0, busy = 0, late_sum = 0, late_max = 0;
   while (state->poll_running.load(std::memory_order_relaxed)) {
     const u64 start = SDL_GetTicksNS();
     const u64 late = start > next ? start - next : 0;
@@ -1602,13 +1583,7 @@ void SDL3InputDriver::State::PollLoop(std::shared_ptr<State> state, u32 rate) {
     }
     const u64 end = SDL_GetTicksNS();
     busy += end - start;
-    update_max = std::max(update_max, end - start);
     ++polls;
-    if (end - start > 5'000'000 && state->slow_polls_logged.fetch_add(1) < 50) {
-      REXHID_WARN("[input timing] SDL_UpdateJoysticks took {:.1f} ms on the poll thread (SDL's joystick lock "
-                  "held meanwhile)",
-                  double(end - start) / 1e6);
-    }
     if (end - window_start >= kWindowNs) {
       bool any = false;
       {
@@ -1619,14 +1594,14 @@ void SDL3InputDriver::State::PollLoop(std::shared_ptr<State> state, u32 rate) {
         const double seconds = double(end - window_start) / 1e9;
         REXHID_INFO(
             "[input timing] the poll thread over {:.0f} s: {} reads ({:.0f} a second of {} asked), woken {:.3f} "
-            "ms late on average (the longest {:.2f} ms), SDL_UpdateJoysticks {:.1f} us a read, the longest "
-            "{:.2f} ms ({:.2f} % of a core)",
+            "ms late on average (the longest {:.2f} ms), SDL_UpdateJoysticks {:.1f} us a read ({:.2f} % of a "
+            "core)",
             seconds, polls, double(polls) / seconds, rate, double(late_sum) / double(polls) / 1e6,
-            double(late_max) / 1e6, double(busy) / double(polls) / 1e3, double(update_max) / 1e6,
+            double(late_max) / 1e6, double(busy) / double(polls) / 1e3,
             100.0 * double(busy) / double(end - window_start));
       }
       window_start = end;
-      polls = busy = late_sum = late_max = update_max = 0;
+      polls = busy = late_sum = late_max = 0;
     }
     next += period;
     if (next <= end) {
@@ -1916,13 +1891,8 @@ Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id, SongMode mo
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  const u64 read_start = SDL_GetTicksNS();
   state_->Pump();
-  const u64 pumped = SDL_GetTicksNS();
   auto guard = state_->DrainAndLock();
-  if (state_->timing_on.load(std::memory_order_relaxed)) {
-    state_->NoteReadWaitsLocked(pumped - read_start, SDL_GetTicksNS() - pumped, "song read");
-  }
   State::Controller* controller = state_->FindByID(id);
   if (!controller) {
     return std::unexpected(NotConnected());
@@ -2020,13 +1990,8 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   if (!state_ || !state_->gamepad_up) {
     return std::unexpected(NotConnected());
   }
-  const u64 read_start = SDL_GetTicksNS();
   state_->Pump();
-  const u64 pumped = SDL_GetTicksNS();
   auto guard = state_->DrainAndLock();
-  if (state_->timing_on.load(std::memory_order_relaxed)) {
-    state_->NoteReadWaitsLocked(pumped - read_start, SDL_GetTicksNS() - pumped, "read");
-  }
   State::Controller* controller = state_->FindByID(id);
   if (!controller) {
     return std::unexpected(NotConnected());
