@@ -17,7 +17,7 @@
 namespace rex::ui {
 
 /**
- * Decodes a PNG to tightly packed R8G8B8A8 pixels.
+ * Decodes a PNG, JPEG, BMP or TGA to tightly packed R8G8B8A8 pixels.
  *
  * @param out_width Receives the width in pixels on success.
  * @param out_height Receives the height in pixels on success.

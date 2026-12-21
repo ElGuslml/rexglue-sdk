@@ -35,6 +35,9 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
               "Users 1-3 with a controller are signed in as guests of the profile (user 0), as on "
               "the console: named after it (\"Name (1)\"), with default settings that are not "
               "saved and no saves of their own");
+  REX_SETTING(std::string, guest_names, "",
+              "Names of the guests (kernel.signin_guests), users 1, 2 and 3, separated by |, as "
+              "profile_name; an empty one keeps \"Name (1)\"");
   REX_SETTING(std::filesystem::path, profile_root, "",
               "The signed-in profile's folder: its saves, its settings in each title and its "
               "achievement unlocks. Empty: the user data folder",

@@ -311,6 +311,9 @@ class UserProfile {
    */
   REX_XAM_API void SetName(std::string_view utf8);
 
+  /** A name as the title takes it: SetName's folding, empty when nothing is left. */
+  REX_XAM_API static std::string TitleName(std::string_view utf8);
+
   /**
    * @return 1, signed in locally, or 2, signed in to Xbox Live (online play).
    */
