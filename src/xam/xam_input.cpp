@@ -25,6 +25,9 @@
 #include "xam/xam_state.h"
 #include "xam/xam_bodies.h"
 
+#include <atomic>
+#include <chrono>
+
 namespace rex {
 namespace xam {
 
@@ -121,7 +124,18 @@ u32 XamInputGetState_entry(u32 user_index, u32 flags, GuestPtrT<X_INPUT_STATE> i
   if (!input || actual_user_index >= rex::hid::IInputSystem::kMaxUsers) {
     return kernel::X_ERROR_DEVICE_NOT_CONNECTED;
   }
+  // Input read apart from the frame rate, step 0 (Guitar Hero: Warriors of Rock's local_docs/181): a
+  // read that takes more than 5 ms holds the title's thread that long, logged with its time (the first
+  // 50), to be matched with a frame that came late.
+  const auto read_start = std::chrono::steady_clock::now();
   auto result = input->GetState(actual_user_index);
+  if (const auto took = std::chrono::steady_clock::now() - read_start; took > std::chrono::milliseconds(5)) {
+    static std::atomic<u32> slow_logged{0};
+    if (slow_logged.fetch_add(1) < 50) {
+      REXXAM_WARN("[input timing] XamInputGetState for user {} took {:.1f} ms", actual_user_index,
+                  std::chrono::duration<double, std::milli>(took).count());
+    }
+  }
   if (!result) {
     return ToInputResult(result.error());
   }
