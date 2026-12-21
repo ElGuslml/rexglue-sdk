@@ -33,10 +33,12 @@ extern "C" {
 
 namespace rex::kernel {
 
-XMADecoder::XMADecoder(kernel::FunctionDispatcher* function_dispatcher, bool raise_priority)
+XMADecoder::XMADecoder(kernel::FunctionDispatcher* function_dispatcher, bool raise_priority,
+                       bool health_log)
     : memory_(function_dispatcher->GetAddressSpace()),
       function_dispatcher_(function_dispatcher),
-      raise_priority_(raise_priority) {}
+      raise_priority_(raise_priority),
+      health_log_(health_log) {}
 
 XMADecoder::~XMADecoder() {
   Shutdown();
@@ -123,10 +125,36 @@ void XMADecoder::WorkerThreadMain(const std::stop_token& stop) {
       resume_fence_.Wait();
     }
 
+    if (health_log_) {
+      LogHealth();
+    }
     if (did_work) {
       continue;
     }
     rex::platform::Wait(work_event_.get(), false);
+  }
+}
+
+void XMADecoder::LogHealth() {
+  const auto now = std::chrono::steady_clock::now();
+  if (health_since_ == std::chrono::steady_clock::time_point{}) {
+    health_since_ = now;
+  }
+  if (now - health_since_ < std::chrono::seconds(30)) {
+    return;
+  }
+  health_since_ = now;
+  const u32 kicks = health_.kicks.exchange(0);
+  const u32 starved = health_.starved.exchange(0);
+  const u32 slow = health_.slow.exchange(0);
+  const u64 spent = health_.spent_us.exchange(0);
+  const u32 longest = health_.longest_us.exchange(0);
+  if (kicks != 0) {
+    REXAPU_INFO(
+        "[audio health] music decoding: {} kicks, {:.2f} ms each, the longest {:.1f} ms, {} over 5 "
+        "ms; {} found "
+        "nothing to decode (a stream's data late, or a sound at its end)",
+        kicks, spent / 1000.0 / kicks, longest / 1000.0, slow, starved);
   }
 }
 
@@ -263,6 +291,9 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
         context.Enable();
       }
     }
+    const auto kick_start = health_log_ ? std::chrono::steady_clock::now()
+                                        : std::chrono::steady_clock::time_point{};
+    const bool kicked = kicked_value != 0;
     // Decode inline, a worker sweep would stall the audio thread 50 to 100ms in kick bursts.
     for (int i = 0; kicked_value && i < 32; ++i, kicked_value >>= 1) {
       if (kicked_value & 1) {
@@ -270,7 +301,23 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
         auto& context = contexts_[context_id];
         if (context.Work()) {
           context.SignalWorkDone();
+          if (health_log_ && context.WasStarved()) {
+            health_.starved.fetch_add(1, std::memory_order_relaxed);
+          }
         }
+      }
+    }
+    if (health_log_ && kicked) {
+      const u32 us = static_cast<u32>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                          std::chrono::steady_clock::now() - kick_start)
+                                          .count());
+      health_.kicks.fetch_add(1, std::memory_order_relaxed);
+      health_.spent_us.fetch_add(us, std::memory_order_relaxed);
+      if (us > 5000) {
+        health_.slow.fetch_add(1, std::memory_order_relaxed);
+      }
+      u32 longest = health_.longest_us.load(std::memory_order_relaxed);
+      while (us > longest && !health_.longest_us.compare_exchange_weak(longest, us)) {
       }
     }
     work_event_->Set();

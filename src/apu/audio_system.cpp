@@ -14,6 +14,7 @@
 #include <rex/string/text.h>
 #include <rex/utility.h>
 
+#include "apu/audio_health.h"
 #include "apu/mix.h"
 
 namespace rex::apu {
@@ -150,6 +151,8 @@ struct AudioSystem::State {
   u64 latency_sum_us = 0;
   u64 latency_count = 0;
   Clock::time_point latency_window = Clock::now();
+  /** apu.health_log, from Start on; null without it. */
+  std::unique_ptr<AudioHealth> health;
 };
 
 rex::apu::AudioSettings::AudioSettings() : SettingOwner("apu") {}
@@ -203,8 +206,11 @@ Result<void> AudioSystem::Submit(rex::apu::AudioStreamID stream, rex::apu::Audio
     return Err(ErrorCategory::kNotFound, "unknown audio stream");
   }
   const auto now = Clock::now();
+  if (state_->health) {
+    state_->health->Submitted(static_cast<u32>(slot.queue.size()), now);
+  }
+  slot.last_submit = now;
   if (settings_.keep_time.Get()) {
-    slot.last_submit = now;
     // Only while the device has as many of the stream's frames to play as it takes at once:
     // dropping one it is about to take would play more silence, owed in turn, and a client barely
     // faster than the device then fell into long silences (the catch-up only as fast as it outran
@@ -287,12 +293,15 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   s.out_samples = 0;
   s.out_pos = 0;
   s.out_channels = 0;
+  s.health = settings_.health_log.Get() ? std::make_unique<AudioHealth>() : nullptr;
 
   s.mix_period = [this](u32 out_channels) {
     State& s = *state_;
     std::array<bool, kMaxStreams> have{};
     std::array<QueuedFrame, kMaxStreams> taken;
     std::array<u32, kMaxStreams> generations{};
+    bool open = false;
+    bool wanted = false;
     {
       std::lock_guard lock(s.mutex);
       const auto now = Clock::now();
@@ -303,7 +312,10 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
           continue;
         }
         generations[i] = slot.generation;
+        open = true;
         if (slot.queue.empty()) {
+          wanted = wanted || (slot.last_submit != Clock::time_point{} &&
+                              now - slot.last_submit < kStreamActive);
           s.underruns.fetch_add(1);
           s.pad = true;
           // keep_time: while the stream submits, this silence is time its sound must make up.
@@ -351,6 +363,10 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       for (u32 k = 0; k < rex::apu::kAudioFrameSamples; ++k) {
         s.planar[k] += taken[i].samples[k];
       }
+    }
+
+    if (s.health && open) {
+      s.health->Mixed(s.planar, !wanted);
     }
 
     const bool muted =
@@ -410,6 +426,9 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
             s.burst_periods.store(periods, std::memory_order_relaxed);
           }
           gaps.given_samples += channels != 0 ? samples.size() / channels : 0;
+          if (s.health) {
+            s.health->Given(samples, channels, Clock::now());
+          }
         });
   };
 
@@ -445,6 +464,11 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
         if (s.wake.wait_until(lock, pulled ? Clock::now() + kDeviceWatch : next,
                               [&] { return s.stop; })) {
           break;
+        }
+      }
+      if (s.health) {
+        for (const std::string& line : s.health->Take(Clock::now())) {
+          REXAPU_INFO("[audio health] {}", line);
         }
       }
       if (pulled) {

@@ -112,6 +112,13 @@ class REX_APU_API AudioSettings final : public SettingOwner {
       "given to the device are compared with the time that passed, and when they fall "
       "behind and stay behind (4 ms or more from one 1.5 s window to the next), as many of "
       "the title's next frames are dropped");
+  REX_SETTING(
+      bool, health_log, false,
+      "Log what the sound does, to find where a cut a player hears comes from: short holes, dips "
+      "and repeated blocks in the title's own mix and in what the device is given, the title or "
+      "the device late, and what the music's (XMA) decoding takes and lacks; the first 80 one by "
+      "one, a count every 30 s with sound. No sound is stored",
+      kInitOnly);
   REX_SETTING(std::string, usb_microphone_1, "",
               "Recording device that answers for the title's USB microphone 1: a device's name as "
               "the system lists it, \"default\" for the system's default recording device, empty "

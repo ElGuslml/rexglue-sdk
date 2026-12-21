@@ -54,7 +54,8 @@ APU::APU(TitleRuntime& runtime, rex::apu::IAudioSystem* audio)
   wait_handles_[kMaxClients] = shutdown_event_.get();
   xma_decoder_ =
       std::make_unique<XMADecoder>(StateOf(runtime).GetFunctionDispatcher(),
-                                   audio != nullptr && audio->GetSettings().thread_priority.Get());
+                                   audio != nullptr && audio->GetSettings().thread_priority.Get(),
+                                   audio != nullptr && audio->GetSettings().health_log.Get());
   resume_event_ = platform::Event::CreateAutoResetEvent(false);
 }
 

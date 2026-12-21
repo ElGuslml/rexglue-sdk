@@ -8,6 +8,7 @@ add_executable(
   thread_wait_state.cpp
   crash_child_runner.cpp
   hid/xam_input_error_test.cpp
+  apu/audio_health_test.cpp
   apu/audio_system_test.cpp
   apu/sdl3_audio_test.cpp
   hid/input_system_test.cpp

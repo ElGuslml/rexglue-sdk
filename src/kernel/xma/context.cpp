@@ -92,6 +92,7 @@ bool XMAContext::Work() {
   XMA_CONTEXT_DATA data(context_ptr);
   const XMA_CONTEXT_DATA initial_data = data;
 
+  starved_.store(false, std::memory_order_relaxed);
   if (!data.output_buffer_valid) {
     return true;
   }
@@ -135,6 +136,7 @@ bool XMAContext::Work() {
                          initial_data.output_buffer_write_offset * kOutputBytesPerBlock ||
                      remaining_subframe_blocks_in_output_buffer_ <= 0;
   data.output_buffer_write_offset = output_rb.GetWriteOffset() / kOutputBytesPerBlock;
+  starved_.store(!wrote && !data.IsAnyInputBufferValid(), std::memory_order_relaxed);
 
   if (output_rb.IsEmpty() && wrote) {
     data.output_buffer_valid = 0;

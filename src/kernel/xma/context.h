@@ -209,6 +209,11 @@ class XMAContext {
 
   int Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr);
   bool Work();
+  /**
+   * Whether the last Work that ran had room for sound and gave none for want of input: a stream
+   * whose next data had not come, or a sound at its end.
+   */
+  bool WasStarved() const { return starved_.load(std::memory_order_relaxed); }
 
   void Enable();
   bool WaitIdle(bool poll);
@@ -297,6 +302,7 @@ class XMAContext {
   std::mutex lock_;
   std::atomic<bool> is_allocated_ = false;
   std::atomic<bool> is_enabled_ = false;
+  std::atomic<bool> starved_ = false;
 
   AVPacket* av_packet_ = nullptr;
   AVCodec* av_codec_ = nullptr;

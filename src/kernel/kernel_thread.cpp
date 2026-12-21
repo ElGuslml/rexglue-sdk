@@ -934,6 +934,12 @@ void KernelThread::SetPriority(i32 increment) {
   // behind the title's other threads and the sound comes late.
   if (increment >= 0x10 && GetRuntimeSettings().time_critical_threads.Get()) {
     thread_->SetPriority(rex::platform::ThreadPriority::kTimeCritical);
+    // The first few: a title makes such threads again and again (XAudio2's voices, FMOD's streams).
+    static std::atomic<u32> logged{0};
+    if (!host_time_critical_ && logged.fetch_add(1, std::memory_order_relaxed) < 4) {
+      REXSYS_INFO("thread {:08X} asked for time-critical priority (XAudio2's): the host's is {} now",
+                   GetHandle(), thread_->GetPriority());
+    }
     host_time_critical_ = true;
     return;
   }

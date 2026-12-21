@@ -12,6 +12,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -39,8 +40,13 @@ struct XMA_CONTEXT_DATA;
  */
 class XMADecoder {
  public:
-  /** @param raise_priority Raises the worker for real time audio (apu.thread_priority). */
-  explicit XMADecoder(FunctionDispatcher* function_dispatcher, bool raise_priority = false);
+  /**
+   * @param raise_priority Raises the worker for real time audio (apu.thread_priority).
+   * @param health_log Counts what the title's kicks take and lack, a line every 30 s
+   * (apu.health_log).
+   */
+  explicit XMADecoder(FunctionDispatcher* function_dispatcher, bool raise_priority = false,
+                      bool health_log = false);
   ~XMADecoder();
 
   GuestAddressSpace* GetAddressSpace() const { return memory_; }
@@ -94,6 +100,9 @@ class XMADecoder {
 
  private:
   void WorkerThreadMain(const std::stop_token& stop);
+  /** health_log: the kicks' count since the last line, once 30 s have passed; the worker logs it.
+   */
+  void LogHealth();
 
   static u32 MMIOReadRegisterThunk(void* context, u32 addr) {
     return static_cast<XMADecoder*>(context)->ReadRegister(addr);
@@ -106,6 +115,18 @@ class XMADecoder {
   GuestAddressSpace* memory_ = nullptr;
   FunctionDispatcher* function_dispatcher_ = nullptr;
   bool raise_priority_ = false;
+
+  /** health_log: the kicks decoded on the title's own threads since the last line. */
+  struct Health {
+    std::atomic<u32> kicks{0};
+    std::atomic<u32> starved{0};
+    std::atomic<u32> slow{0};
+    std::atomic<u64> spent_us{0};
+    std::atomic<u32> longest_us{0};
+  };
+  bool health_log_ = false;
+  Health health_;
+  std::chrono::steady_clock::time_point health_since_{};
 
   std::unique_ptr<rex::platform::Event> work_event_ = nullptr;
   std::unique_ptr<rex::platform::Event> worker_exited_ = nullptr;
