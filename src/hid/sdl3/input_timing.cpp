@@ -10,6 +10,8 @@
 #include <format>
 #include <string>
 
+#include <SDL3/SDL_gamepad.h>
+
 #include <rex/logging/log_category.h>
 
 namespace rex::hid::sdl3 {
@@ -37,6 +39,35 @@ u64 Percentile(const std::array<u32, N>& bins, u64 count, double share, u64 bin_
   return N * bin_ns;
 }
 
+/** A button by SDL's name, with what it is on an Xbox 360 guitar. */
+std::string ButtonName(u32 button) {
+  const char* name = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(button));
+  std::string text = name ? name : std::format("button {}", button);
+  switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return text + " (green)";
+    case SDL_GAMEPAD_BUTTON_EAST: return text + " (red)";
+    case SDL_GAMEPAD_BUTTON_NORTH: return text + " (yellow)";
+    case SDL_GAMEPAD_BUTTON_WEST: return text + " (blue)";
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return text + " (orange)";
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return text + " (strum up)";
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return text + " (strum down)";
+    case SDL_GAMEPAD_BUTTON_BACK: return text + " (Star Power)";
+    default: return text;
+  }
+}
+
+/** "name n, name n" for the buttons counted, or "none". */
+template <size_t N>
+std::string ByButton(const std::array<u32, N>& counts) {
+  std::string text;
+  for (u32 button = 0; button < N; ++button) {
+    if (counts[button] != 0) {
+      text += std::format("{}{} {}", text.empty() ? "" : ", ", ButtonName(button), counts[button]);
+    }
+  }
+  return text.empty() ? std::string("none") : text;
+}
+
 }  // namespace
 
 void InputTiming::Report(u64 time_ns) {
@@ -61,10 +92,17 @@ void InputTiming::OnButton(u64 time_ns, u32 button, bool down) {
   Report(time_ns);
   const u32 bit = 1u << button;
   const bool was_down = (last_edge_down_ & bit) != 0;
-  if (last_edge_ns_[button] != 0 && was_down != down && time_ns >= last_edge_ns_[button] &&
-      time_ns - last_edge_ns_[button] < kBounceNs) {
-    ++bounces_;
-    bounce_min_ns_ = std::min(bounce_min_ns_, time_ns - last_edge_ns_[button]);
+  if (last_edge_ns_[button] != 0 && was_down != down && time_ns >= last_edge_ns_[button]) {
+    const u64 since = time_ns - last_edge_ns_[button];
+    for (size_t i = 0; i < kUndoneNs.size(); ++i) {
+      if (since < kUndoneNs[i]) {
+        ++undone_[i];
+      }
+    }
+    if (since < kUndoneNs.back()) {
+      ++undone_by_[button];
+      undone_min_ns_ = std::min(undone_min_ns_, since);
+    }
   }
   last_edge_ns_[button] = time_ns;
   last_edge_down_ = down ? (last_edge_down_ | bit) : (last_edge_down_ & ~bit);
@@ -78,6 +116,18 @@ void InputTiming::OnButton(u64 time_ns, u32 button, bool down) {
 
 void InputTiming::OnAxis(u64 time_ns) {
   Report(time_ns);
+}
+
+void InputTiming::OnHeldBack(u32 button, bool bounce) {
+  if (button >= kButtons) {
+    return;
+  }
+  if (bounce) {
+    ++debounced_;
+    ++debounced_by_[button];
+  } else {
+    ++held_presses_;
+  }
 }
 
 void InputTiming::OnRead(u64 now_ns, u64 held) {
@@ -113,7 +163,7 @@ void InputTiming::OnRead(u64 now_ns, u64 held) {
   held_at_read_ = held;
   last_read_ns_ = now_ns;
   if (now_ns - window_start_ns_ >= kWindowNs) {
-    if (presses_ != 0 || gap_count_ != 0) {
+    if (presses_ != 0 || gap_count_ != 0 || debounced_ != 0) {
       Log(now_ns);
     }
     Reset(now_ns);
@@ -137,11 +187,16 @@ void InputTiming::Log(u64 now_ns) {
   REXHID_INFO(
       "[input timing] \"{}\" over {:.0f} s: {}; read by the title {} times ({:.0f} a second, the longest gap "
       "{:.1f} ms); {}; {} pressed and let go between two reads (never seen), {} let go and pressed again "
-      "between two reads (the release never seen), {} reads with 2 or more changes; {} bounces (a change undone "
-      "within 5 ms{})",
+      "between two reads (the release never seen), {} reads with 2 or more changes; changes undone within 5 / "
+      "10 / 20 ms: {} / {} / {}{}; held back as bounces (hid.sdl.debounce_ms): {}{}; presses held to "
+      "hid.sdl.min_press_ms: {}",
       name_, seconds, reports, reads_, double(reads_) / seconds, Ms(read_gap_max_ns_), waits, lost_presses_,
-      lost_releases_, busy_reads_, bounces_,
-      bounces_ != 0 ? std::format(", the shortest {:.2f} ms", Ms(bounce_min_ns_)) : std::string());
+      lost_releases_, busy_reads_, undone_[0], undone_[1], undone_[2],
+      undone_[2] != 0 ? std::format(" (the shortest {:.2f} ms; by button: {})", Ms(undone_min_ns_),
+                                    ByButton(undone_by_))
+                      : std::string(),
+      debounced_, debounced_ != 0 ? std::format(" ({})", ByButton(debounced_by_)) : std::string(),
+      held_presses_);
 }
 
 void InputTiming::Reset(u64 now_ns) {
@@ -159,8 +214,12 @@ void InputTiming::Reset(u64 now_ns) {
   lost_presses_ = 0;
   lost_releases_ = 0;
   busy_reads_ = 0;
-  bounces_ = 0;
-  bounce_min_ns_ = ~0ull;
+  undone_ = {};
+  undone_by_ = {};
+  undone_min_ns_ = ~0ull;
+  debounced_by_ = {};
+  debounced_ = 0;
+  held_presses_ = 0;
 }
 
 }  // namespace rex::hid::sdl3

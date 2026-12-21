@@ -112,6 +112,18 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
               "the title never saw and the switches' bounces, and the thread's own cost. The title's "
               "input is the same. 1000 at most",
               Range{0, 1000}, kInitOnly);
+  REX_SETTING(u32, debounce_ms, 0,
+              "A button's change that comes this soon after its last one waits until this time has "
+              "passed, and the button then takes the controller's state: a switch's bounce (a change "
+              "undone in the next report) never reaches the title, and the first change of each "
+              "press and release is not delayed. 0: every change as it comes. Read once a frame a "
+              "bounce is seen only when a read falls inside it; with hid.sdl.poll_rate_hz each one is",
+              Range{0, 30}, kInitOnly);
+  REX_SETTING(u32, min_press_ms, 0,
+              "A press shorter than this is held until this time from its start, so that a title "
+              "reading once a frame sees it (a quick strum pressed and let go between two reads "
+              "was never seen). 0: a press as long as the controller reports it",
+              Range{0, 50}, kInitOnly);
   REX_SETTING(
       bool, guitar_whammy_rest, false,
       "A guitar's whammy bar (the right stick's X axis) is at rest, -32768, until the "

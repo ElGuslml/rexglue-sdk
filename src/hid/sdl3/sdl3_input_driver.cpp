@@ -811,6 +811,15 @@ struct SDL3InputDriver::State {
      * The guest's buttons and triggers follow from them through sources (ApplyRemap).
      */
     u64 physical_buttons = 0;
+    /**
+     * hid.sdl.debounce_ms and min_press_ms: the buttons as the controller reports them
+     * (physical_buttons holds the changes applied), when each button's last change and last press
+     * were applied, and the buttons whose reported change waits (ApplyButtonLocked, SettleLocked).
+     */
+    u64 raw_buttons = 0;
+    std::array<u64, SDL_GAMEPAD_BUTTON_COUNT> changed_at{};
+    std::array<u64, SDL_GAMEPAD_BUTTON_COUNT> pressed_at{};
+    u64 held_back = 0;
     std::array<u8, 2> physical_triggers{};
     RemapSources sources = kDefaultSources;
     /**
@@ -902,6 +911,11 @@ struct SDL3InputDriver::State {
   std::atomic<bool> poll_running{false};
   std::atomic<bool> timing_on{false};
   static void PollLoop(std::shared_ptr<State> state, u32 rate);
+  /** hid.sdl.debounce_ms and min_press_ms in ns, set at Initialize (0: off). */
+  u64 debounce_ns = 0;
+  u64 min_press_ns = 0;
+  bool ApplyButtonLocked(Controller& controller, u32 button, bool down, u64 time_ns);
+  void SettleLocked(u64 now_ns);
 
   /** hid.sdl.gamepad_remap, set by its watch on the writing thread. */
   std::mutex remap_mutex;
@@ -981,7 +995,81 @@ std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
   for (const SDL_Event& event : events) {
     ProcessEventLocked(event);
   }
+  if (debounce_ns != 0 || min_press_ns != 0) {
+    SettleLocked(SDL_GetTicksNS());
+  }
   return guard;
+}
+
+bool SDL3InputDriver::State::ApplyButtonLocked(Controller& controller, u32 button, bool down,
+                                               u64 time_ns) {
+  const u64 bit = Bit(button);
+  if (((controller.physical_buttons & bit) != 0) == down) {
+    controller.held_back &= ~bit;  // back to the state applied: nothing waits
+    return false;
+  }
+  // A change this soon after the button's last one: a switch's bounce, which waits (SettleLocked
+  // applies the controller's state once the time has passed).
+  if (debounce_ns != 0 && controller.changed_at[button] != 0 &&
+      time_ns < controller.changed_at[button] + debounce_ns) {
+    if ((controller.held_back & bit) == 0 && timing_on.load(std::memory_order_relaxed)) {
+      controller.timing.OnHeldBack(button, true);
+    }
+    controller.held_back |= bit;
+    return false;
+  }
+  // A release before the shortest press: held until then, so that a read sees the press.
+  if (!down && min_press_ns != 0 && time_ns < controller.pressed_at[button] + min_press_ns) {
+    if ((controller.held_back & bit) == 0 && timing_on.load(std::memory_order_relaxed)) {
+      controller.timing.OnHeldBack(button, false);
+    }
+    controller.held_back |= bit;
+    return false;
+  }
+  controller.held_back &= ~bit;
+  controller.physical_buttons ^= bit;
+  controller.changed_at[button] = time_ns;
+  if (down) {
+    controller.pressed_at[button] = time_ns;
+  }
+  return true;
+}
+
+void SDL3InputDriver::State::SettleLocked(u64 now_ns) {
+  for (Controller& controller : controllers) {
+    if (controller.held_back == 0) {
+      continue;
+    }
+    bool changed = false;
+    for (u32 button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button) {
+      const u64 bit = Bit(button);
+      if ((controller.held_back & bit) == 0) {
+        continue;
+      }
+      const bool down = (controller.raw_buttons & bit) != 0;
+      if (((controller.physical_buttons & bit) != 0) == down) {
+        controller.held_back &= ~bit;  // the bounce undid itself
+        continue;
+      }
+      u64 ready = controller.changed_at[button] + debounce_ns;
+      if (!down && min_press_ns != 0) {
+        ready = std::max(ready, controller.pressed_at[button] + min_press_ns);
+      }
+      if (now_ns < ready) {
+        continue;
+      }
+      controller.held_back &= ~bit;
+      controller.physical_buttons ^= bit;
+      controller.changed_at[button] = ready;
+      if (down) {
+        controller.pressed_at[button] = ready;
+      }
+      changed = true;
+    }
+    if (changed) {
+      ApplyRemap(controller);
+    }
+  }
 }
 
 void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
@@ -1400,14 +1488,17 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
   // The controller's own button; the guest's follow from the remap (the standard layout by
   // default). Holding two inputs of one control and releasing one keeps it held.
   if (event.gbutton.down) {
-    controller->physical_buttons |= Bit(event.gbutton.button);
+    controller->raw_buttons |= Bit(event.gbutton.button);
   } else {
-    controller->physical_buttons &= ~Bit(event.gbutton.button);
+    controller->raw_buttons &= ~Bit(event.gbutton.button);
   }
   if (timing_on.load(std::memory_order_relaxed)) {
     controller->timing.OnButton(event.gbutton.timestamp, event.gbutton.button, event.gbutton.down);
   }
-  ApplyRemap(*controller);
+  if (ApplyButtonLocked(*controller, event.gbutton.button, event.gbutton.down,
+                        event.gbutton.timestamp)) {
+    ApplyRemap(*controller);
+  }
 }
 
 void SDL3InputDriver::State::PollGipTilt(Controller& controller) {
@@ -1655,6 +1746,17 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
     state_.reset();
     context.GetSettingsRegistry().Unregister(*this);
     return ran;
+  }
+  {
+    std::lock_guard<std::mutex> guard(state_->mutex);
+    state_->debounce_ns = u64{std::min<u32>(debounce_ms.Get(), 30)} * 1'000'000;
+    state_->min_press_ns = u64{std::min<u32>(min_press_ms.Get(), 50)} * 1'000'000;
+  }
+  if (state_->debounce_ns != 0 || state_->min_press_ns != 0) {
+    REXHID_INFO(
+        "SDL: a button's change within {} ms of its last waits (hid.sdl.debounce_ms), a press is held at "
+        "least {} ms (hid.sdl.min_press_ms)",
+        state_->debounce_ns / 1'000'000, state_->min_press_ns / 1'000'000);
   }
   const u32 rate = std::min<u32>(poll_rate_hz.Get(), 1000);
   if (rate > 0 && state_->gamepad_up) {
