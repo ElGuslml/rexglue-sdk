@@ -1188,7 +1188,20 @@ class PosixCondition<Thread> : public PosixConditionBase {
       }
     }
     ThreadStartData* const start = start_data.release();
-    if (pthread_create(&thread_, &attr, ThreadStartRoutine, start) != 0) {
+    int result = pthread_create(&thread_, &attr, ThreadStartRoutine, start);
+#if REX_PLATFORM_PS5
+    // A title that holds much memory can be refused a large stack: a smaller one is better than no thread.
+    for (size_t size = params.stack_size / 4; result != 0 && size >= 256 * 1024; size /= 4) {
+      REXSYS_WARN("pthread_create with a stack of {} KiB failed ({}): trying {} KiB",
+                  size * 4 / 1024, result, size / 1024);
+      if (pthread_attr_setstacksize(&attr, size) != 0) {
+        break;
+      }
+      result = pthread_create(&thread_, &attr, ThreadStartRoutine, start);
+    }
+#endif
+    if (result != 0) {
+      REXSYS_WARN("pthread_create failed ({}), stack {} KiB", result, params.stack_size / 1024);
       start_data.reset(start);
       pthread_attr_destroy(&attr);
       return false;
