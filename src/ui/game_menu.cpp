@@ -1382,6 +1382,11 @@ void GameMenu::Close() {
   close_wanted_ = open_;
 }
 
+bool GameMenu::OpensAtPress() const {
+  std::lock_guard lock(mutex_);
+  return config_ && config_->hold_seconds <= 0.0f;
+}
+
 u16 GameMenu::HeldBack(u32 user) const {
   std::lock_guard lock(mutex_);
   if (!config_ || user >= holds_.size() || std::popcount(config_->button) < 2) {
