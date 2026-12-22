@@ -15,13 +15,15 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <ctime>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <pthread.h>
+#include <pthread_np.h>
+
+#include <rex/ps5_clock.h>
 
 namespace rex::ps5_profile {
 
@@ -41,11 +43,7 @@ enum Section : int {
 inline constexpr std::array<const char*, kSectionCount> kSectionNames = {
     "gpu_wait", "idle", "reg_wait", "submit", "swap", "draw", "pipeline", "acquire", "present"};
 
-inline std::uint64_t Now() {
-  timespec time{};
-  clock_gettime(CLOCK_MONOTONIC, &time);
-  return std::uint64_t(time.tv_sec) * 1000000000ull + std::uint64_t(time.tv_nsec);
-}
+inline std::uint64_t Now() { return Ps5MonotonicNs(); }
 
 struct Sum {
   std::atomic<std::uint64_t> ns{0};
@@ -93,7 +91,9 @@ inline void MarkFrame() {
 
 struct ThreadEntry {
   pthread_t thread;
-  std::uint64_t last_ns;
+  std::uint64_t stack_top;  // one past the stack, 0 if unknown
+  std::uint64_t last_ns;    // its processor time when last asked
+  double percent;           // of a core, since then
   std::string name;  // the console has no pthread_get_name_np
 };
 inline std::mutex g_threads_mutex;
@@ -103,8 +103,19 @@ inline std::vector<ThreadEntry> g_threads;
 class ThreadScope {
  public:
   ThreadScope() {
+    std::uint64_t stack_top = 0;
+    pthread_attr_t attributes;
+    if (pthread_attr_init(&attributes) == 0) {
+      void* base = nullptr;
+      std::size_t size = 0;
+      if (pthread_attr_get_np(pthread_self(), &attributes) == 0 &&
+          pthread_attr_getstack(&attributes, &base, &size) == 0 && base) {
+        stack_top = reinterpret_cast<std::uint64_t>(base) + size;
+      }
+      pthread_attr_destroy(&attributes);
+    }
     std::lock_guard lock(g_threads_mutex);
-    g_threads.push_back({pthread_self(), 0, {}});
+    g_threads.push_back({pthread_self(), stack_top, 0, 0.0, {}});
   }
   ~ThreadScope() {
     std::lock_guard lock(g_threads_mutex);

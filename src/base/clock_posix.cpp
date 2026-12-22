@@ -1,6 +1,7 @@
 #include <rex/assert.h>
 #include <rex/chrono.h>
 #include <rex/platform.h>
+#include <rex/ps5_clock.h>
 
 static_assert(REX_PLATFORM_POSIX, "This file is POSIX-only");
 
@@ -30,6 +31,8 @@ u64 Clock::GetHostTickCount() noexcept {
 #ifdef __APPLE__
   // Ticks must stay in mach units, since nanoseconds against the 24 MHz frequency run 41x fast.
   return mach_absolute_time();
+#elif REX_PLATFORM_PS5
+  return Ps5MonotonicNs();
 #else
   timespec tp;
   int error = clock_gettime(CLOCK_MONOTONIC, &tp);
