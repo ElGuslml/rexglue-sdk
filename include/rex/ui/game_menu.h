@@ -10,6 +10,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <rex/hid/pad.h>
@@ -108,6 +109,11 @@ struct GameMenuConfig {
   f32 hold_seconds = 2.0f;
   /** The hold's card's word beside the button (UTF-8); empty: "Menu" in the overlay's language. */
   std::string card_label;
+  /**
+   * Where the button has other names: a row each, the device and what is pressed on it (UTF-8). The
+   * card is then card_label with these rows under it, larger, instead of the button's own name.
+   */
+  std::vector<std::pair<std::string, std::string>> card_rows;
   /** How much the game beside the panel is dimmed (0 none: what the panel changes is seen). */
   f32 dim = 0.45f;
 };

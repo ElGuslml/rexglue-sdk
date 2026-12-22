@@ -239,6 +239,11 @@ class GameMenu::HoldCard final : public DialogBase {
     }
     // Without a hold (the press opens the menu) the card is the hint alone, its pill empty.
     const std::string label = owner_.CardLabel();
+    if (const auto rows = owner_.CardRows(); !rows.empty()) {
+      PaintRows(io, std::min(1.0f, Seconds(now - shown_since_) / kCardFadeSeconds),
+                label.empty() ? std::string_view(texts_.menu) : std::string_view(label), rows);
+      return true;
+    }
     Paint(io, std::min(1.0f, Seconds(now - shown_since_) / kCardFadeSeconds),
           hold_seconds > 0.0f ? held / hold_seconds : 0.0f, ButtonName(button),
           label.empty() ? std::string_view(texts_.menu) : std::string_view(label));
@@ -246,6 +251,41 @@ class GameMenu::HoldCard final : public DialogBase {
   }
 
  private:
+  // The word as a title, and under it a row a device: its name, and a pill with what is pressed.
+  void PaintRows(ImGuiIO& io, f32 alpha, std::string_view word,
+                 const std::vector<std::pair<std::string, std::string>>& rows) const {
+    const Painter p(owner_.ui_, ImGui::GetForegroundDrawList(), Painter::ScaleFor(io), alpha);
+    const DialogStyle& s = p.style();
+    constexpr f32 kCardTitleEm = 22.0f, kCardNameEm = 17.0f, kCardKeyEm = 16.0f;
+    const f32 margin = p.Px(28.0f), pad = p.Px(18.0f), gap = p.Px(16.0f), space = p.Px(10.0f);
+    const f32 key_height = p.Px(30.0f);
+    f32 names = 0.0f, keys = 0.0f;
+    for (const auto& [name, key] : rows) {
+      names = std::max(names, p.Measure(Font::kSemiBold, kCardNameEm, name));
+      keys = std::max(keys, p.Measure(Font::kCondensedBold, kCardKeyEm, key.c_str(), 0.08f));
+    }
+    keys += p.Px(24.0f);
+    const f32 width =
+        pad * 2.0f + std::max(p.Measure(Font::kSemiBold, kCardTitleEm, word), names + gap + keys);
+    const f32 height =
+        pad * 2.0f + p.LineHeight(kCardTitleEm) + f32(rows.size()) * (space + key_height);
+    const ImVec2 min(
+        std::floor(io.DisplaySize.x - margin - width),
+        std::floor(io.DisplaySize.y - margin - height + (1.0f - alpha) * p.Px(12.0f)));
+    const ImVec2 max(min.x + width, min.y + height);
+    p.Shadow(min, max, s.rounding);
+    p.Rect(min, max, s.background, s.rounding);
+    p.Border(min, max, s.border, s.rounding);
+    p.Text(Font::kSemiBold, kCardTitleEm, ImVec2(min.x + pad, min.y + pad), s.text, word);
+    f32 y = min.y + pad + p.LineHeight(kCardTitleEm) + space;
+    for (const auto& [name, key] : rows) {
+      p.Text(Font::kSemiBold, kCardNameEm,
+             ImVec2(min.x + pad, y + (key_height - p.LineHeight(kCardNameEm)) * 0.5f), s.text, name);
+      DrawKeyPill(p, ImVec2(max.x - pad - keys, y), keys, key_height, kCardKeyEm, key.c_str(), 0.0f);
+      y += key_height + space;
+    }
+  }
+
   void Paint(ImGuiIO& io, f32 alpha, f32 fill, const char* name, std::string_view word) const {
     const Painter p(owner_.ui_, ImGui::GetForegroundDrawList(), Painter::ScaleFor(io), alpha);
     const DialogStyle& s = p.style();
@@ -1196,6 +1236,11 @@ HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, boo
 std::string GameMenu::CardLabel() const {
   std::lock_guard lock(mutex_);
   return config_ ? config_->card_label : std::string();
+}
+
+std::vector<std::pair<std::string, std::string>> GameMenu::CardRows() const {
+  std::lock_guard lock(mutex_);
+  return config_ ? config_->card_rows : std::vector<std::pair<std::string, std::string>>();
 }
 
 f32 GameMenu::HoldProgress(f32& hold_seconds, u16& button, bool& hint) const {
