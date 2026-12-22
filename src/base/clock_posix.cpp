@@ -19,13 +19,10 @@ u64 Clock::GetHostTickFrequency() noexcept {
   return static_cast<u64>((1000000000ull * static_cast<u64>(info.denom)) /
                           static_cast<u64>(info.numer));
 #else
-  timespec res;
-  int error = clock_getres(CLOCK_MONOTONIC, &res);
-  REX_ASSERT(error == 0);
-  // Sub second resolution is required.
-  REX_ASSERT(res.tv_sec == 0);
-
-  return 1000000000ull / res.tv_nsec;
+  // GetHostTickCount counts nanoseconds whatever the clock's resolution is. clock_getres says how
+  // finely the clock steps: 1 ns on Linux, but more on the PS5, where dividing by it made every
+  // guest clock run that many times too fast.
+  return 1000000000ull;
 #endif
 }
 
