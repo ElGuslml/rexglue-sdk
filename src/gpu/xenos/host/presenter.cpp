@@ -34,6 +34,9 @@ GuestOutputPaintConfig BuildGuestOutputPaintConfig(const rex::gpu::XenosSettings
   GuestOutputPaintConfig config;
   config.SetAllowOverscanCutoff(settings.present_allow_overscan_cutoff.Get());
   config.SetDither(settings.present_dither.Get());
+#if REX_PLATFORM_PS5
+  config.SetSharpness(static_cast<rex::f32>(settings.present_sharpness.Get()) / 100.0f);
+#endif
   return config;
 }
 
@@ -465,6 +468,12 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
         output_height != properties.frontbuffer_height) {
       flow.effect = GuestOutputPaintEffect::kBilinearDither;
     }
+  }
+
+  if (config.GetSharpness() > 0.0f && (output_width != properties.frontbuffer_width ||
+                                       output_height != properties.frontbuffer_height)) {
+    flow.effect = GuestOutputPaintEffect::kSharp;
+    flow.sharpness = config.GetSharpness();
   }
 
   if (flow.has_effect) {

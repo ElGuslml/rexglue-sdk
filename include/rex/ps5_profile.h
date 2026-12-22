@@ -73,6 +73,42 @@ inline constexpr std::array<std::uint64_t, 5> kFrameLimitsUs = {9000, 13000, 180
 inline std::array<std::atomic<std::uint32_t>, kFrameLimitsUs.size() + 1> g_frames;
 inline std::atomic<std::uint64_t> g_longest_frame_ns{0};
 
+// Pipelines compiled after the stored ones, so during play: each is a possible stutter when the renderer waits for it.
+inline std::atomic<bool> g_storage_loaded{false};
+inline std::atomic<pthread_t> g_renderer_thread{};
+inline std::atomic<std::uint32_t> g_new_pipelines{0};
+inline std::atomic<std::uint32_t> g_new_pipelines_waited{0};         // on the renderer's thread
+inline std::atomic<std::uint64_t> g_longest_new_pipeline_ns{0};
+inline std::atomic<std::uint64_t> g_longest_waited_pipeline_ns{0};
+
+inline void KeepLongest(std::atomic<std::uint64_t>& longest, std::uint64_t ns) {
+  std::uint64_t old = longest.load(std::memory_order_relaxed);
+  while (old < ns && !longest.compare_exchange_weak(old, ns, std::memory_order_relaxed)) {
+  }
+}
+
+class NewPipelineScope {
+ public:
+  NewPipelineScope() : start_(Now()) {}
+  ~NewPipelineScope() {
+    if (!g_storage_loaded.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const std::uint64_t ns = Now() - start_;
+    g_new_pipelines.fetch_add(1, std::memory_order_relaxed);
+    KeepLongest(g_longest_new_pipeline_ns, ns);
+    if (pthread_equal(pthread_self(), g_renderer_thread.load(std::memory_order_relaxed))) {
+      g_new_pipelines_waited.fetch_add(1, std::memory_order_relaxed);
+      KeepLongest(g_longest_waited_pipeline_ns, ns);
+    }
+  }
+  NewPipelineScope(const NewPipelineScope&) = delete;
+  NewPipelineScope& operator=(const NewPipelineScope&) = delete;
+
+ private:
+  std::uint64_t start_;
+};
+
 // One thread calls it: the renderer's.
 inline void MarkFrame() {
   static std::uint64_t last = 0;
@@ -142,8 +178,12 @@ inline void NameThread(pthread_t thread, std::string_view name) {
 #define REX_PS5_PROFILE(section) \
   const rex::ps5_profile::Scope ps5_profile_scope(rex::ps5_profile::section)
 
+#define REX_PS5_PROFILE_NEW_PIPELINE() \
+  const rex::ps5_profile::NewPipelineScope ps5_new_pipeline_scope
+
 #else
 
 #define REX_PS5_PROFILE(section) static_cast<void>(0)
+#define REX_PS5_PROFILE_NEW_PIPELINE() static_cast<void>(0)
 
 #endif

@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include <rex/ps5_profile.h>
+
 #include <SPIRV/GLSL.std.450.h>
 
 #include <rex/assert.h>
@@ -3906,12 +3908,36 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   return shader_module;
 }
 
+void VulkanRenderTargetCache::CreateStoredPipelines(std::span<const std::array<u32, 3>> keys) {
+  if (GetPath() != Path::kHostRenderTargets) {
+    return;
+  }
+  creating_stored_pipelines_ = true;
+  for (const std::array<u32, 3>& key : keys) {
+    if (key[0] == kStoredTransferPipeline) {
+      RenderPassKey render_pass_key;
+      render_pass_key.key = key[1];
+      TransferShaderKey shader_key;
+      shader_key.key = key[2];
+      if (static_cast<size_t>(shader_key.mode) < static_cast<size_t>(TransferMode::kCount)) {
+        GetTransferPipelines(TransferPipelineKey(render_pass_key, shader_key));
+      }
+    } else if (key[0] == kStoredDumpPipeline) {
+      DumpPipelineKey dump_key;
+      dump_key.key = key[1];
+      GetDumpPipeline(dump_key);
+    }
+  }
+  creating_stored_pipelines_ = false;
+}
+
 VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipelineKey key) {
   auto pipeline_it = transfer_pipelines_.find(key);
   if (pipeline_it != transfer_pipelines_.end()) {
     return pipeline_it->second[0] != VK_NULL_HANDLE ? pipeline_it->second.data() : nullptr;
   }
 
+  REX_PS5_PROFILE_NEW_PIPELINE();
   const TransferModeInfo& mode = kTransferModes[static_cast<size_t>(key.shader_key.mode)];
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -4167,6 +4193,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipeline
         return nullptr;
       }
     }
+  }
+  if (!creating_stored_pipelines_) {
+    command_processor_.StoreRenderTargetPipeline(kStoredTransferPipeline, key.render_pass_key.key,
+                                                 key.shader_key.key);
   }
   return transfer_pipelines_.emplace(key, pipelines).first->second.data();
 }
@@ -4966,6 +4996,7 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
     return pipeline_it->second;
   }
 
+  REX_PS5_PROFILE_NEW_PIPELINE();
   std::vector<spv::Id> id_vector_temp;
 
   SPIRVBuilder builder(spv::Spv_1_0, (SPIRVShaderTranslator::kSPIRVMagicToolID << 16) | 1, nullptr);
@@ -5462,6 +5493,9 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
         UINT32_C(1) << static_cast<u32>(key.msaa_samples),
         key.is_depth ? xenos::GetDepthRenderTargetFormatName(key.GetDepthFormat())
                      : xenos::GetColorRenderTargetFormatName(key.GetColorFormat()));
+  }
+  if (pipeline != VK_NULL_HANDLE && !creating_stored_pipelines_) {
+    command_processor_.StoreRenderTargetPipeline(kStoredDumpPipeline, key.key, 0);
   }
   dump_pipelines_.emplace(key, pipeline);
   return pipeline;

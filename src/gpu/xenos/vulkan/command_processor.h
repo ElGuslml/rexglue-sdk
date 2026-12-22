@@ -132,6 +132,8 @@ class VulkanCommandProcessor : public CommandProcessor {
                                bool blocking) override;
 
   const VulkanSettings& GetVulkanSettings() const;
+  /** Keeps the key of a pipeline of the render target cache for the next run. */
+  void StoreRenderTargetPipeline(u32 kind, u32 key_1, u32 key_2);
 
   gpu::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system_->GetProvider())
