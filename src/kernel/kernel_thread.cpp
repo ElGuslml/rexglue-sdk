@@ -458,7 +458,12 @@ X_STATUS KernelThread::Create() {
   }
 
   rex::platform::Thread::CreationParameters params;
+#if REX_PLATFORM_PS5
+  // A stack is held whole on the console, not as it is used.
+  params.stack_size = 4_MiB;
+#else
   params.stack_size = 16_MiB;
+#endif
   params.create_suspended = true;
   host_slot_ = std::make_shared<HostSlot>(registry_->GetHostFence());
   auto thread = rex::platform::Thread::Create(params, [this, slot = host_slot_]() {
