@@ -1478,6 +1478,60 @@ REX_TEST_CASE("a short press that the settings menu held back is the others' bef
   app.Shutdown();
 }
 
+REX_TEST_CASE("the START that accepts the on-screen keyboard is not the title's, let go soon or late",
+              "[ui][game_menu]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  GameMenuPad(input);
+  constexpr rex::u16 kStart = rex::hid::kPadStart;
+  constexpr rex::u16 kBack = rex::hid::kPadBack;
+  rex::ui::GameMenuConfig settings;
+  settings.button = kStart | kBack;
+  settings.hold_seconds = 0.3f;
+  settings.withheld = [] { return static_cast<rex::u16>(kStart | kBack); };
+  settings.build = [](rex::u32) { return TitledPage(); };
+  ui.SetSettingsMenu(std::move(settings));
+  const auto read_for = [&](rex::u16 buttons, int ms) {
+    rex::u16 seen = 0;
+    const auto from = GameMenuClock::now();
+    do {
+      g_fake[0].states[1] = Buttons(buttons);
+      seen |= input.GetState(0)->state.buttons;
+      Frames(app, ui, renderer, 1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (GameMenuClock::now() - from < std::chrono::milliseconds(ms));
+    return seen;
+  };
+
+  for (const int ms : {30, 250}) {
+    CAPTURE(ms);
+    int calls = 0;
+    ui.ShowPrompt({.title = "Name", .text_input = true, .default_text = "ab"},
+                  [&](const rex::ui::PromptResult& result) {
+                    ++calls;
+                    CHECK_FALSE(result.canceled);
+                  });
+    CHECK(read_for(0, 50) == 0);
+    REQUIRE(ui.HasDialogs());
+    // The keyboard reads the press and closes before the title reads the pad again.
+    g_fake[0].states[1] = Buttons(kStart);
+    Frames(app, ui, renderer, 3);
+    REQUIRE(calls == 1);
+    REQUIRE_FALSE(ui.HasDialogs());
+    CHECK(read_for(kStart, ms) == 0);
+    CHECK(read_for(0, 250) == 0);
+    // The next one is the title's.
+    CHECK((read_for(kStart, 30) | read_for(0, 250)) == kStart);
+  }
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+  app.Shutdown();
+}
+
 REX_TEST_CASE("the game menu's button let go early reaches the title when let go",
               "[ui][game_menu]") {
   using namespace rex::test_input;

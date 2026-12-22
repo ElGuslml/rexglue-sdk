@@ -202,6 +202,11 @@ struct InputSystem::State {
   std::array<detail::KeystrokeSynth, detail::kMaxUsers> synth;
   std::array<bool, detail::kMaxUsers> connected{};
   std::array<u16, detail::kMaxUsers> consumed{};
+  /**
+   * The buttons a dialog left held, or that took a place (JoinLocked), until released: no press for
+   * the host filter either, which could hold one back and give it to the title later.
+   */
+  std::array<u16, detail::kMaxUsers> held_over{};
   std::array<u16, detail::kMaxUsers> presses{};
   std::array<u32, detail::kMaxUsers> packet{};
   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
@@ -428,6 +433,7 @@ void InputSystem::State::UpdateConnectionsLocked(std::vector<ConnectionEvent>& e
     } else {
       REXHID_INFO("Controller disconnected from user {}.", user);
       consumed[user] = 0;
+      held_over[user] = 0;
       presses[user] = 0;
     }
     events.push_back({user, now});
@@ -543,6 +549,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user, bool* blo
   if (releasing) {
     release_pending.fetch_and(~user_bit);
     consumed[user] |= merged.buttons;
+    held_over[user] |= merged.buttons;
   }
   return merged;
 }
@@ -745,6 +752,7 @@ void InputSystem::State::ReassignLocked() {
       continue;
     }
     consumed[user] = 0;
+    held_over[user] = 0;
     presses[user] = 0;
     // The title asks for the kind of controller again (UpdateConnectionsLocked told of the others).
     if (connected[user] && was_connected[user]) {
@@ -839,6 +847,7 @@ void InputSystem::State::JoinLocked(const detail::DeviceKey& key) {
   if (user == 0) {
     first_free = false;
     consumed[0] = 0xFFFF;  // its Start takes the place and is no press of the title's
+    held_over[0] = 0xFFFF;
   } else {
     joined |= 1u << user;
   }
@@ -985,10 +994,13 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
   CheckToldKindLocked(user);
   rex::hid::PadState state = *raw;
   IInputSystem::HostFilterResult verdict;
+  held_over[user] &= raw->buttons;
+  rex::hid::PadState filtered = *raw;
+  filtered.buttons = static_cast<u16>(filtered.buttons & ~held_over[user]);
   {
     std::lock_guard filter_lock(filter_mutex);
     if (host_filter) {
-      verdict = host_filter(user, *raw, blocked);
+      verdict = host_filter(user, filtered, blocked);
     }
   }
   if (blocked) {
@@ -1067,6 +1079,8 @@ bool InputSystem::State::MakePrimaryLocked(u32 user) {
   users = detail::AssignUsers(devices, false);
   consumed[0] = 0;
   consumed[user] = 0;
+  held_over[0] = 0;
+  held_over[user] = 0;
   presses[0] = 0;
   presses[user] = 0;
   UpdateConnectionsLocked(swap_events);

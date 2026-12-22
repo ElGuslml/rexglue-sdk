@@ -236,6 +236,35 @@ REX_TEST_CASE("a host input filter sees the pad while a UI block is held", "[hid
   });
 }
 
+REX_TEST_CASE("a button held as a UI block ends is no press for the host input filter", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    u16 seen = 0;
+    auto guard = input.SetHostInputFilter([&](u32, const rex::hid::PadState& state, bool) {
+      seen = state.buttons;
+      return false;
+    });
+    CHECK(input.GetState(0)->state.buttons == 0);
+    // Pressed and the block ended before the title reads again.
+    input.AcquireUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadStart);
+    input.ReleaseUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(seen == 0);
+    // Another button with it is a press; the one held stays hidden until released.
+    g_fake[0].states[1] = Buttons(rex::hid::kPadStart | rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(seen == rex::hid::kPadA);
+    g_fake[0].states[1] = Buttons(0);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadStart);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadStart);
+    CHECK(seen == rex::hid::kPadStart);
+  });
+}
+
 REX_TEST_CASE("a host input filter hides a button until released and hands a press back", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
@@ -1084,6 +1113,34 @@ REX_TEST_CASE("user 0's place is left for the next Start", "[hid]") {
     CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
     ReadPlayers(input);
     CHECK(input.GetPlayerPlaces().users[0].joined);
+  });
+}
+
+REX_TEST_CASE("the Start that takes user 0's place is no press for the host input filter", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0, "one"), MakePad(2, 1, "two")};
+    g_fake[0].states[1] = Buttons(0);
+    g_fake[0].states[2] = Buttons(0);
+    u16 seen = 0;
+    auto guard = input.SetHostInputFilter([&](u32 user, const rex::hid::PadState& state, bool) {
+      if (user == 0) {
+        seen |= state.buttons;
+      }
+      return false;
+    });
+    ReadPlayers(input);
+    input.SetPlayerJoined(0, false);
+    ReadPlayers(input);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().users[0].device == "two");
+    CHECK(seen == 0);
+    g_fake[0].states[2] = Buttons(0);
+    ReadPlayers(input);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    CHECK(seen == rex::hid::kPadStart);
   });
 }
 
