@@ -32,6 +32,21 @@ Error NotFound(const char* what) {
   return Error(ErrorCategory::kNotFound, what);
 }
 
+/** An offer of the players' places (OfferPlayers) counts for this long, a few frames at 30 FPS. */
+constexpr auto kPlayersOfferWindow = std::chrono::milliseconds(150);
+/** User 0's place left is its again once nothing was offered for this long, past a title's hitch. */
+constexpr auto kPlaceLeftWindow = std::chrono::milliseconds(1500);
+
+i64 SteadyTicks() {
+  return std::chrono::steady_clock::now().time_since_epoch().count();
+}
+
+bool OfferedLately(i64 offered_at,
+                   std::chrono::steady_clock::duration window = kPlayersOfferWindow) {
+  return offered_at != 0 &&
+         std::chrono::steady_clock::duration(SteadyTicks() - offered_at) < window;
+}
+
 u32 ButtonBit(MouseButton button) {
   return 1u << static_cast<u32>(button);
 }
@@ -228,6 +243,39 @@ struct InputSystem::State {
   /** The user's device changed since the title was told its kind: is it of another kind? */
   void CheckToldKindLocked(u32 user);
 
+  // The players' places (OfferPlayers).
+  std::atomic<i64> players_offered_at{0}; /**< The last offer, 0 for none (SteadyTicks). */
+  std::atomic<i64> join_offered_at{0};    /**< The last offer that lets players join. */
+  std::atomic<u32> join_asked{0};         /**< Users to give a place (SetPlayerJoined), one bit each. */
+  std::atomic<u32> leave_asked{0};
+  std::atomic<i32> keyboard_asked{-1}; /**< SetKeyboardApart's last value, -1 for none. */
+  u32 joined = 0;                      /**< Users 1 to 3 with a place, one bit each. */
+  /** User 0 left its place: the next Start takes it. */
+  std::atomic<bool> first_free{false};
+  detail::DeviceKey first_left; /**< The device it left with, of the keyboard's pad and a controller. */
+  /** Each device's buttons at the last look for a Start, while players may join. */
+  std::vector<std::pair<detail::DeviceKey, u16>> join_buttons;
+  std::mutex places_mutex; /**< Held for a copy only: any thread reads the places. */
+  IInputSystem::PlayerPlaces places;
+  bool PlayersOffered() const { return OfferedLately(players_offered_at.load()); }
+  bool KeptFromTitle(u32 user) const {
+    return user != 0 ? PlayersOffered()
+                     : first_free.load() && OfferedLately(join_offered_at.load());
+  }
+  detail::Device* KeyboardLocked();
+  /** The lowest ordinal from 1 that no device has. */
+  u32 FreeOrdinalLocked() const;
+  /** The user's controller, not the keyboard's pad. */
+  detail::Device* ControllerOfLocked(u32 user);
+  /** User 0 without a controller: a keyboard apart that has no place is its again. */
+  void KeepKeyboardWithUserZeroLocked();
+  void SetKeyboardApartLocked(bool apart);
+  /** Applies ordinals changed by hand: the users, their connections, what they held. */
+  void ReassignLocked();
+  /** What was asked, the Starts of devices without a place, and the places as they are. */
+  void UpdatePlayersLocked();
+  void JoinLocked(const detail::DeviceKey& key);
+
   std::atomic<bool> focused{true};
   std::atomic<bool> captured{true};
   std::array<std::atomic<u64>, 4> keys{};
@@ -359,6 +407,7 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
     }
   }
   devices = std::move(seen);
+  KeepKeyboardWithUserZeroLocked();
   users = detail::AssignUsers(devices, owner.GetSettings().shared_pads.Get());
   UpdateConnectionsLocked(events);
 }
@@ -647,7 +696,287 @@ void InputSystem::State::CheckToldKindLocked(u32 user) {
   }
 }
 
+detail::Device* InputSystem::State::KeyboardLocked() {
+  for (detail::Device& device : devices) {
+    if (device.key.source == keyboard_mouse_source && device.counts) {
+      return &device;
+    }
+  }
+  return nullptr;
+}
+
+u32 InputSystem::State::FreeOrdinalLocked() const {
+  u32 ordinal = 1;
+  while (std::ranges::any_of(
+      devices, [&](const detail::Device& device) { return device.ordinal == ordinal; })) {
+    ++ordinal;
+  }
+  return ordinal;
+}
+
+detail::Device* InputSystem::State::ControllerOfLocked(u32 user) {
+  for (detail::Device& device : devices) {
+    if (!device.synthetic && device.ordinal == user) {
+      return &device;
+    }
+  }
+  return nullptr;
+}
+
+void InputSystem::State::KeepKeyboardWithUserZeroLocked() {
+  detail::Device* keyboard = KeyboardLocked();
+  if (!keyboard || keyboard->ordinal == detail::kSyntheticOrdinal || keyboard->ordinal == 0 ||
+      ControllerOfLocked(0)) {
+    return;
+  }
+  if (keyboard->ordinal < detail::kMaxUsers && (joined & (1u << keyboard->ordinal))) {
+    return;  // a player's: it leaves its place first
+  }
+  keyboard->ordinal = detail::kSyntheticOrdinal;
+}
+
+void InputSystem::State::ReassignLocked() {
+  const auto before = std::exchange(
+      users, detail::AssignUsers(devices, owner.GetSettings().shared_pads.Get()));
+  const std::array<bool, detail::kMaxUsers> was_connected = connected;
+  UpdateConnectionsLocked(swap_events);
+  for (u32 user = 0; user < detail::kMaxUsers; ++user) {
+    if (users[user] == before[user]) {
+      continue;
+    }
+    consumed[user] = 0;
+    presses[user] = 0;
+    // The title asks for the kind of controller again (UpdateConnectionsLocked told of the others).
+    if (connected[user] && was_connected[user]) {
+      swap_events.push_back({user, true});
+    }
+  }
+}
+
+void InputSystem::State::SetKeyboardApartLocked(bool apart) {
+  detail::Device* keyboard = KeyboardLocked();
+  if (!keyboard || apart == (keyboard->ordinal != detail::kSyntheticOrdinal)) {
+    return;
+  }
+  detail::Device* controller = ControllerOfLocked(0);
+  if (apart) {
+    // Of user 0's two devices, the one last used stays.
+    detail::DeviceKey chosen;
+    const bool keyboard_stays =
+        !controller || (ChooseDeviceLocked(0, chosen) && chosen == keyboard->key);
+    if (keyboard_stays) {
+      if (controller) {
+        controller->ordinal = FreeOrdinalLocked();
+      }
+      keyboard->ordinal = 0;
+    } else {
+      keyboard->ordinal = FreeOrdinalLocked();
+    }
+    REXHID_INFO("The keyboard plays as a player of its own (user 0 keeps the {}).",
+                keyboard_stays ? "keyboard" : "controller");
+  } else {
+    if (keyboard->ordinal < detail::kMaxUsers) {
+      joined &= ~(1u << keyboard->ordinal);
+    }
+    keyboard->ordinal = detail::kSyntheticOrdinal;
+    // A keyboard that was user 0 alone shares it again with a controller that has no place.
+    if (!controller) {
+      for (detail::Device& device : devices) {
+        if (!device.synthetic &&
+            !(device.ordinal < detail::kMaxUsers && (joined & (1u << device.ordinal)))) {
+          device.ordinal = 0;
+          break;
+        }
+      }
+    }
+    REXHID_INFO("The keyboard plays with user 0 again.");
+  }
+  ReassignLocked();
+}
+
+void InputSystem::State::JoinLocked(const detail::DeviceKey& key) {
+  const auto find = [&](const detail::DeviceKey& wanted) -> detail::Device* {
+    const auto found = std::ranges::find(devices, wanted, &detail::Device::key);
+    return found == devices.end() ? nullptr : &*found;
+  };
+  detail::Device* device = find(key);
+  // The lowest free place: user 0's too, left or without a device.
+  const bool left = first_free.load();
+  u32 user = left || !connected[0] ? 0 : 1;
+  while (user < detail::kMaxUsers && user != 0 && (joined & (1u << user))) {
+    ++user;
+  }
+  if (!device || user >= detail::kMaxUsers) {
+    return;
+  }
+  if (device->ordinal == detail::kSyntheticOrdinal) {
+    // The keyboard's pad, in the place that user 0's controller left: without that controller.
+    detail::Device* controller = ControllerOfLocked(0);
+    if (left && controller && controller->key == first_left) {
+      controller->ordinal = FreeOrdinalLocked();
+      device->ordinal = 0;
+    }
+  } else if (device->ordinal != user) {
+    if (device->ordinal < detail::kMaxUsers) {
+      joined &= ~(1u << device->ordinal);  // a player who moves to the first place
+    }
+    for (detail::Device& other : devices) {
+      if (other.ordinal == user) {
+        other.ordinal = device->ordinal;
+        break;
+      }
+    }
+    device->ordinal = user;
+  }
+  if (left && !(first_left == key)) {
+    // The keyboard's pad left it: not the second device of who takes it.
+    detail::Device* leaver = find(first_left);
+    if (leaver && leaver->ordinal == detail::kSyntheticOrdinal) {
+      leaver->ordinal = FreeOrdinalLocked();
+    }
+  }
+  ReassignLocked();
+  if (user == 0) {
+    first_free = false;
+    consumed[0] = 0xFFFF;  // its Start takes the place and is no press of the title's
+  } else {
+    joined |= 1u << user;
+  }
+  REXHID_INFO("User {} joins with the {}.", user,
+              device->synthetic             ? "keyboard"
+              : device->pad.name.empty() ? "controller"
+                                         : device->pad.name);
+}
+
+void InputSystem::State::UpdatePlayersLocked() {
+  // What the players' panel and the title asked for, also while nothing is offered.
+  const u32 leave = leave_asked.exchange(0);
+  const u32 join = join_asked.exchange(0);
+  const i32 keyboard_wanted = keyboard_asked.exchange(-1);
+  joined = (joined | (join & ~1u)) & ~leave;
+  if ((leave & 1u) && ChooseDeviceLocked(0, first_left)) {
+    first_free = true;
+    REXHID_INFO("User 0 leaves its place: the next Start takes it.");
+  } else if ((join & 1u) || !OfferedLately(join_offered_at.load(), kPlaceLeftWindow)) {
+    first_free = false;
+  }
+  if (keyboard_wanted >= 0) {
+    SetKeyboardApartLocked(keyboard_wanted != 0);
+  }
+  if (leave != 0) {
+    const detail::Device* keyboard = KeyboardLocked();
+    const u32 ordinal = keyboard ? keyboard->ordinal : 0;
+    KeepKeyboardWithUserZeroLocked();
+    if (keyboard && keyboard->ordinal != ordinal) {
+      ReassignLocked();
+    }
+  }
+  const bool offered = PlayersOffered();
+  if (!offered && leave == 0 && join == 0 && keyboard_wanted < 0) {
+    join_buttons.clear();
+    return;
+  }
+  const bool shared = owner.GetSettings().shared_pads.Get();
+  if (shared) {
+    joined = 0;
+    first_free = false;
+  }
+  if (offered) {
+    // A place whose controller went away is free again.
+    for (u32 user = 1; user < detail::kMaxUsers; ++user) {
+      if (!connected[user]) {
+        joined &= ~(1u << user);
+      }
+    }
+  }
+  if (!shared && offered && OfferedLately(join_offered_at.load())) {
+    // Read from the devices, not the users: a fifth controller has no user but may join. A dialog
+    // over the title has the pads: no press counts then.
+    const bool blocked = ui_blocks.load() > 0;
+    std::vector<std::pair<detail::DeviceKey, u16>> now;
+    detail::DeviceKey starter;
+    bool started_one = false;
+    const bool left = first_free.load();
+    for (const detail::Device& device : devices) {
+      const bool keyboard = device.key.source == keyboard_mouse_source;
+      // Those without a place; every one while user 0's is free, a player with another place too.
+      const bool has_place =
+          device.ordinal == detail::kSyntheticOrdinal || (device.ordinal == 0 && connected[0]) ||
+          (device.ordinal < detail::kMaxUsers && (joined & (1u << device.ordinal)) != 0);
+      if (!device.counts || (has_place && !left)) {
+        continue;
+      }
+      auto read = sources[device.key.source]->GetDeviceState(device.key.id);
+      if (!read) {
+        continue;
+      }
+      const bool heard = keyboard ? IsActive()
+                                  : focused.load(std::memory_order_relaxed) ||
+                                        owner.GetSettings().background_input.Get();
+      const u16 held = heard ? read->buttons : u16{0};
+      const auto before = std::ranges::find(join_buttons, device.key,
+                                            &std::pair<detail::DeviceKey, u16>::first);
+      // A device seen for the first time: what it holds is no press.
+      const u16 pressed =
+          before == join_buttons.end() ? u16{0} : static_cast<u16>(held & ~before->second);
+      now.emplace_back(device.key, held);
+      if (!blocked && !started_one && (pressed & rex::hid::kPadStart)) {
+        starter = device.key;
+        started_one = true;
+      }
+    }
+    join_buttons = std::move(now);
+    if (started_one) {
+      JoinLocked(starter);
+    }
+  } else {
+    join_buttons.clear();
+  }
+
+  IInputSystem::PlayerPlaces current;
+  const detail::Device* keyboard = KeyboardLocked();
+  current.keyboard_on = keyboard != nullptr;
+  current.keyboard_apart = keyboard && keyboard->ordinal != detail::kSyntheticOrdinal;
+  if (keyboard) {
+    const auto key_name = [&](size_t bind) {
+      const std::vector<InputSource> bound = bindings.GetSources(bind);
+      return bound.empty() ? std::string() : ::rex::InputSourceToString(bound.front());
+    };
+    current.keyboard_start = key_name(detail::kBindStart);
+    current.keyboard_back = key_name(detail::kBindBack);
+  }
+  for (u32 user = 0; user < detail::kMaxUsers; ++user) {
+    IInputSystem::PlayerPlace& place = current.users[user];
+    place.connected = connected[user];
+    place.joined = connected[user] &&
+                   (user == 0 ? !first_free.load() : (joined & (1u << user)) != 0);
+    for (const detail::DeviceKey& key : users[user]) {
+      const detail::Device* device = FindDeviceLocked(key);
+      if (!device || !device->counts) {
+        continue;
+      }
+      if (device->synthetic) {
+        place.keyboard = true;
+      } else {
+        place.controller = true;
+        place.device = device->pad.name;
+      }
+    }
+    detail::DeviceKey chosen;
+    if (ChooseDeviceLocked(user, chosen)) {
+      if (const detail::Device* device = FindDeviceLocked(chosen)) {
+        place.subtype = ReportedSubtype(*device, device->subtype);
+      }
+    }
+  }
+  std::lock_guard lock(places_mutex);
+  places = std::move(current);
+}
+
 Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
+  if (user == 0) {
+    UpdatePlayersLocked();
+  }
   bool blocked = false;
   auto raw = ReadRawLocked(user, &blocked);
   if (!raw) {
@@ -675,6 +1004,12 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user) {
       state.buttons = static_cast<u16>(state.buttons & ~consumed[user]);
     }
     state.buttons = static_cast<u16>(state.buttons | verdict.add);
+  }
+  // Only user 0 drives the title where the players take their places (OfferPlayers), and nobody
+  // while its place is free.
+  if (KeptFromTitle(user)) {
+    consumed[user] |= raw->buttons;
+    state = {};
   }
   // SetPrimaryPressWindow: a new press on another user's controller makes it user 0's. This read
   // sees that user's new controller (user 0's old one) at rest; user 0's next read sees the press.
@@ -841,6 +1176,9 @@ void InputSystem::Stop() {
   state.devices.clear();
   state.users = {};
   state.revisions.clear();
+  state.joined = 0;
+  state.first_free = false;
+  state.join_buttons.clear();
   state.connected = {};
   state.started = false;
 }
@@ -873,7 +1211,7 @@ Result<u16> InputSystem::TakePadPresses(u32 user) {
       auto raw = state.ReadRawLocked(user);
       if (raw) {
         u16 taken = std::exchange(state.presses[user], u16{0});
-        if (state.ui_blocks.load() > 0) {
+        if (state.ui_blocks.load() > 0 || state.KeptFromTitle(user)) {
           taken = 0;
         }
         if (!settings_.guide_button.Get()) {
@@ -1187,6 +1525,36 @@ bool InputSystem::TakeDeviceKindChange(u32 user) {
   }
   state.told_kinds[user].changed = false;
   return true;
+}
+
+void InputSystem::OfferPlayers(bool join) {
+  const i64 now = SteadyTicks();
+  state_->players_offered_at.store(now);
+  if (join) {
+    state_->join_offered_at.store(now);
+  }
+}
+
+bool InputSystem::IsKeptFromTitle(u32 user) const {
+  return state_->KeptFromTitle(user);
+}
+
+IInputSystem::PlayerPlaces InputSystem::GetPlayerPlaces() {
+  std::lock_guard lock(state_->places_mutex);
+  return state_->places;
+}
+
+void InputSystem::SetPlayerJoined(u32 user, bool joined) {
+  if (user >= detail::kMaxUsers) {
+    return;
+  }
+  const u32 bit = 1u << user;
+  (joined ? state_->leave_asked : state_->join_asked).fetch_and(~bit);
+  (joined ? state_->join_asked : state_->leave_asked).fetch_or(bit);
+}
+
+void InputSystem::SetKeyboardApart(bool apart) {
+  state_->keyboard_asked.store(apart ? 1 : 0);
 }
 
 bool InputSystem::UserHasDevice(u32 user) {

@@ -1,7 +1,8 @@
 /**
  * @file        ui/game_menu.h
- * @brief       A title's own menu over the game: a panel at the window's right edge, opened by
- *              holding a button (IUISystem::SetGameMenu)
+ * @brief       A title's own menus over the game: a panel at the window's right edge, or the whole
+ *              window in sections, opened by holding a button or two together
+ *              (IUISystem::SetGameMenu, SetSettingsMenu)
  *
  * @license     BSD 3-Clause License, as the rest of the SDK (LICENSE in the project root). Added on
  *              the feat/sdk-0.13 branch of ElGuslml/rexglue-sdk (RECOMP.md, change 142).
@@ -60,6 +61,25 @@ struct GameMenuRow {
    * empty for none. Read every frame; each file is read once while the panel shows.
    */
   MoveOnlyFunction<std::string()> picture;
+  /**
+   * kChoice in a player's panel (PlayerBarConfig::rows), whose A lists the values: each value's
+   * picture, by its index, as picture's.
+   */
+  MoveOnlyFunction<std::string(i32)> value_picture;
+  /** In a page with sections: what the row does, in the column at the right while it is chosen. */
+  std::string help;
+  /** After help, what the value now does (kChoice: its index; kSwitch: 0 or 1). Read every frame. */
+  MoveOnlyFunction<std::string(i32)> value_help;
+  /** In a page with sections: when a change applies ("From the next song"), under the help. */
+  std::string when;
+};
+
+/** A section of a menu that takes the whole window (GameMenuPage::sections). */
+struct GameMenuSection {
+  std::string title;
+  /** A line under the title over the section's rows, empty for none. */
+  std::string subtitle;
+  std::vector<GameMenuRow> rows;
 };
 
 /** What the panel shows: a title, a line under it, the rows. */
@@ -69,6 +89,15 @@ struct GameMenuPage {
   std::string title;
   std::string subtitle;
   std::vector<GameMenuRow> rows;
+  /** The panel at the window's left edge, where what its rows change is at the right. */
+  bool left = false;
+  /**
+   * With sections the menu takes the whole window, and `rows` is not used: the sections at the
+   * left, the chosen one's rows in the middle, the chosen row's help at the right. Up and down
+   * choose a section, A or right goes into its rows, B goes back to the sections and then closes;
+   * LB and RB change the section from anywhere.
+   */
+  std::vector<GameMenuSection> sections;
 };
 
 /**
@@ -83,6 +112,11 @@ struct GameMenuConfig {
    * thread. Empty: no menu.
    */
   MoveOnlyFunction<GameMenuPage(u32 language)> build;
+  /**
+   * Called on the UI thread before build, with the user whose button opened the menu, for a menu
+   * that is that player's. Empty: none.
+   */
+  MoveOnlyFunction<void(u32 user)> opening;
   /**
    * Whether the hold may open the menu now (the title's screen: not while a song plays). Asked
    * when a press of the button begins and at each read while it is held (false: no card, no
@@ -99,8 +133,26 @@ struct GameMenuConfig {
   MoveOnlyFunction<bool()> hint;
   /** Called on the UI thread after the panel closes (to save what changed). */
   MoveOnlyFunction<void()> closed;
-  /** The button held, a PadButton. */
+  /**
+   * The button held, a PadButton, or several held together (kPadStart | kPadBack). Of several, a
+   * press of one alone is the title's (withheld).
+   */
   u16 button = rex::hid::kPadBack;
+  /**
+   * With several buttons: those whose press waits for the others for a moment
+   * (GameMenu::kTogetherTime) before the title reads it, because the title would act on it. Asked
+   * when one of them is pressed, on condition's thread and with its limits. Empty: none waits,
+   * each reaches the title at once until all are held.
+   */
+  MoveOnlyFunction<u16()> withheld;
+  /**
+   * Whether the title is where the menu can cover it (its song paused), asked once the button was
+   * held for its time, on condition's thread and with its limits. While false the title reads
+   * `ready_button` pressed for a moment, as if the player had pressed it, and the menu opens once
+   * this is true; after two seconds it gives up. Empty: always.
+   */
+  MoveOnlyFunction<bool()> ready;
+  u16 ready_button = rex::hid::kPadStart;
   /**
    * How long it is held. 0: its press opens the menu at once, taken from the title (where the title
    * has no use for the button), and the card shows only as condition's hint.
@@ -108,6 +160,12 @@ struct GameMenuConfig {
   f32 hold_seconds = 2.0f;
   /** The hold's card's word beside the button (UTF-8); empty: "Menu" in the overlay's language. */
   std::string card_label;
+  /**
+   * The card small in the window's top right corner, the word before the button, for a menu told of
+   * on every screen (hint): within the margin a console title leaves empty at the screen's edge.
+   * false: the bottom right corner.
+   */
+  bool card_small = false;
   /** How much the game beside the panel is dimmed (0 none: what the panel changes is seen). */
   f32 dim = 0.45f;
 };

@@ -94,8 +94,26 @@ bool IsPrivilegeWithheld(u32 privilege) {
   }
 }
 
-/** "Name (1)": the profile's name, cut so that the number fits in its 15 characters. */
+/**
+ * A guest's own name (kernel.guest_names), or "Name (1)": the profile's name, cut so that the
+ * number fits in its 15 characters.
+ */
 std::string GuestName(u32 user_index) {
+  if (const Setting<std::string>* names = GetXAMSettings().guest_names) {
+    const std::string text = names->Get();
+    size_t start = 0;
+    for (u32 user = 1; user < user_index && start != std::string::npos; ++user) {
+      start = text.find('|', start);
+      start += start == std::string::npos ? 0 : 1;
+    }
+    if (start != std::string::npos) {
+      std::string own = UserProfile::TitleName(
+          std::string_view(text).substr(start, text.find('|', start) - start));
+      if (!own.empty()) {
+        return own;
+      }
+    }
+  }
   const std::string suffix = " (" + std::to_string(user_index) + ")";
   std::string name = CurrentXAM().GetUserProfile().GetName();
   if (name.size() + suffix.size() > 15) {

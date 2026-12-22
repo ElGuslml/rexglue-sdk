@@ -1112,6 +1112,281 @@ void GameMenuPress(UIApp& app, rex::ui::IUISystem& ui, rex::hid::IInputSystem& i
 
 }  // namespace
 
+REX_TEST_CASE("a player holds BACK for its panel, and leaves in it", "[ui][player_bar]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+  g_fake[0].states[1] = Buttons(0);
+  g_fake[0].states[2] = Buttons(0);
+  rex::ui::PlayerBarConfig config;
+  config.hold_seconds = 0.2f;
+  ui.SetPlayerBar(std::move(config));
+  // A title's frame: the bar offered, the four pads read, a frame drawn.
+  const auto frame = [&] {
+    ui.OfferPlayerBar();
+    for (u32 user = 0; user < 4; ++user) {
+      (void)input.GetState(user);
+    }
+    Frames(app, ui, renderer, 1);
+  };
+  const auto press = [&](u64 pad, u16 button) {
+    g_fake[0].states[pad] = Buttons(button);
+    frame();
+    frame();
+    g_fake[0].states[pad] = Buttons(0);
+    frame();
+    frame();
+  };
+  frame();
+  frame();
+  CHECK(ui.HasDialogs());
+  press(2, rex::hid::kPadStart);
+  REQUIRE(input.GetPlayerPlaces().users[1].joined);
+
+  // Its panel: "Leave" is the first row. User 0 goes on with the title meanwhile.
+  g_fake[0].states[2] = Buttons(rex::hid::kPadBack);
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  while (std::chrono::steady_clock::now() < until) {
+    frame();
+  }
+  g_fake[0].states[2] = Buttons(0);
+  frame();
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  ui.OfferPlayerBar();
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  g_fake[0].states[1] = Buttons(0);
+  press(2, rex::hid::kPadA);
+  CHECK_FALSE(input.GetPlayerPlaces().users[1].joined);
+
+  // User 0 leaves the same way, and the other's Start takes the first place.
+  g_fake[0].states[1] = Buttons(rex::hid::kPadBack);
+  const auto held = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  while (std::chrono::steady_clock::now() < held) {
+    frame();
+  }
+  g_fake[0].states[1] = Buttons(0);
+  frame();
+  press(1, rex::hid::kPadA);
+  CHECK_FALSE(input.GetPlayerPlaces().users[0].joined);
+  press(2, rex::hid::kPadStart);
+  CHECK(input.GetPlayerPlaces().users[0].joined);
+  g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+  ui.OfferPlayerBar();
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  g_fake[0].states[2] = Buttons(0);
+
+  // No longer offered: the bar goes.
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  Frames(app, ui, renderer, 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  Frames(app, ui, renderer, 2);
+  CHECK_FALSE(ui.HasDialogs());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a player's panel changes the title's own rows", "[ui][player_bar]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  rex::i32 value = 1;
+  int closed = 0;
+  rex::ui::PlayerBarConfig config;
+  config.hold_seconds = 0.2f;
+  config.rows = [&](u32 user, u32) {
+    CHECK(user == 0);
+    std::vector<rex::ui::GameMenuRow> rows(1);
+    rows[0].kind = rex::ui::GameMenuRow::Kind::kChoice;
+    rows[0].label = "Row";
+    rows[0].values = {"zero", "one", "two", "three"};
+    rows[0].get = [&value] { return value; };
+    rows[0].set = [&value](rex::i32 index) { value = index; };
+    rows[0].default_index = 0;
+    return rows;
+  };
+  config.closed = [&closed](u32) { ++closed; };
+  ui.SetPlayerBar(std::move(config));
+  const auto frame = [&] {
+    ui.OfferPlayerBar();
+    (void)input.GetState(0);
+    Frames(app, ui, renderer, 1);
+  };
+  const auto press = [&](u16 button) {
+    g_fake[0].states[1] = Buttons(button);
+    frame();
+    frame();
+    g_fake[0].states[1] = Buttons(0);
+    frame();
+    frame();
+  };
+  frame();
+  frame();
+  g_fake[0].states[1] = Buttons(rex::hid::kPadBack);
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  while (std::chrono::steady_clock::now() < until) {
+    frame();
+  }
+  g_fake[0].states[1] = Buttons(0);
+  frame();
+
+  CHECK(ui.IsPlayerPanelOpen());
+
+  // Left and right step, not around; X sets the default value back.
+  press(rex::hid::kPadDPadRight);
+  CHECK(value == 2);
+  press(rex::hid::kPadDPadRight);
+  press(rex::hid::kPadDPadRight);
+  CHECK(value == 3);
+  press(rex::hid::kPadX);
+  CHECK(value == 0);
+  // A lists the values: up from the first is the last, A takes it; B leaves the list as it was.
+  press(rex::hid::kPadA);
+  press(rex::hid::kPadDPadUp);
+  CHECK(value == 0);
+  press(rex::hid::kPadA);
+  CHECK(value == 3);
+  press(rex::hid::kPadA);
+  press(rex::hid::kPadDPadUp);
+  press(rex::hid::kPadB);
+  CHECK(value == 3);
+  CHECK(closed == 0);
+  // B again closes the panel, and the title drives on.
+  press(rex::hid::kPadB);
+  CHECK(closed == 1);
+  CHECK_FALSE(ui.IsPlayerPanelOpen());
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  ui.OfferPlayerBar();
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the settings menu opens with two buttons held together", "[ui][game_menu]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  GameMenuPad(input);
+  constexpr rex::u16 kStart = rex::hid::kPadStart;
+  constexpr rex::u16 kBack = rex::hid::kPadBack;
+  std::atomic<bool> paused = true;
+  int closed = 0;
+  std::array<rex::i32, 2> values = {0, 0};
+  rex::ui::GameMenuConfig config;
+  config.button = kStart | kBack;
+  config.hold_seconds = 0.3f;
+  config.withheld = [] { return kStart; };
+  config.hint = [&] { return paused.load(); };
+  config.card_small = true;
+  config.ready = [&] { return paused.load(); };
+  config.closed = [&] { ++closed; };
+  config.build = [&](rex::u32) {
+    rex::ui::GameMenuPage page;
+    page.title = "Settings";
+    page.sections.resize(2);
+    for (size_t i = 0; i < 2; ++i) {
+      rex::ui::GameMenuRow row;
+      row.kind = rex::ui::GameMenuRow::Kind::kSwitch;
+      row.label = "Row";
+      row.help = "What it does.";
+      row.when = "Now";
+      row.get = [&values, i] { return values[i]; };
+      row.set = [&values, i](rex::i32 on) { values[i] = on; };
+      page.sections[i].title = "Section";
+      page.sections[i].rows.push_back(std::move(row));
+    }
+    return page;
+  };
+  ui.SetSettingsMenu(std::move(config));
+  const auto read = [&](rex::u16 buttons) {
+    g_fake[0].states[1] = Buttons(buttons);
+    const rex::u16 seen = input.GetState(0)->state.buttons;
+    Frames(app, ui, renderer, 1);
+    return seen;
+  };
+  const auto read_for = [&](rex::u16 buttons, int ms) {
+    rex::u16 seen = 0;
+    const auto from = GameMenuClock::now();
+    while (GameMenuClock::now() - from < std::chrono::milliseconds(ms)) {
+      seen |= read(buttons);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return seen;
+  };
+
+  // BACK alone is the title's at once; START waits a moment for BACK, then is the title's too.
+  CHECK(read(kBack) == kBack);
+  CHECK(read(0) == 0);
+  CHECK(read(kStart) == 0);
+  CHECK((read_for(kStart, 250) & kStart) != 0);
+  CHECK(read(kStart) == 0);
+  read_for(0, 30);
+  // START let go before that: the title reads it as well.
+  CHECK(read(kStart) == 0);
+  CHECK((read_for(0, 60) & kStart) != 0);
+  read_for(0, 100);
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+
+  // Together but not for the time: nothing, for the title either.
+  CHECK(read(kStart) == 0);
+  CHECK(read_for(kStart | kBack, 150) == 0);
+  CHECK(read_for(0, 150) == 0);
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+
+  // For the time: open, the title at rest.
+  CHECK(read(kStart) == 0);
+  CHECK(read_for(kStart | kBack, 450) == 0);
+  CHECK(ui.IsSettingsMenuOpen());
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  read(0);
+  // On the sections: A goes into the rows, RB to the next section's, B back, B closes.
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadA);
+  CHECK(values == std::array<rex::i32, 2>{0, 0});
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadA);
+  CHECK(values == std::array<rex::i32, 2>{1, 0});
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadRightShoulder);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadA);
+  CHECK(values == std::array<rex::i32, 2>{1, 1});
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadB);
+  CHECK(ui.IsSettingsMenuOpen());
+  CHECK(closed == 0);
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadB);
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+  CHECK(closed == 1);
+
+  // The title not ready (a song playing): it reads START, once, and the menu opens when it is.
+  paused = false;
+  read(kStart);
+  CHECK((read_for(kStart | kBack, 500) & kStart) != 0);
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+  CHECK(read_for(0, 100) == 0);
+  paused = true;
+  read_for(0, 50);
+  CHECK(ui.IsSettingsMenuOpen());
+  GameMenuPress(app, ui, input, renderer, rex::hid::kPadB);
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+  // Opened by the title itself.
+  ui.OpenSettingsMenu(0);
+  read_for(0, 30);
+  CHECK(ui.IsSettingsMenuOpen());
+  ui.CloseSettingsMenu();
+  read_for(0, 30);
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+  app.Shutdown();
+}
+
 REX_TEST_CASE("the game menu's button let go early reaches the title when let go",
               "[ui][game_menu]") {
   using namespace rex::test_input;
@@ -1161,10 +1436,18 @@ REX_TEST_CASE("the game menu opens when its button is held, and B closes it", "[
   GameMenuPad(input);
   int built = 0;
   int closed = 0;
+  std::vector<rex::u32> openers;
   rex::ui::GameMenuConfig config;
+  // Told who opened it before the first page is asked for.
+  config.opening = [&](rex::u32 user) {
+    CHECK(built == 0);
+    openers.push_back(user);
+  };
   config.build = [&](rex::u32) {
     ++built;
-    return TitledPage();
+    rex::ui::GameMenuPage page = TitledPage();
+    page.left = true;  // the input is the same at either edge
+    return page;
   };
   config.closed = [&] { ++closed; };
   config.hold_seconds = 0.3f;
@@ -1172,6 +1455,7 @@ REX_TEST_CASE("the game menu opens when its button is held, and B closes it", "[
 
   CHECK_FALSE(HoldGameMenuOpen(app, ui, input, renderer));
   CHECK(built == 1);
+  CHECK(openers == std::vector<rex::u32>{0});
   CHECK(ui.IsExclusiveInputActive());
   // B closes it; the title never sees that B either.
   g_fake[0].states[1] = Buttons(rex::hid::kPadB);
