@@ -90,6 +90,9 @@ class GameMenu {
   /** Closes the panel at its next frame. Any thread. */
   void Close();
 
+  /** Whether the button's press opens the panel, with no hold (GameMenuConfig::hold_seconds). */
+  bool OpensAtPress() const;
+
   /**
    * The menu's buttons that nobody else may read now: withheld while they may still be pressed
    * together, held together, or the panel on its way.

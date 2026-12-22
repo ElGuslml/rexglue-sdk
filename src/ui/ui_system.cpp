@@ -396,7 +396,14 @@ void UISystem::State::OpenWindow() {
           rex::hid::PadState pad = raw;
           pad.buttons = static_cast<u16>(pad.buttons & ~settings_menu.HeldBack(user));
           blocked = blocked || settings_menu.IsOpen();
-          rex::hid::IInputSystem::HostFilterResult result = game_menu.Filter(user, pad, blocked);
+          // A press it hands back may be let go by then, and the others never read it. It is first
+          // of those that take the press itself: the game menu opened by it, the invite card. The
+          // ones that wait for a hold have no use for one that short. The press that makes the title
+          // ready (GameMenuConfig::ready_button), given while it hides its buttons, is the title's.
+          rex::hid::PadState handed = pad;
+          handed.buttons = static_cast<u16>(handed.buttons | (settings.add & ~settings.hide));
+          rex::hid::IInputSystem::HostFilterResult result =
+              game_menu.Filter(user, game_menu.OpensAtPress() ? handed : pad, blocked);
           const bool menu_blocked = blocked || game_menu.IsOpen();
           const rex::hid::IInputSystem::HostFilterResult bar =
               player_bar.Filter(user, pad, menu_blocked);
@@ -410,7 +417,7 @@ void UISystem::State::OpenWindow() {
           result.take = result.take || settings.take;
           const bool others_blocked =
               menu_blocked || bar.take || input->IsKeptFromTitle(user);
-          const bool card_took = invite_prompt.Filter(user, pad, others_blocked);
+          const bool card_took = invite_prompt.Filter(user, handed, others_blocked);
           const bool prompt_took = quit_prompt.Filter(user, pad, others_blocked);
           result.take = result.take || card_took || prompt_took;
           return result;

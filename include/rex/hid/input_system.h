@@ -183,7 +183,8 @@ REX_DECLARE_INTERFACE(IInputSystem, 16)
    *
    * @param user Slot 0 to 3.
    * @param state The pad as held, after deadzone and guide masking, before the block and the
-   *              buttons hidden from the title.
+   *              buttons hidden from the title; without those held since before the last block
+   *              ended (ReleaseUIBlock), which are no press of anybody's until released.
    * @param blocked A UI block hides the pad from the title.
    * @return What to do with the read (HostFilterResult); true takes it. Ignored while blocked.
    */

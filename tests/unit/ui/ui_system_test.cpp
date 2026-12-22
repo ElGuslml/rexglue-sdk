@@ -1387,6 +1387,151 @@ REX_TEST_CASE("the settings menu opens with two buttons held together", "[ui][ga
   app.Shutdown();
 }
 
+REX_TEST_CASE("a short press that the settings menu held back is the others' before the title's",
+              "[ui][game_menu]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  GameMenuPad(input);
+  constexpr rex::u16 kStart = rex::hid::kPadStart;
+  constexpr rex::u16 kBack = rex::hid::kPadBack;
+  std::atomic<bool> allowed = true;
+  std::atomic<bool> ready = true;
+  rex::ui::GameMenuConfig settings;
+  settings.button = kStart | kBack;
+  settings.hold_seconds = 0.3f;
+  settings.withheld = [] { return static_cast<rex::u16>(kStart | kBack); };
+  settings.ready = [&] { return ready.load(); };
+  settings.build = [](rex::u32) { return TitledPage(); };
+  ui.SetSettingsMenu(std::move(settings));
+  // Its press opens it.
+  rex::ui::GameMenuConfig config;
+  config.button = kBack;
+  config.hold_seconds = 0.0f;
+  config.condition = [&] { return allowed.load(); };
+  config.build = [](rex::u32) { return TitledPage(); };
+  ui.SetGameMenu(std::move(config));
+  const auto read_for = [&](rex::u16 buttons, int ms) {
+    rex::u16 seen = 0;
+    const auto from = GameMenuClock::now();
+    do {
+      g_fake[0].states[1] = Buttons(buttons);
+      seen |= input.GetState(0)->state.buttons;
+      Frames(app, ui, renderer, 1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (GameMenuClock::now() - from < std::chrono::milliseconds(ms));
+    return seen;
+  };
+
+  // BACK for less than the settings menu waits for START, and for longer: the game menu opens, once, and
+  // the title reads neither.
+  for (const int ms : {30, 200}) {
+    CAPTURE(ms);
+    CHECK(read_for(kBack, ms) == 0);
+    CHECK(read_for(0, 200) == 0);
+    CHECK(ui.IsGameMenuOpen());
+    CHECK_FALSE(ui.IsSettingsMenuOpen());
+    // The next BACK closes it.
+    CHECK(read_for(kBack, 30) == 0);
+    CHECK(read_for(0, 200) == 0);
+    CHECK_FALSE(ui.IsGameMenuOpen());
+  }
+  // Where the game menu has no use for it, the title reads it; START too.
+  allowed = false;
+  CHECK((read_for(kBack, 30) | read_for(0, 200)) == kBack);
+  CHECK((read_for(kStart, 30) | read_for(0, 200)) == kStart);
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  allowed = true;
+  CHECK((read_for(kStart, 30) | read_for(0, 200)) == kStart);
+  CHECK_FALSE(ui.IsGameMenuOpen());
+
+  // The invite card takes a START that short as well, which does not join.
+  int answers = 0;
+  ui.ShowInvitePrompt("Friend", [&](bool) { ++answers; });
+  Frames(app, ui, renderer, 3);
+  REQUIRE(ui.IsInvitePromptOpen());
+  CHECK((read_for(kStart, 30) | read_for(0, 200)) == 0);
+  CHECK(answers == 0);
+  // But not the START that makes the title ready for the settings menu.
+  ready = false;
+  CHECK(read_for(kStart | kBack, 500) == kStart);
+  CHECK(ui.IsInvitePromptOpen());
+  ready = true;
+  read_for(0, 50);
+  CHECK(ui.IsSettingsMenuOpen());
+  ui.CloseSettingsMenu();
+  read_for(0, 50);
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+
+  // A game menu that waits for a hold leaves the short press to the title.
+  rex::ui::GameMenuConfig held;
+  held.button = kBack;
+  held.hold_seconds = 0.5f;
+  held.build = [](rex::u32) { return TitledPage(); };
+  ui.SetGameMenu(std::move(held));
+  CHECK((read_for(kBack, 30) | read_for(0, 200)) == kBack);
+  CHECK_FALSE(ui.IsGameMenuOpen());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the START that accepts the on-screen keyboard is not the title's, let go soon or late",
+              "[ui][game_menu]") {
+  using namespace rex::test_input;
+  UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::hid::IInputSystem& input = app.GetInput();
+  NullRenderer renderer;
+  GameMenuPad(input);
+  constexpr rex::u16 kStart = rex::hid::kPadStart;
+  constexpr rex::u16 kBack = rex::hid::kPadBack;
+  rex::ui::GameMenuConfig settings;
+  settings.button = kStart | kBack;
+  settings.hold_seconds = 0.3f;
+  settings.withheld = [] { return static_cast<rex::u16>(kStart | kBack); };
+  settings.build = [](rex::u32) { return TitledPage(); };
+  ui.SetSettingsMenu(std::move(settings));
+  const auto read_for = [&](rex::u16 buttons, int ms) {
+    rex::u16 seen = 0;
+    const auto from = GameMenuClock::now();
+    do {
+      g_fake[0].states[1] = Buttons(buttons);
+      seen |= input.GetState(0)->state.buttons;
+      Frames(app, ui, renderer, 1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    } while (GameMenuClock::now() - from < std::chrono::milliseconds(ms));
+    return seen;
+  };
+
+  for (const int ms : {30, 250}) {
+    CAPTURE(ms);
+    int calls = 0;
+    ui.ShowPrompt({.title = "Name", .text_input = true, .default_text = "ab"},
+                  [&](const rex::ui::PromptResult& result) {
+                    ++calls;
+                    CHECK_FALSE(result.canceled);
+                  });
+    CHECK(read_for(0, 50) == 0);
+    REQUIRE(ui.HasDialogs());
+    // The keyboard reads the press and closes before the title reads the pad again.
+    g_fake[0].states[1] = Buttons(kStart);
+    Frames(app, ui, renderer, 3);
+    REQUIRE(calls == 1);
+    REQUIRE_FALSE(ui.HasDialogs());
+    CHECK(read_for(kStart, ms) == 0);
+    CHECK(read_for(0, 250) == 0);
+    // The next one is the title's.
+    CHECK((read_for(kStart, 30) | read_for(0, 250)) == kStart);
+  }
+  CHECK_FALSE(ui.IsSettingsMenuOpen());
+  app.Shutdown();
+}
+
 REX_TEST_CASE("the game menu's button let go early reaches the title when let go",
               "[ui][game_menu]") {
   using namespace rex::test_input;
