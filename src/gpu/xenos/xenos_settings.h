@@ -29,6 +29,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(i32, present_safe_area_x, 90, "Horizontal title safe area percent", Range{50, 100});
   REX_SETTING(i32, present_safe_area_y, 90, "Vertical title safe area percent", Range{50, 100});
   REX_SETTING(bool, present_dither, false, "Dither when presenting to an 8 bit swap chain");
+  REX_SETTING(i32, present_sharpness, 0,
+              "Contrast adaptive sharpening when presenting at another size than drawn, in percent, "
+              "instead of the bilinear filter. 0 is the bilinear filter. PS5 only",
+              Range{0, 100}, kRequiresRestart);
   REX_SETTING(bool, present_allow_overscan_cutoff, false, "Allow cutting off overscan");
   REX_SETTING(std::string, readback_resolve, "none",
               "Controls CPU readback of render to texture resolve results",

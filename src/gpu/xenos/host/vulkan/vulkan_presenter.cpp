@@ -48,6 +48,7 @@ namespace vulkan {
 namespace shaders {
 #include "../shaders/vulkan_spirv/guest_output_bilinear_dither_ps.h"
 #include "../shaders/vulkan_spirv/guest_output_bilinear_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_sharp_ps.h"
 #include "../shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
 }  // namespace shaders
 
@@ -1160,6 +1161,13 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
                                         swapchain_effect_pipeline.swapchain_pipeline);
         }
         if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
+          REXUI_INFO("VulkanPresenter: {}x{} shown at {}x{}, filter {}, sharpness {:.2f}",
+                     guest_output_flow.properties.frontbuffer_width,
+                     guest_output_flow.properties.frontbuffer_height,
+                     guest_output_flow.effect_output_size.first,
+                     guest_output_flow.effect_output_size.second,
+                     swapchain_effect == GuestOutputPaintEffect::kSharp ? "CAS" : "bilinear",
+                     guest_output_flow.sharpness);
           REX_ASSERT(guest_output_paint_fs_[static_cast<size_t>(swapchain_effect)] !=
                      VK_NULL_HANDLE);
           swapchain_effect_pipeline.swapchain_pipeline = CreateGuestOutputPaintPipeline(
@@ -1253,11 +1261,16 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         u32 effect_constants_size = 0;
         union {
           BilinearConstants bilinear;
+          SharpConstants sharp;
         } effect_constants;
         switch (guest_output_paint_pipeline_layout_index) {
           case kGuestOutputPaintPipelineLayoutIndexBilinear: {
             effect_constants_size = sizeof(effect_constants.bilinear);
             effect_constants.bilinear.Initialize(guest_output_flow);
+          } break;
+          case kGuestOutputPaintPipelineLayoutIndexSharp: {
+            effect_constants_size = sizeof(effect_constants.sharp);
+            effect_constants.sharp.Initialize(guest_output_flow);
           } break;
           default:
             break;
@@ -1500,6 +1513,9 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
       case kGuestOutputPaintPipelineLayoutIndexBilinear:
         guest_output_paint_push_constant_range.size = sizeof(BilinearConstants);
         break;
+      case kGuestOutputPaintPipelineLayoutIndexSharp:
+        guest_output_paint_push_constant_range.size = sizeof(SharpConstants);
+        break;
       default:
         REX_UNHANDLED_CASE(static_cast<GuestOutputPaintPipelineLayoutIndex>(i));
         continue;
@@ -1538,6 +1554,10 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
       case GuestOutputPaintEffect::kBilinearDither:
         shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputBilinearDitherPS);
         shader_module_create_info.pCode = shaders::kGuestOutputBilinearDitherPS;
+        break;
+      case GuestOutputPaintEffect::kSharp:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputSharpPS);
+        shader_module_create_info.pCode = shaders::kGuestOutputSharpPS;
         break;
       default:
         continue;

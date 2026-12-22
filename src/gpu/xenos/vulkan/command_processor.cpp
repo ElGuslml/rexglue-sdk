@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -609,6 +610,24 @@ void VulkanCommandProcessor::InitializeShaderStorage(const std::filesystem::path
                                                      u32 title_id, bool blocking) {
   CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking);
   pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking);
+  const auto start = std::chrono::steady_clock::now();
+  const std::vector<std::array<u32, 3>> render_target_pipelines =
+      pipeline_cache_->TakeStoredRenderTargetPipelines();
+  render_target_cache_->CreateStoredPipelines(render_target_pipelines);
+  REXGPU_INFO("[shader storage] {} render target pipelines compiled in {} ms",
+              render_target_pipelines.size(),
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - start)
+                  .count());
+#if REX_PLATFORM_PS5
+  rex::ps5_profile::g_storage_loaded.store(true, std::memory_order_relaxed);
+#endif
+}
+
+void VulkanCommandProcessor::StoreRenderTargetPipeline(u32 kind, u32 key_1, u32 key_2) {
+  if (pipeline_cache_) {
+    pipeline_cache_->StoreRenderTargetPipeline(kind, key_1, key_2);
+  }
 }
 
 bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
@@ -2145,6 +2164,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
                                        u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
 #if REX_PLATFORM_PS5
+  rex::ps5_profile::g_renderer_thread.store(pthread_self(), std::memory_order_relaxed);
   rex::ps5_profile::MarkFrame();
 #endif
   REX_PS5_PROFILE(kSwap);
@@ -3668,7 +3688,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                 &pipeline_is_placeholder);
   if (GetXenosSettings().async_shader_compilation.Get() && pipeline_is_placeholder) {
-    frame_used_async_placeholder_pipeline_ = true;
+    frame_used_async_placeholder_pipeline_ = !GetVulkanSettings().async_no_wait.Get();
     return true;
   }
   if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {

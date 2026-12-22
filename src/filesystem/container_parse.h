@@ -13,6 +13,7 @@
 
 #include <cstring>
 #include <optional>
+#include <filesystem>
 #include <span>
 #include <string>
 #include <vector>
@@ -44,6 +45,52 @@ inline bool IsInBounds(std::span<const u8> bytes, u64 offset, u64 length) {
   return offset <= bytes.size() && bytes.size() - offset >= length;
 }
 
+/**
+ * The bytes of a package: mapped, or read from the open file as they are asked for. The PS5 reads:
+ * mapping a file there costs the time of reading all of it (measured: 14 packages of 3 GB, 12.7 s
+ * for their headers alone).
+ */
+class PackageBytes {
+ public:
+  PackageBytes(std::span<const u8> mapped) : mapped_(mapped), size_(mapped.size()) {}
+  PackageBytes(int file, u64 size) : file_(file), size_(size) {}
+
+  [[nodiscard]] u64 size() const { return size_; }
+
+  /** Copies a range out. False when it does not fit inside the file or cannot be read. */
+  bool Copy(u64 offset, void* out, u64 length) const;
+
+ private:
+  std::span<const u8> mapped_;
+  int file_ = -1;
+  u64 size_ = 0;
+};
+
+template <typename T>
+std::optional<T> ReadAt(const PackageBytes& bytes, u64 offset) {
+  T value;
+  if (!bytes.Copy(offset, &value, sizeof(T))) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+/** A file open for reading, closed with it. */
+class PackageFile {
+ public:
+  explicit PackageFile(const std::filesystem::path& path);
+  ~PackageFile();
+  PackageFile(const PackageFile&) = delete;
+  PackageFile& operator=(const PackageFile&) = delete;
+
+  [[nodiscard]] bool IsOpen() const { return file_ >= 0; }
+  [[nodiscard]] PackageBytes Bytes() const { return {file_, size_}; }
+
+ private:
+  int file_ = -1;
+  u64 size_ = 0;
+};
+
 inline rex::Error Corrupt(std::string message) {
   return BuildError(FileSystemError::kCorrupt, std::move(message));
 }
@@ -56,7 +103,7 @@ inline rex::Error Corrupt(std::string message) {
  * @param nodes The node list to fill.
  * @return kCorrupt when a table, a chain or an index is out of range.
  */
-[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, std::span<const u8> file,
+[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, const PackageBytes& file,
                                      std::vector<ContainerNode>& nodes);
 
 /**
