@@ -184,7 +184,10 @@ class KeyboardPromptDialog::Impl {
   Result Draw(ImGuiIO& io) {
     now_ = Clock::now();
     PollController();
+#ifndef __PROSPERO__
+    // The PS5's keyboard is a guitar, read as a controller above: its keys must not type, nor its knob (Escape) cancel.
     PollKeyboard(io);
+#endif
     Paint(io);
     return result_;
   }
@@ -338,6 +341,11 @@ class KeyboardPromptDialog::Impl {
         held |= kKeyRT;
       if (buttons & rex::hid::kPadStart)
         held |= kKeyStart;
+#ifdef __PROSPERO__
+      // A guitar has no triggers: its Star Power button is the shift.
+      if (buttons & rex::hid::kPadBack)
+        held |= kKeyLT;
+#endif
     }
     has_controller_ = any;
     if (!primed_) {
