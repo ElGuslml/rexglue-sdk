@@ -19,6 +19,7 @@
 #include <rex/bit.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
+#include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/shared_memory.h"
 #include <rex/math.h>
 #include <rex/memory.h>
@@ -38,6 +39,15 @@ void SharedMemory::InitializeCommon() {
   num_system_page_flags_ = ((kBufferSize >> page_size_log2_) + 63) / 64;
   system_page_flags_valid_.assign(num_system_page_flags_, 0);
   system_page_flags_valid_and_gpu_written_.assign(num_system_page_flags_, 0);
+
+#if REX_PLATFORM_PS5
+  hot_pages_enabled_ = true;
+  hot_pages_.assign(num_system_page_flags_, 0);
+  hot_page_faults_.assign(size_t{num_system_page_flags_} << 6, 0);
+  hot_page_shadows_.clear();
+  hot_page_shadows_.resize(size_t{num_system_page_flags_} << 6);
+  hot_page_shadow_count_ = 0;
+#endif
 
   write_listener_ = write_watch_.AddWriteListener(*this);
   write_listener_registered_ = true;
@@ -68,6 +78,12 @@ void SharedMemory::ShutdownCommon() {
     write_listener_registered_ = false;
   }
 
+  hot_pages_enabled_ = false;
+  hot_pages_.clear();
+  hot_page_faults_.clear();
+  hot_page_shadows_.clear();
+  hot_page_shadow_count_ = 0;
+
   if (host_gpu_memory_sparse_used_bytes_) {
     host_gpu_memory_sparse_used_bytes_ = 0;
     REX_PROFILE_PLOT("gpu/shared_memory/host_gpu_memory_sparse_used_mb", 0);
@@ -89,6 +105,8 @@ void SharedMemory::ShutdownCommon() {
 
 void SharedMemory::InvalidateAllPages() {
   auto lock = AcquireLock();
+  // Everything is to be uploaded again. The shadows are the renderer's thread's to drop.
+  hot_shadows_stale_.store(true, std::memory_order_release);
 
   std::fill(system_page_flags_valid_.begin(), system_page_flags_valid_.end(), static_cast<u64>(0));
   std::fill(system_page_flags_valid_and_gpu_written_.begin(),
@@ -97,6 +115,7 @@ void SharedMemory::InvalidateAllPages() {
 
 void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
   auto lock = AcquireLock();
+  hot_shadows_stale_.store(true, std::memory_order_release);
 
   system_page_flags_valid_ = system_page_flags_valid_and_gpu_written_;
 }
@@ -299,6 +318,8 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
   u32 valid_block_first = valid_page_first >> 6;
   u32 valid_block_last = valid_page_last >> 6;
 
+  const bool allow_hot = hot_pages_enabled_ && hot_pages_allowed_ && !written_by_gpu;
+  hot_upload_pages_.clear();
   {
     auto lock = AcquireLock();
 
@@ -310,16 +331,169 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
       if (i == valid_block_last && (valid_page_last & 63) != 63) {
         valid_bits &= (static_cast<u64>(1) << ((valid_page_last & 63) + 1)) - 1;
       }
+      if (allow_hot) {
+        // Hot pages stay invalid and unwatched, but not those something (a texture) watches.
+        u64 hot = hot_pages_[i] & valid_bits;
+        while (hot) {
+          const u32 bit = static_cast<u32>(rex::tzcnt(hot));
+          hot &= hot - 1;
+          const u32 page = (i << 6) + bit;
+          if ((hot_page_shadows_[page].data ||
+               hot_page_shadow_count_ + hot_upload_pages_.size() < kHotPageMaxShadows) &&
+              !PageHasRangeWatch(page)) {
+            hot_upload_pages_.push_back(page);
+            valid_bits &= ~(static_cast<u64>(1) << bit);
+          }
+        }
+      }
       system_page_flags_valid_[i] |= valid_bits;
       u64& gpu_written = system_page_flags_valid_and_gpu_written_[i];
       gpu_written = written_by_gpu ? (gpu_written | valid_bits) : (gpu_written & ~valid_bits);
     }
   }
 
-  if (write_listener_registered_) {
-    write_watch_.WatchPhysicalWrites({valid_page_first << page_size_log2_,
-                                      (valid_page_last - valid_page_first + 1) << page_size_log2_});
+  if (hot_pages_enabled_) {
+    // The GPU's copies change. A hot page gets a new shadow, taken before UploadRanges copies the
+    // page: a write between the two is found by the next compare.
+    size_t next_hot = 0;
+    for (u32 page = valid_page_first; page <= valid_page_last; ++page) {
+      if (next_hot < hot_upload_pages_.size() && hot_upload_pages_[next_hot] == page) {
+        ++next_hot;
+        SnapshotHotPage(page);
+      } else {
+        DropHotPageShadow(page);
+      }
+    }
   }
+
+  if (write_listener_registered_) {
+    // The runs between the hot pages.
+    u32 run_first = valid_page_first;
+    const auto watch_until = [&](u32 page_end) {
+      if (page_end > run_first) {
+        write_watch_.WatchPhysicalWrites(
+            {run_first << page_size_log2_, (page_end - run_first) << page_size_log2_});
+      }
+    };
+    for (const u32 hot_page : hot_upload_pages_) {
+      watch_until(hot_page);
+      run_first = hot_page + 1;
+    }
+    watch_until(valid_page_last + 1);
+  }
+}
+
+void SharedMemory::SnapshotHotPage(u32 page) {
+  const u32 page_bytes = static_cast<u32>(1) << page_size_log2_;
+  const u8* guest = GetPhysicalForRead(physical_memory_, page << page_size_log2_, page_bytes);
+  if (!guest) {
+    DropHotPageShadow(page);
+    return;
+  }
+  HotPageShadow& shadow = hot_page_shadows_[page];
+  if (!shadow.data) {
+    shadow.data = std::make_unique_for_overwrite<u8[]>(page_bytes);
+    ++hot_page_shadow_count_;
+  }
+  std::memcpy(shadow.data.get(), guest, page_bytes);
+  shadow.verified = UINT64_MAX;
+  shadow.epoch = hot_check_epoch_;
+  shadow.uploaded_frame = hot_frame_;
+}
+
+void SharedMemory::DropStaleHotPageShadows() {
+  if (hot_shadows_stale_.load(std::memory_order_relaxed) &&
+      hot_shadows_stale_.exchange(false, std::memory_order_acquire)) {
+    for (u32 page = 0; page < hot_page_shadows_.size(); ++page) {
+      DropHotPageShadow(page);
+    }
+  }
+}
+
+bool SharedMemory::HotPageBytesCurrent(u32 page, u32 begin, u32 end) {
+  HotPageShadow& shadow = hot_page_shadows_[page];
+  if (!shadow.data) {
+    return false;
+  }
+  if (shadow.epoch != hot_check_epoch_) {
+    shadow.epoch = hot_check_epoch_;
+    shadow.verified = 0;
+  }
+  const u32 line_log2 = page_size_log2_ - 6;
+  const u32 line_bytes = static_cast<u32>(1) << line_log2;
+  const u8* guest = nullptr;
+  for (u32 line = begin >> line_log2; line <= (end - 1) >> line_log2; ++line) {
+    const u64 bit = static_cast<u64>(1) << line;
+    if (shadow.verified & bit) {
+      continue;
+    }
+    if (!guest) {
+      guest = GetPhysicalForRead(physical_memory_, page << page_size_log2_,
+                                 static_cast<u32>(1) << page_size_log2_);
+      if (!guest) {
+        return false;
+      }
+    }
+    // The first and the last line only where requested: the guest may be writing next to it.
+    const u32 first = std::max(begin, line << line_log2);
+    const u32 last = std::min(end, (line + 1) << line_log2);
+    if (std::memcmp(shadow.data.get() + first, guest + first, last - first) != 0) {
+      return false;
+    }
+    if (last - first == line_bytes) {
+      shadow.verified |= bit;
+    }
+  }
+  return true;
+}
+
+bool SharedMemory::RangeCurrent(u32 start, u32 length) {
+  const u32 end = start + length;
+  const u32 page_last = (end - 1) >> page_size_log2_;
+  for (u32 page = start >> page_size_log2_; page <= page_last; ++page) {
+    const u64 valid = std::atomic_ref<u64>(system_page_flags_valid_[page >> 6])
+                          .load(std::memory_order_acquire);
+    if ((valid >> (page & 63)) & 1) {
+      continue;
+    }
+    const u32 page_start = page << page_size_log2_;
+    if (!hot_pages_enabled_ ||
+        !HotPageBytesCurrent(page, std::max(start, page_start) - page_start,
+                             std::min(end - page_start, static_cast<u32>(1) << page_size_log2_))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void SharedMemory::AdvanceHotCheckEpoch() {
+  ++hot_check_epoch_;
+}
+
+void SharedMemory::OnFrameSwapped() {
+  ++hot_frame_;
+  if (!hot_pages_enabled_ || hot_frame_ % kHotPageSweepFrames != 0) {
+    return;
+  }
+  auto lock = AcquireLock();
+  for (u32 page = 0; page < hot_page_shadows_.size(); ++page) {
+    const HotPageShadow& shadow = hot_page_shadows_[page];
+    if (!shadow.data || hot_frame_ - shadow.uploaded_frame >= kHotPageSweepFrames) {
+      DropHotPageShadow(page);
+      hot_pages_[page >> 6] &= ~(static_cast<u64>(1) << (page & 63));
+      hot_page_faults_[page] = 0;
+    }
+  }
+}
+
+bool SharedMemory::PageHasRangeWatch(u32 page) const {
+  for (const WatchNode* node = watch_buckets_[page << page_size_log2_ >> kWatchBucketSizeLog2];
+       node != nullptr; node = node->bucket_node_next) {
+    if (page >= node->range->page_first && page <= node->range->page_last) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void SharedMemory::UnlinkWatchRange(WatchRange* range) {
@@ -348,6 +522,10 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
   if (ranges == nullptr || !count) {
     return true;
   }
+
+  // Textures: their pages are to be valid and watched.
+  hot_pages_allowed_ = false;
+  DropStaleHotPageShadows();
 
   std::vector<std::pair<u32, u32>>& merged_ranges = merged_ranges_;
   merged_ranges.clear();
@@ -500,6 +678,31 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
     }
   }
 
+  if (hot_pages_allowed_ && !upload_ranges_.empty()) {
+    // One range (RequestRange): without the hot pages whose requested bytes did not change.
+    REX_ASSERT(merged_count == 1);
+    const u32 start = merged[0].first;
+    const u32 end = start + merged[0].second;
+    std::vector<std::pair<u32, u32>>& kept = merged_ranges_;
+    kept.clear();
+    for (const std::pair<u32, u32>& upload_range : upload_ranges_) {
+      for (u32 page = upload_range.first; page < upload_range.first + upload_range.second; ++page) {
+        const u32 page_start = page << page_size_log2_;
+        if (HotPageBytesCurrent(
+                page, std::max(start, page_start) - page_start,
+                std::min(end - page_start, static_cast<u32>(1) << page_size_log2_))) {
+          continue;
+        }
+        if (!kept.empty() && kept.back().first + kept.back().second == page) {
+          ++kept.back().second;
+        } else {
+          kept.emplace_back(page, 1);
+        }
+      }
+    }
+    upload_ranges_.swap(kept);
+  }
+
   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_count", static_cast<u32>(request_count));
   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_merged_count", static_cast<u32>(merged_count));
   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_upload_count",
@@ -512,7 +715,7 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
   return UploadRanges(upload_ranges_);
 }
 
-bool SharedMemory::RequestRange(u32 start, u32 length) {
+bool SharedMemory::RequestRange(u32 start, u32 length, bool whole_pages) {
   if (!length) {
     return true;
   }
@@ -525,7 +728,13 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
   if (!AllocateHostGPUMemory(start, length)) {
     return false;
   }
+  hot_pages_allowed_ = hot_pages_enabled_ && !whole_pages;
+  DropStaleHotPageShadows();
   const std::pair<u32, u32> range(start, length);
+  // Without the lock, as in RequestRanges.
+  if (whole_pages ? RangesValid(&range, 1) : RangeCurrent(start, length)) {
+    return true;
+  }
   return UploadMergedRanges(&range, 1, 1);
 }
 
@@ -543,7 +752,18 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   u32 block_first = page_first >> 6;
   u32 block_last = page_last >> 6;
 
+  const u32 written_page_first = page_first;
+  const u32 written_page_last = page_last;
   if (!exact_range) {
+    if (hot_pages_enabled_) {
+      // Written again and again after uploads: no longer watched (see HotPageShadow).
+      for (u32 page = page_first; page <= page_last; ++page) {
+        u8& faults = hot_page_faults_[page];
+        if (faults < kHotPageFaults && ++faults == kHotPageFaults) {
+          hot_pages_[page >> 6] |= static_cast<u64>(1) << (page & 63);
+        }
+      }
+    }
     if (page_first & 63) {
       u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
       gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
@@ -554,6 +774,22 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
       gpu_written_end &= ~((static_cast<u64>(1) << ((page_last & 63) + 1)) - 1);
       page_last = (page_last & ~static_cast<u32>(63)) +
                   (std::max(rex::tzcnt(gpu_written_end), static_cast<u8>(1)) - 1);
+    }
+    if (hot_pages_enabled_) {
+      // Not into watched pages next to the written ones: they are protected, a write to them faults
+      // on its own, and their textures would be loaded again from unchanged data.
+      for (u32 bucket = page_first << page_size_log2_ >> kWatchBucketSizeLog2;
+           bucket <= page_last << page_size_log2_ >> kWatchBucketSizeLog2; ++bucket) {
+        for (const WatchNode* node = watch_buckets_[bucket]; node != nullptr;
+             node = node->bucket_node_next) {
+          const WatchRange& watched = *node->range;
+          if (watched.page_last < written_page_first) {
+            page_first = std::max(page_first, watched.page_last + 1);
+          } else if (watched.page_first > written_page_last) {
+            page_last = std::min(page_last, watched.page_first - 1);
+          }
+        }
+      }
     }
   }
 

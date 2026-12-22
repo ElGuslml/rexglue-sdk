@@ -676,6 +676,7 @@ void CommandProcessor::ReturnFromWait(bool /*is_memory*/, u32 /*address*/, u32 /
 
 u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
   REX_PROFILE_SCOPE("gpu");
+  OnGuestSync();
 
   u8* primary_buffer =
       GetPhysicalForWrite(physical_memory_, primary_buffer_ptr_, primary_buffer_size_);
@@ -1020,6 +1021,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
                                                     [[maybe_unused]] u32 packet,
                                                     [[maybe_unused]] u32 count) {
   REX_PROFILE_SCOPE("gpu");
+  OnGuestSync();
 
   u32 cpu_mask = reader->ReadAndSwap<u32>();
   for (int n = 0; n < 6; n++) {
@@ -1035,6 +1037,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
                                                   [[maybe_unused]] u32 packet, u32 count) {
   REX_PROFILE_SCOPE("gpu");
+  OnGuestSync();
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   {
@@ -1166,6 +1169,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
       }
     }
   } while (!matched);
+
+  // The coherency status is the renderer's own: it says nothing about the guest.
+  if (is_memory || poll_reg_addr != std::to_underlying(xenos::Register::COHER_STATUS_HOST)) {
+    OnGuestSync();
+  }
 
   return true;
 }
