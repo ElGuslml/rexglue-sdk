@@ -1,0 +1,136 @@
+/**
+ * @file        rex/ps5_profile.h
+ *
+ * @brief       Where a frame's time goes on the PS5: waits and work of the renderer, processor time
+ *              by thread. The title prints and clears the sums (nothing is printed here).
+ */
+
+#pragma once
+
+#include <rex/platform.h>
+
+#if REX_PLATFORM_PS5
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <ctime>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <pthread.h>
+
+namespace rex::ps5_profile {
+
+enum Section : int {
+  kFenceWait,  // the renderer waits for the graphics chip
+  kIdle,       // the renderer waits for the game's commands
+  kRegWait,    // the renderer waits for a value the game writes
+  kSubmit,     // command buffers recorded and submitted
+  kSwap,       // a frame handed to the presenter (its submission included)
+  kDraw,       // draws translated
+  kPipeline,   // pipelines compiled
+  kAcquire,    // a swapchain image waited for
+  kPresent,    // a present
+  kSectionCount,
+};
+
+inline constexpr std::array<const char*, kSectionCount> kSectionNames = {
+    "gpu_wait", "idle", "reg_wait", "submit", "swap", "draw", "pipeline", "acquire", "present"};
+
+inline std::uint64_t Now() {
+  timespec time{};
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return std::uint64_t(time.tv_sec) * 1000000000ull + std::uint64_t(time.tv_nsec);
+}
+
+struct Sum {
+  std::atomic<std::uint64_t> ns{0};
+  std::atomic<std::uint64_t> count{0};
+};
+inline std::array<Sum, kSectionCount> g_sums;
+
+class Scope {
+ public:
+  explicit Scope(Section section) : section_(section), start_(Now()) {}
+  ~Scope() {
+    g_sums[section_].ns.fetch_add(Now() - start_, std::memory_order_relaxed);
+    g_sums[section_].count.fetch_add(1, std::memory_order_relaxed);
+  }
+  Scope(const Scope&) = delete;
+  Scope& operator=(const Scope&) = delete;
+
+ private:
+  Section section_;
+  std::uint64_t start_;
+};
+
+// The time between the title's frames, by length: up to 9, 13, 18, 26, 51 ms, and longer.
+inline constexpr std::array<std::uint64_t, 5> kFrameLimitsUs = {9000, 13000, 18000, 26000, 51000};
+inline std::array<std::atomic<std::uint32_t>, kFrameLimitsUs.size() + 1> g_frames;
+inline std::atomic<std::uint64_t> g_longest_frame_ns{0};
+
+// One thread calls it: the renderer's.
+inline void MarkFrame() {
+  static std::uint64_t last = 0;
+  const std::uint64_t now = Now();
+  if (last != 0) {
+    const std::uint64_t length = now - last;
+    std::size_t bucket = 0;
+    while (bucket < kFrameLimitsUs.size() && length > kFrameLimitsUs[bucket] * 1000) {
+      ++bucket;
+    }
+    g_frames[bucket].fetch_add(1, std::memory_order_relaxed);
+    if (length > g_longest_frame_ns.load(std::memory_order_relaxed)) {
+      g_longest_frame_ns.store(length, std::memory_order_relaxed);
+    }
+  }
+  last = now;
+}
+
+struct ThreadEntry {
+  pthread_t thread;
+  std::uint64_t last_ns;
+  std::string name;  // the console has no pthread_get_name_np
+};
+inline std::mutex g_threads_mutex;
+inline std::vector<ThreadEntry> g_threads;
+
+// Lists the calling thread while it runs: a finished thread's clock must not be read.
+class ThreadScope {
+ public:
+  ThreadScope() {
+    std::lock_guard lock(g_threads_mutex);
+    g_threads.push_back({pthread_self(), 0, {}});
+  }
+  ~ThreadScope() {
+    std::lock_guard lock(g_threads_mutex);
+    std::erase_if(g_threads,
+                  [](const ThreadEntry& entry) { return pthread_equal(entry.thread, pthread_self()); });
+  }
+  ThreadScope(const ThreadScope&) = delete;
+  ThreadScope& operator=(const ThreadScope&) = delete;
+};
+
+inline void NameThread(pthread_t thread, std::string_view name) {
+  std::lock_guard lock(g_threads_mutex);
+  for (ThreadEntry& entry : g_threads) {
+    if (pthread_equal(entry.thread, thread)) {
+      entry.name = name;
+    }
+  }
+}
+
+}  // namespace rex::ps5_profile
+
+#define REX_PS5_PROFILE(section) \
+  const rex::ps5_profile::Scope ps5_profile_scope(rex::ps5_profile::section)
+
+#else
+
+#define REX_PS5_PROFILE(section) static_cast<void>(0)
+
+#endif

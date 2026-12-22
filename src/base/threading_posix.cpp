@@ -8,6 +8,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <rex/ps5_profile.h>
 #include <rex/platform/socket.h>
 #include <rex/platform.h>
 #include <rex/platform/exception_handler.h>
@@ -1269,6 +1270,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
       }
 #elif REX_PLATFORM_PS5
       pthread_set_name_np(thread_, std::string(name).c_str());
+      rex::ps5_profile::NameThread(thread_, name);
 #else
       pthread_setname_np(thread_, std::string(name).c_str());
 #endif
@@ -2265,6 +2267,9 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
   SetCurrentThreadName("");
   detail::RegisterCurrentThread();
   PrepareThreadForCrash();
+#if REX_PLATFORM_PS5
+  const rex::ps5_profile::ThreadScope profile_thread;
+#endif
 
   std::unique_ptr<ThreadStartData> start_data(static_cast<ThreadStartData*>(parameter));
   REX_ASSERT(start_data != nullptr);
@@ -2356,6 +2361,7 @@ void SetCurrentThreadName(const std::string_view name) {
   pthread_setname_np(std::string(name).c_str());
 #elif REX_PLATFORM_PS5
   pthread_set_name_np(pthread_self(), std::string(name).c_str());
+  rex::ps5_profile::NameThread(pthread_self(), name);
 #else
   pthread_setname_np(pthread_self(), std::string(name).c_str());
 #endif

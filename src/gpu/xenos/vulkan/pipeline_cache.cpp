@@ -29,6 +29,7 @@
 
 #include <format>
 
+#include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
@@ -3091,6 +3092,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
   VkPipeline pipeline;
+  REX_PS5_PROFILE(kPipeline);
   VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
                                                          &pipeline_create_info, nullptr, &pipeline);
   if (create_result != VK_SUCCESS) {

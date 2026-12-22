@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
@@ -1010,9 +1011,13 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
 
   VkSemaphore acquire_semaphore = paint_submission.GetAcquireSemaphore();
   u32 swapchain_image_index;
-  VkResult acquire_result =
-      dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
-                                VK_NULL_HANDLE, &swapchain_image_index);
+  VkResult acquire_result;
+  {
+    REX_PS5_PROFILE(kAcquire);
+    acquire_result =
+        dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
+                                  VK_NULL_HANDLE, &swapchain_image_index);
+  }
   switch (acquire_result) {
     case VK_SUCCESS:
     case VK_SUBOPTIMAL_KHR:
@@ -1405,6 +1410,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   present_info.pResults = nullptr;
   VkResult present_result;
   {
+    REX_PS5_PROFILE(kPresent);
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
     present_result = dfn.vkQueuePresentKHR(queue_acquisition.GetQueue(), &present_info);

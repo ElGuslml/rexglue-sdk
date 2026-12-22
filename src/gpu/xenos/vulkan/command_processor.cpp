@@ -26,6 +26,7 @@
 #include <SPIRV/GlslangToSpv.h>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/build_info.h>
+#include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
 #include <rex/bit.h>
@@ -2137,6 +2138,10 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
 void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                        u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
+#if REX_PLATFORM_PS5
+  rex::ps5_profile::MarkFrame();
+#endif
+  REX_PS5_PROFILE(kSwap);
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -3412,6 +3417,7 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
 
 bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
+  REX_PS5_PROFILE(kDraw);
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -4697,6 +4703,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     // Waiting on many fences in one call fails on some drivers, so wait in chunks.
     constexpr size_t kFenceWaitChunkSize = 32;
     const size_t fences_to_await = static_cast<size_t>(await_submission - submission_completed_);
+    REX_PS5_PROFILE(kFenceWait);
     while (fences_awaited < fences_to_await) {
       const u32 chunk_size =
           static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -4944,6 +4951,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+  REX_PS5_PROFILE(kSubmit);
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();

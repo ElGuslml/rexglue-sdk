@@ -22,6 +22,7 @@
 
 #include <format>
 
+#include <rex/ps5_profile.h>
 #include <rex/bit.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
@@ -303,6 +304,7 @@ void CommandProcessor::WorkerThreadMain() {
     u32 write_ptr_index = write_ptr_index_.load();
     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
       REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
+      REX_PS5_PROFILE(kIdle);
       PrepareForWait();
       do {
         const int wait_time_ms = 5;
@@ -1080,6 +1082,7 @@ bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* re
 bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reader,
                                                        [[maybe_unused]] u32 packet,
                                                        [[maybe_unused]] u32 count) {
+  REX_PS5_PROFILE(kRegWait);
   REX_PROFILE_SCOPE("gpu");
 
   u32 wait_info = reader->ReadAndSwap<u32>();
