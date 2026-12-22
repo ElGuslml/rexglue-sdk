@@ -138,7 +138,7 @@ class UdpTransport final : public Transport {
 
  private:
   NativeSocket socket_ = kNoSocket;
-  bool wsa_started_ = false;
+  [[maybe_unused]] bool wsa_started_ = false;
   u8 buffer_[2048];
 };
 
