@@ -503,6 +503,72 @@ bool IsPlayStationRockBandGuitar(SDL_Gamepad* gamepad) {
 }
 
 /**
+ * The PS4 Rock Band guitars' USB IDs (GHWoRRecomp issue #23; from the Linux kernel's hid-sony and
+ * PlasticBand's documentation): the Mad Catz Stratocaster's, PDP Jaguar's and PDP Riffmaster's
+ * dongles, the CRKD Gibson SG wired and through its dongle. SDL's PS4 driver takes a controller of
+ * another vendor than Sony's only if its list names it or Sony's third-party feature report (0x03)
+ * answers; the Stratocaster's dongle does not, and SDL left it to DirectInput, a joystick without a
+ * gamepad mapping (a player's log: its GUID with no driver's letter), which neither the game nor
+ * the launcher lists. UsePlayStationGuitarDongles names them as PS4 controllers.
+ */
+struct UsbId {
+  u16 vendor;
+  u16 product;
+};
+constexpr UsbId kPlayStationGuitarIds[] = {
+    {0x0738, 0x8261},  // Mad Catz Stratocaster's dongle
+    {0x0E6F, 0x0173},  // PDP Jaguar's dongle
+    {0x0E6F, 0x024A},  // PDP Riffmaster (PS4) and its dongle
+    {0x3651, 0x1500},  // CRKD Gibson SG (PS4), wired
+    {0x3651, 0x5500},  // CRKD Gibson SG (PS4), its dongle
+};
+
+bool IsPlayStationGuitarId(u16 vendor, u16 product) {
+  return std::any_of(std::begin(kPlayStationGuitarIds), std::end(kPlayStationGuitarIds),
+                     [&](const UsbId& id) { return id.vendor == vendor && id.product == product; });
+}
+
+/**
+ * Before SDL's gamepads start: those IDs added to SDL_HINT_GAMECONTROLLERTYPE as PS4 controllers
+ * (an entry the player set for one of them is kept). SDL's own source is left as it is: its PS4
+ * driver then takes them without the feature report, their buttons and D-pad as a PS4 controller's.
+ */
+void UsePlayStationGuitarDongles() {
+  const char* set = SDL_GetHint(SDL_HINT_GAMECONTROLLERTYPE);
+  std::string value = set ? set : "";
+  for (const UsbId& id : kPlayStationGuitarIds) {
+    const std::string lower = std::format("0x{:04x}/0x{:04x}=", id.vendor, id.product);
+    const std::string upper = std::format("0x{:04X}/0x{:04X}=", id.vendor, id.product);
+    if (value.find(lower) != std::string::npos || value.find(upper) != std::string::npos) {
+      continue;
+    }
+    value += (value.empty() ? "" : ",") + lower + "PS4";
+  }
+  SDL_SetHint(SDL_HINT_GAMECONTROLLERTYPE, value.c_str());
+}
+
+/**
+ * One of those guitars SDL reads as a plain PS4 controller (no answer to the feature report, so no
+ * guitar type): its frets, strum and buttons come through SDL (the frets as Cross, Circle,
+ * Triangle, Square and L1, the solo frets the same with L3, the strum on the D-pad), its whammy bar
+ * and tilt only in its own reports, which this driver reads (PollPsGuitarReport).
+ */
+bool IsPlayStationGuitarDongle(SDL_Gamepad* gamepad) {
+  return SDL_GetJoystickType(SDL_GetGamepadJoystick(gamepad)) != SDL_JOYSTICK_TYPE_GUITAR &&
+         SDL_GetGamepadType(gamepad) == SDL_GAMEPAD_TYPE_PS4 &&
+         IsPlayStationGuitarId(SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad));
+}
+
+/**
+ * Those guitars' report 0x01 (a PS4 controller's USB report): the whammy bar at its byte 44 (0 at
+ * rest, 0xFF all the way) and the tilt at 45 (0 level, 0xFF straight up), counting the report's ID
+ * as byte 0 (PlasticBand's "PS4 Rock Band guitars"; hid-sony reads the same bytes).
+ */
+constexpr u8 kPsGuitarReportId = 0x01;
+constexpr int kPsGuitarWhammyByte = 44;
+constexpr int kPsGuitarTiltByte = 45;
+
+/**
  * A controller SDL reads through GameInput that is not an instrument. With GameInput's raw reports
  * on (for the Xbox One guitars above), SDL's GameInput driver also takes every plain controller
  * GameInput lists unless another of SDL's drivers has it already, and which comes first varies: the
@@ -530,6 +596,12 @@ constexpr WhammyCalibration kGipGuitarTilt{.axis = kGipTiltSource, .rest = 0x00,
  * that the right stick's Y is all the way from four fifths of that on. A calibration still wins.
  */
 constexpr WhammyCalibration kPsGuitarTilt{.axis = kAccelSource, .rest = 0, .full = 7998};
+
+/**
+ * A PS4 Rock Band guitar SDL reads as a plain controller (IsPlayStationGuitarDongle): its tilt is
+ * its report's byte, read by this driver, from 0 level to 0xD0 as an Xbox One guitar's.
+ */
+constexpr WhammyCalibration kPsDongleTilt{.axis = kGipTiltSource, .rest = 0x00, .full = 0xD0};
 
 /**
  * Xbox One guitars and drum kits: SDL reads them through GameInput's raw reports (with GameInput's
@@ -725,6 +797,10 @@ u8 SDLTypeToSubtype(SDL_JoystickType type, const char* name) {
 }
 
 u8 GamepadSubtype(SDL_Gamepad* gamepad) {
+  // A PS4 Rock Band guitar SDL reads as a plain PS4 controller: SDL says gamepad.
+  if (IsPlayStationGuitarDongle(gamepad)) {
+    return kSubtypeGuitar;
+  }
   return SDLTypeToSubtype(SDL_GetJoystickType(SDL_GetGamepadJoystick(gamepad)),
                           SDL_GetGamepadName(gamepad));
 }
@@ -869,6 +945,16 @@ struct SDL3InputDriver::State {
      */
     bool ps_guitar = false;
     /**
+     * One of them SDL reads as a plain PS4 controller (IsPlayStationGuitarDongle): its whammy bar
+     * and tilt from its own reports, through ps_hid (a second handle on its HID device: Windows
+     * gives each handle every input report; null: not opened, the bar and tilt go unread).
+     * ps_tilt: the tilt's byte last read. ps_whammy_seen: its first report logged.
+     */
+    bool ps_dongle = false;
+    SDL_hid_device* ps_hid = nullptr;
+    std::optional<u8> ps_tilt;
+    bool ps_whammy_seen = false;
+    /**
      * A plain controller read through GameInput (IsGameInputGamepad): left out of the devices
      * while another driver reads one of the same USB IDs, the last answer kept for the log.
      */
@@ -947,8 +1033,15 @@ struct SDL3InputDriver::State {
   void OnSensorLocked(const SDL_Event& event);
   void ResolveRemapLocked(Controller& controller);
   static void ApplyRemap(Controller& controller);
-  /** An Xbox One guitar's tilt from its GameInput report, as the right stick's Y. */
+  /**
+   * An Xbox One guitar's tilt from its GameInput report, or a PS4 guitar's dongle's from its own
+   * (ps_tilt), as the right stick's Y.
+   */
   static void PollGipTilt(Controller& controller);
+  /** A PS4 guitar's dongle (ps_hid): its reports read, the whammy bar and the tilt's byte kept. */
+  static void PollPsGuitarReport(Controller& controller);
+  static void OpenPsGuitarReport(Controller& controller);
+  static void ClosePsGuitarReport(Controller& controller);
   static void LogGipTiltRange(Controller& controller, std::string_view when);
   Controller* FindByInstance(SDL_JoystickID instance);
   Controller* FindByID(PadDeviceID id);
@@ -1101,10 +1194,14 @@ void SDL3InputDriver::State::ResolveRemapLocked(Controller& controller) {
   if (tilt.axis < 0 && controller.gip_guitar) {
     tilt = kGipGuitarTilt;
   }
+  if (tilt.axis < 0 && controller.ps_dongle) {
+    tilt = kPsDongleTilt;
+  }
   if (tilt.axis < 0 && controller.ps_guitar) {
     tilt = kPsGuitarTilt;
   }
-  if (tilt.axis == kGipTiltSource && !controller.gip_device) {
+  // A PS4 guitar's dongle's tilt byte is this driver's own reading (ps_tilt), not GameInput's.
+  if (tilt.axis == kGipTiltSource && !controller.gip_device && !controller.ps_dongle) {
     controller.gip_device = gameinput::OpenDevice(SDL_GetGamepadPath(controller.sdl));
   }
   if (tilt.axis != controller.tilt.axis || tilt.rest != controller.tilt.rest ||
@@ -1253,10 +1350,16 @@ void SDL3InputDriver::State::OnJoystickAddedLocked(const SDL_Event& event) {
     return;
   }
   if (!is_gamepad) {
+    // Its IDs, GUID (its byte 14 the driver's letter: 'h' SDL's HIDAPI, 'x' XInput, 'g'
+    // GameInput, 0 DirectInput) and path tell from a player's log which of SDL's drivers has it.
+    char guid[33] = {};
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof(guid));
+    const char* path = SDL_GetJoystickPathForID(id);
     REXHID_WARN(
-        "SDL JoystickAdded: \"{}\" has no gamepad mapping, so it will not be usable. Add "
-        "one to the file named by hid.sdl.mappings_file.",
-        name ? name : "?");
+        "SDL JoystickAdded: \"{}\" (USB {:04X}:{:04X}, GUID {}, path {}) has no gamepad mapping, "
+        "so it will not be usable. Add one to the file named by hid.sdl.mappings_file.",
+        name ? name : "?", SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id), guid,
+        path ? path : "none");
   }
 }
 
@@ -1307,9 +1410,20 @@ void SDL3InputDriver::State::OnGamepadAddedLocked(const SDL_Event& event) {
   // button without this driver's GameInput), its right shoulder, pickup selector and lower frets'
   // trigger left out.
   controller.gip_guitar = IsGameInputRockBandGuitar(gamepad);
-  controller.ps_guitar = IsPlayStationRockBandGuitar(gamepad);
+  controller.ps_dongle = IsPlayStationGuitarDongle(gamepad);
+  controller.ps_guitar = controller.ps_dongle || IsPlayStationRockBandGuitar(gamepad);
+  if (controller.ps_dongle) {
+    OpenPsGuitarReport(controller);
+  }
   ResolveRemapLocked(controller);
-  if (controller.ps_guitar) {
+  if (controller.ps_dongle) {
+    REXHID_INFO(
+        "SDL GamepadAdded: a PS4 Rock Band guitar SDL reads as a PS4 controller (USB "
+        "{:04X}:{:04X}): played as an Xbox 360 guitar, its frets, strum and buttons through SDL "
+        "(L3, the solo frets' flag, left out), its whammy bar and tilt from its reports ({}).",
+        SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad),
+        controller.ps_hid ? "opened" : "not opened: the bar and tilt go unread");
+  } else if (controller.ps_guitar) {
     REXHID_INFO(
         "SDL GamepadAdded: a PS4 / PS5 Rock Band guitar (USB {:04X}:{:04X}): played as an Xbox "
         "360 guitar, its tilt as the right stick's Y ({}), its pickup selector, right shoulder "
@@ -1367,10 +1481,11 @@ void SDL3InputDriver::State::OnGamepadRemovedLocked(const SDL_Event& event) {
     REXHID_WARN("SDL GamepadRemoved: ignored, instance {} not in use.", event.gdevice.which);
     return;
   }
-  if (controller->gip_guitar) {
+  if (controller->gip_guitar || controller->ps_dongle) {
     LogGipTiltRange(*controller, "when it was removed");
   }
   gameinput::CloseDevice(controller->gip_device);
+  ClosePsGuitarReport(*controller);
   SDL_CloseGamepad(controller->sdl);
   controllers.erase(controllers.begin() + (controller - controllers.data()));
 }
@@ -1405,6 +1520,9 @@ void SDL3InputDriver::State::OnAxisLocked(const SDL_Event& event) {
     case SDL_GAMEPAD_AXIS_RIGHTX:
       if (controller->whammy.axis >= 0) {
         break;  // The calibrated bar's, above.
+      }
+      if (controller->ps_hid) {
+        break;  // A PS4 guitar's dongle: its bar from its reports (PollPsGuitarReport).
       }
       if (controller->right_x_rest == RightXRest::kUnknown &&
           (controller->right_x_still_since == std::chrono::steady_clock::time_point{} ||
@@ -1485,6 +1603,11 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
   if (controller->ps_guitar && event.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
     return;
   }
+  // A PS4 guitar SDL reads as a PS4 controller holds L3 with a solo fret, whose own fret's button
+  // comes too (PlasticBand): an Xbox 360 guitar has no such button.
+  if (controller->ps_dongle && event.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK) {
+    return;
+  }
   // The controller's own button; the guest's follow from the remap (the standard layout by
   // default). Holding two inputs of one control and releasing one keeps it held.
   if (event.gbutton.down) {
@@ -1501,8 +1624,76 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
   }
 }
 
+void SDL3InputDriver::State::OpenPsGuitarReport(Controller& controller) {
+  const char* path = SDL_GetGamepadPath(controller.sdl);
+  if (!path || !*path) {
+    REXHID_WARN("SDL: \"{}\": no HID path, its whammy bar and tilt go unread.",
+                SDL_GetGamepadName(controller.sdl));
+    return;
+  }
+  if (SDL_hid_init() != 0) {
+    REXHID_WARN("SDL: HID not started ({}): \"{}\"'s whammy bar and tilt go unread.",
+                SDL_GetError(), SDL_GetGamepadName(controller.sdl));
+    return;
+  }
+  controller.ps_hid = SDL_hid_open_path(path);
+  if (!controller.ps_hid) {
+    REXHID_WARN("SDL: \"{}\"'s HID device ({}) not opened: {}.", SDL_GetGamepadName(controller.sdl),
+                path, SDL_GetError());
+    SDL_hid_exit();
+  }
+}
+
+void SDL3InputDriver::State::ClosePsGuitarReport(Controller& controller) {
+  if (controller.ps_hid) {
+    SDL_hid_close(controller.ps_hid);
+    controller.ps_hid = nullptr;
+    SDL_hid_exit();
+  }
+}
+
+void SDL3InputDriver::State::PollPsGuitarReport(Controller& controller) {
+  // Every report waiting, the last one's bytes kept (Windows queues a few for each handle).
+  u8 report[128];
+  std::optional<u8> whammy;
+  for (int count = 0; count < 64; ++count) {
+    const int size = SDL_hid_read_timeout(controller.ps_hid, report, sizeof(report), 0);
+    if (size < 0) {
+      REXHID_WARN("SDL: \"{}\"'s reports stopped ({}): its whammy bar and tilt go unread.",
+                  SDL_GetGamepadName(controller.sdl), SDL_GetError());
+      ClosePsGuitarReport(controller);
+      return;
+    }
+    if (size == 0) {
+      break;
+    }
+    if (report[0] == kPsGuitarReportId && size > kPsGuitarTiltByte) {
+      whammy = report[kPsGuitarWhammyByte];
+      controller.ps_tilt = report[kPsGuitarTiltByte];
+    }
+  }
+  if (!whammy) {
+    return;
+  }
+  if (!controller.ps_whammy_seen) {
+    controller.ps_whammy_seen = true;
+    REXHID_INFO("SDL: \"{}\"'s first report read: whammy 0x{:02X}, tilt 0x{:02X}.",
+                SDL_GetGamepadName(controller.sdl), *whammy, controller.ps_tilt.value_or(0));
+  }
+  // As SDL gives a guitar's bar: -32768 at rest, 32767 all the way. A calibrated bar reads SDL's
+  // axes, which have none of it: left as it is then.
+  if (controller.whammy.axis < 0) {
+    controller.state.thumb_rx = static_cast<i16>(i32(*whammy) * 257 - 32768);
+  }
+}
+
 void SDL3InputDriver::State::PollGipTilt(Controller& controller) {
-  const std::optional<u8> raw = gameinput::ReadGuitarTilt(controller.gip_device);
+  // A PS4 guitar's dongle's byte only while its tilt is that byte (a calibration may name another
+  // source).
+  const std::optional<u8> raw =
+      controller.gip_device             ? gameinput::ReadGuitarTilt(controller.gip_device)
+      : controller.tilt.axis == kGipTiltSource ? controller.ps_tilt
+                                               : std::nullopt;
   if (!raw) {
     return;
   }
@@ -1512,7 +1703,7 @@ void SDL3InputDriver::State::PollGipTilt(Controller& controller) {
     controller.gip_tilt_seen = true;
     controller.gip_tilt_low = controller.gip_tilt_high = *raw;
     controller.gip_tilt_logged_low = controller.gip_tilt_logged_high = *raw;
-    REXHID_INFO("SDL: \"{}\"'s tilt (its GameInput report's byte) first read 0x{:02X}.",
+    REXHID_INFO("SDL: \"{}\"'s tilt (its report's byte) first read 0x{:02X}.",
                 SDL_GetGamepadName(controller.sdl), *raw);
   } else {
     controller.gip_tilt_low = std::min(controller.gip_tilt_low, *raw);
@@ -1527,8 +1718,8 @@ void SDL3InputDriver::State::PollGipTilt(Controller& controller) {
 
 void SDL3InputDriver::State::LogGipTiltRange(Controller& controller, std::string_view when) {
   if (!controller.gip_tilt_seen) {
-    REXHID_INFO("SDL: \"{}\"'s tilt: no GameInput reading {}.", SDL_GetGamepadName(controller.sdl),
-                when);
+    REXHID_INFO("SDL: \"{}\"'s tilt: no reading of its report's byte {}.",
+                SDL_GetGamepadName(controller.sdl), when);
     return;
   }
   REXHID_INFO(
@@ -1703,6 +1894,7 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
         SDL_AddEventWatch(&State::EventWatch, state.get());
 
         StartGameInput(use_gameinput);
+        UsePlayStationGuitarDongles();
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
           REXHID_ERROR("SDL: failed to init gamepad subsystem: {}", SDL_GetError());
           return;
@@ -1798,10 +1990,11 @@ void SDL3InputDriver::Shutdown() {
     {
       std::lock_guard<std::mutex> guard(state->mutex);
       for (State::Controller& controller : state->controllers) {
-        if (controller.gip_guitar) {
+        if (controller.gip_guitar || controller.ps_dongle) {
           State::LogGipTiltRange(controller, "at the end");
         }
         gameinput::CloseDevice(controller.gip_device);
+        State::ClosePsGuitarReport(controller);
         SDL_CloseGamepad(controller.sdl);
       }
       state->controllers.clear();
@@ -1900,7 +2093,10 @@ Result<PadState> SDL3InputDriver::GetDeviceSongState(PadDeviceID id, SongMode mo
   if (state_->timing_on.load(std::memory_order_relaxed)) {
     controller->timing.OnRead(SDL_GetTicksNS(), controller->physical_buttons);
   }
-  if (controller->gip_device) {
+  if (controller->ps_hid) {
+    State::PollPsGuitarReport(*controller);
+  }
+  if (controller->gip_device || controller->ps_dongle) {
     State::PollGipTilt(*controller);
   }
   const PadState& pad_state = controller->state;
@@ -1999,7 +2195,10 @@ Result<PadState> SDL3InputDriver::GetDeviceState(PadDeviceID id) {
   if (state_->timing_on.load(std::memory_order_relaxed)) {
     controller->timing.OnRead(SDL_GetTicksNS(), controller->physical_buttons);
   }
-  if (controller->gip_device) {
+  if (controller->ps_hid) {
+    State::PollPsGuitarReport(*controller);
+  }
+  if (controller->gip_device || controller->ps_dongle) {
     State::PollGipTilt(*controller);
   }
   // A right stick found resting at -32768 is a whammy bar already: the device list says so.
