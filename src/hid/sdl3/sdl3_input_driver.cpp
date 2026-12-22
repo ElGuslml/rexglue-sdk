@@ -1717,8 +1717,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
           const std::string file_name = rex::string::PathToUTF8(path);
           std::error_code exists_ec;
           if (!std::filesystem::exists(path, exists_ec)) {
+#if REX_PLATFORM_PS5
+            // The DualSense is built into SDL's mappings; an extra file is optional on the console.
+            REXHID_DEBUG("SDL GameControllerDB: no file '{}'.", path.string());
+#else
             REXHID_WARN("SDL GameControllerDB: file '{}' does not exist{}.", file_name,
                         exists_ec ? ", " + exists_ec.message() : std::string());
+#endif
           } else {
             const int count = SDL_AddGamepadMappingsFromFile(file_name.c_str());
             if (count < 0) {
