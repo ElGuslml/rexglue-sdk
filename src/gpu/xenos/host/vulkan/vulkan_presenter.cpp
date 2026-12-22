@@ -27,6 +27,10 @@
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 
+#if REX_PLATFORM_PS5
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_vulkan.h>
+#endif
 #if REX_PLATFORM_GNU_LINUX
 #include <X11/Xlib-xcb.h>
 #endif
@@ -160,6 +164,11 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
 #if REX_PLATFORM_MAC
   if (instance_extensions.ext_EXT_metal_surface) {
     type_flags |= gpu::Surface::kTypeFlagCAMetalLayer;
+  }
+#endif
+#if REX_PLATFORM_PS5
+  if (instance_extensions.ext_KHR_display) {
+    type_flags |= gpu::Surface::kTypeFlagSDLVulkan;
   }
 #endif
   return type_flags;
@@ -333,6 +342,17 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
         surface_create_info.pLayer = metal_surface.GetLayer();
         vulkan_surface_create_result = ifn.vkCreateMetalSurfaceEXT(
             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
+      } break;
+#endif
+#if REX_PLATFORM_PS5
+      case gpu::Surface::kTypeIndexSDLVulkan: {
+        auto& sdl_surface = static_cast<const gpu::NativeSurface&>(new_surface);
+        if (SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(sdl_surface.GetWindow().sdl), instance,
+                                     nullptr, &paint_context_.vulkan_surface)) {
+          vulkan_surface_create_result = VK_SUCCESS;
+        } else {
+          REXUI_ERROR("VulkanPresenter: SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
+        }
       } break;
 #endif
       default:

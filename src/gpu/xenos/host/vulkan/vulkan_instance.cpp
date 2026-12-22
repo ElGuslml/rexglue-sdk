@@ -27,6 +27,10 @@
 #include "vulkan_moltenvk.h"
 #endif
 
+#if REX_PLATFORM_PS5
+extern "C" PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance instance, const char* name);
+#endif
+
 namespace rex {
 namespace gpu {
 namespace vulkan {
@@ -71,6 +75,10 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
     }
     return nullptr;
   }
+#elif REX_PLATFORM_PS5
+  // RADV is linked into the title and called through its ICD entry point, as SDL's PS5 driver does.
+  loader_loaded = true;
+  ifn.vkGetInstanceProcAddr = vk_icdGetInstanceProcAddr;
 #else
   loader_loaded = vulkan_instance->loader_.Load(kVulkanLoader);
   if (!loader_loaded) {
@@ -78,11 +86,13 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
   }
 #endif
 
+#if !REX_PLATFORM_PS5
 #define REX_VK_LOAD_LOADER_FUNCTION(name) \
   functions_loaded &= (ifn.name = vulkan_instance->loader_.GetSymbol<PFN_##name>(#name)) != nullptr;
   REX_VK_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
   REX_VK_LOAD_LOADER_FUNCTION(vkDestroyInstance);
 #undef REX_VK_LOAD_LOADER_FUNCTION
+#endif
   if (!functions_loaded) {
     REXUI_FAIL(nullptr, "Failed to get Vulkan loader function pointers");
   }
@@ -125,6 +135,9 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
                                &vulkan_instance->extensions_.ext_KHR_portability_enumeration);
   if (with_surface) {
     requested_extensions.emplace("VK_KHR_surface", &vulkan_instance->extensions_.ext_KHR_surface);
+#if REX_PLATFORM_PS5
+    requested_extensions.emplace("VK_KHR_display", &vulkan_instance->extensions_.ext_KHR_display);
+#endif
 #ifdef VK_USE_PLATFORM_XCB_KHR
     requested_extensions.emplace("VK_KHR_xcb_surface",
                                  &vulkan_instance->extensions_.ext_KHR_xcb_surface);
@@ -371,6 +384,12 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
 #include "gpu/xenos/host/vulkan/functions/instance_1_1_khr_get_physical_device_properties2.inc"
     }
   }
+#if REX_PLATFORM_PS5
+  // An ICD has no global vkDestroyInstance: take the instance's.
+  ifn.vkDestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(
+      ifn.vkGetInstanceProcAddr(vulkan_instance->instance_, "vkDestroyInstance"));
+  functions_loaded &= ifn.vkDestroyInstance != nullptr;
+#endif
 #ifdef VK_USE_PLATFORM_XCB_KHR
   if (vulkan_instance->extensions_.ext_KHR_xcb_surface) {
 #include "gpu/xenos/host/vulkan/functions/instance_khr_xcb_surface.inc"

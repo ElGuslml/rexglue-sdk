@@ -484,7 +484,7 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
     return Err(ErrorCategory::kRuntime, "a window is already open");
   }
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
-#if REX_PLATFORM_LINUX
+#if REX_PLATFORM_LINUX || REX_PLATFORM_PS5
   if (config.vulkan_surface) {
     flags |= SDL_WINDOW_VULKAN;
   }
@@ -743,6 +743,11 @@ Result<NativeWindow> SDL3UIDriver::GetNativeWindow() const {
     result.window = reinterpret_cast<void*>(x11_window);
     result.display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
   }
+#if REX_PLATFORM_PS5
+  // No native handle on the console: the renderer asks SDL for the surface.
+  result.type = NativeWindow::Type::kSdl;
+  result.sdl = s.window;
+#endif
   return result;
 }
 
