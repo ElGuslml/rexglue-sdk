@@ -94,7 +94,7 @@ void AudioHealth::NoteCuts(CutDetector& detector, f32 peak, f32 rms, bool had_fr
   }
 }
 
-void AudioHealth::Mixed(std::span<const f32> planar, bool had_frame) {
+void AudioHealth::Mixed(std::span<const f32> planar, bool had_frame, u32 owed) {
   f32 peak = 0.0f;
   f64 sum = 0.0;
   for (const f32 v : planar) {
@@ -105,6 +105,9 @@ void AudioHealth::Mixed(std::span<const f32> planar, bool had_frame) {
   const f32 rms = static_cast<f32>(std::sqrt(sum / (2.0 * kAudioChannelSamples)));
   std::lock_guard lock(mutex_);
   counts_.loud += rms > kLoudRms ? 1 : 0;
+  ++counts_.periods;
+  counts_.empty += had_frame ? 0 : 1;
+  counts_.most_owed = std::max(counts_.most_owed, owed);
   NoteCuts(mix_, peak, rms, had_frame, false);
   if (planar.size() == kAudioFrameSamples) {
     if (peak > 0.003f && std::ranges::any_of(before_, [&](const auto& b) {
@@ -227,13 +230,15 @@ std::vector<std::string> AudioHealth::Take(Clock::time_point now) {
     }
     lines.push_back(std::format(
         "30 s: the title's mix: {} holes with its frames there, {} for want of a frame, {} dips, "
-        "{} repeated "
-        "blocks; given to the device: {} holes, {} dips; at most {:.0f} ms between the title's "
-        "frames ({} "
-        "waiting at least), {:.0f} ms between the device's calls; {} since the start",
-        of(What::kMixHole), of(What::kMixWant), of(What::kMixDip), of(What::kRepeat),
-        of(What::kOutHole), of(What::kOutDip), counts.longest_submit_ms,
-        counts.least_queued == ~0u ? 0 : counts.least_queued, counts.longest_call_ms, total));
+        "{} repeated blocks; {} of {} periods with no frame ({:.1f} %), at most {:.0f} ms of "
+        "silence not made up; given to the device: {} holes, {} dips; at most {:.0f} ms between "
+        "the title's frames ({} waiting at least), {:.0f} ms between the device's calls; {} since "
+        "the start",
+        of(What::kMixHole), of(What::kMixWant), of(What::kMixDip), of(What::kRepeat), counts.empty,
+        counts.periods, 100.0 * counts.empty / std::max(counts.periods, 1u),
+        counts.most_owed * kBlockMs, of(What::kOutHole), of(What::kOutDip),
+        counts.longest_submit_ms, counts.least_queued == ~0u ? 0 : counts.least_queued,
+        counts.longest_call_ms, total));
   }
   return lines;
 }

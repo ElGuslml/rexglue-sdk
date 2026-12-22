@@ -73,8 +73,9 @@ class AudioHealth {
    *
    * @param planar kAudioFrameSamples samples.
    * @param had_frame False when a stream that is submitting had no frame for it.
+   * @param owed The frames of silence keep_time has not made up yet.
    */
-  void Mixed(std::span<const f32> planar, bool had_frame);
+  void Mixed(std::span<const f32> planar, bool had_frame, u32 owed = 0);
   /** Samples given to the device, interleaved. */
   void Given(std::span<const f32> samples, u32 channels, Clock::time_point now);
   /** A stream's frame came, with this many of its frames still waiting. */
@@ -101,6 +102,10 @@ class AudioHealth {
   struct Counts {
     std::array<u32, 8> of{};
     u32 loud = 0;
+    /** Every period, and those with no frame: a mix slower than its sound leaves no hole apart. */
+    u32 periods = 0;
+    u32 empty = 0;
+    u32 most_owed = 0;
     f64 longest_call_ms = 0.0;
     f64 longest_submit_ms = 0.0;
     u32 least_queued = ~0u;
