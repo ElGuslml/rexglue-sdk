@@ -1004,8 +1004,46 @@ class GameMenu::Panel final : public DialogBase {
 
   static f32 IconWidth(const Painter& p, const Hint&) { return p.Px(kLegendHeight); }
 
+  // The guitar's control of the same use, after the controller's: the fret's color on a disc's hint, else a word.
+  static const char* GuitarWord([[maybe_unused]] const Hint& hint) {
+#ifdef __PROSPERO__
+    switch (hint.icon) {
+      case Hint::Icon::kDpad: return "STRUM";
+      case Hint::Icon::kUpDown: return "STRUM";
+      case Hint::Icon::kLeftRight: return "KNOB";
+      default: break;
+    }
+#endif
+    return nullptr;
+  }
+
+  static f32 GuitarWidth(const Painter& p, const Hint& hint) {
+    if (const char* word = GuitarWord(hint)) {
+      return p.Px(5.0f) + p.Measure(Font::kCondensedBold, kLegendEm - 1.0f, word) + p.Px(12.0f);
+    }
+#ifdef __PROSPERO__
+    return p.Px(16.0f);
+#else
+    return 0.0f;
+#endif
+  }
+
+  static void DrawGuitar(const Painter& p, const Hint& hint, ImVec2 pos, f32 height) {
+    const DialogStyle& s = p.style();
+    if (const char* word = GuitarWord(hint)) {
+      const f32 em = kLegendEm - 1.0f;
+      const ImVec2 min(pos.x + p.Px(5.0f), pos.y), max(pos.x + GuitarWidth(p, hint), pos.y + height);
+      p.Rect(min, max, s.raised, 5.0f);
+      p.Text(Font::kCondensedBold, em, ImVec2(min.x + p.Px(6.0f), pos.y + (height - p.LineHeight(em)) * 0.5f), s.text, word);
+    } else if (GuitarWidth(p, hint) > 0.0f) {
+      const ImVec2 min(pos.x + p.Px(5.0f), pos.y + p.Px(1.0f)), max(pos.x + p.Px(15.0f), pos.y + height - p.Px(1.0f));
+      p.Rect(min, max, hint.color, 4.0f);
+      p.Border(min, max, colors::kWhite.WithAlpha(0.6f), 4.0f);
+    }
+  }
+
   static f32 HintWidth(const Painter& p, const Hint& hint) {
-    return IconWidth(p, hint) + p.Px(6.0f) + p.Measure(Font::kSemiBold, kLegendEm, hint.label);
+    return IconWidth(p, hint) + GuitarWidth(p, hint) + p.Px(6.0f) + p.Measure(Font::kSemiBold, kLegendEm, hint.label);
   }
 
   static void LayLegend(const Painter& p, const std::vector<Hint>& hints, f32 room,
@@ -1060,8 +1098,9 @@ class GameMenu::Panel final : public DialogBase {
         Chevron(p, ImVec2(center.x + 2.5f * u, center.y), 3.0f * u, true, s.text);
       }
     }
+    DrawGuitar(p, hint, ImVec2(pos.x + icon, pos.y), height);
     p.Text(Font::kSemiBold, kLegendEm,
-           ImVec2(pos.x + icon + p.Px(6.0f), pos.y + (height - p.LineHeight(kLegendEm)) * 0.5f), s.text,
+           ImVec2(pos.x + icon + GuitarWidth(p, hint) + p.Px(6.0f), pos.y + (height - p.LineHeight(kLegendEm)) * 0.5f), s.text,
            hint.label);
   }
 

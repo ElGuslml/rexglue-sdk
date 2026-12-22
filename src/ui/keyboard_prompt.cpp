@@ -433,7 +433,7 @@ class KeyboardPromptDialog::Impl {
   // --- The drawing.
 
 #ifdef __PROSPERO__
-  static constexpr const char *kPadL1 = "L1", *kPadR1 = "R1", *kPadL2 = "L2", *kPadR2 = "R2", *kPadStart = "OPTIONS";
+  static constexpr const char *kPadL1 = "L1 / ORANGE FRET", *kPadR1 = "R1", *kPadL2 = "L2 / STAR POWER", *kPadR2 = "R2", *kPadStart = "OPTIONS / KNOB";
 #else
   static constexpr const char *kPadL1 = "LB", *kPadR1 = "RB", *kPadL2 = "LT", *kPadR2 = "RT", *kPadStart = "START";
 #endif
