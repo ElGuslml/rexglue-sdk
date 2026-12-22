@@ -28,6 +28,7 @@
 
 #include <rex/input_keys.h>
 #include <rex/logging/log_category.h>
+#include <rex/platform.h>
 #include <rex/ui/style.h>
 #include <rex/ui/ui_system.h>
 
@@ -607,8 +608,11 @@ class GameMenu::Panel final : public DialogBase {
     auto found = pictures_.find(path);
     if (found == pictures_.end()) {
       std::unique_ptr<ImTextureData> texture;
-      std::ifstream file(std::filesystem::path(std::u8string(path.begin(), path.end())),
-                         std::ios::binary);
+#if REX_PLATFORM_WIN32
+      std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+#else
+      std::ifstream file(std::filesystem::path(path), std::ios::binary);
+#endif
       const std::vector<u8> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
       int width = 0, height = 0;
       std::vector<u8> rgba = bytes.empty() ? std::vector<u8>()
