@@ -11,8 +11,13 @@
 namespace rex::ui {
 
 const AchievementTexts& AchievementTextsFor(u32 language) {
-  static const AchievementTexts kEnglish = {"ACHIEVEMENT UNLOCKED",
-                                            "Achievements",
+#ifdef __PROSPERO__
+  static const char *const kUnlocked = "TROPHY UNLOCKED", *const kTitle = "Trophies";
+#else
+  static const char *const kUnlocked = "ACHIEVEMENT UNLOCKED", *const kTitle = "Achievements";
+#endif
+  static const AchievementTexts kEnglish = {kUnlocked,
+                                            kTitle,
                                             "Unlocked",
                                             "Locked",
                                             "Secret achievement",

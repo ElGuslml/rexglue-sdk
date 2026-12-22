@@ -33,6 +33,7 @@
 #include <rex/ui/ui_system.h>
 
 #include "ui/overlay/dialog_draw.h"
+#include "ui/overlay/pad_symbol.h"
 #include "ui/overlay/image_decode.h"
 
 namespace rex::ui {
@@ -133,13 +134,29 @@ const Texts& TextsFor(u32 language) {
   }
 }
 
+#ifdef __PROSPERO__
+constexpr const char* kShoulders[] = {"L1", "R1"};
+constexpr const char* kSticks[] = {"L3", "R3"};
+#else
+constexpr const char* kShoulders[] = {"LB", "RB"};
+constexpr const char* kSticks[] = {"LS", "RS"};
+#endif
+
 // A controller's button as the pills name it.
 const char* ButtonName(u16 button) {
   switch (button) {
     case rex::hid::kPadBack:
+#ifdef __PROSPERO__
+      return "TOUCH PAD";
+#else
       return "BACK";
+#endif
     case rex::hid::kPadStart:
+#ifdef __PROSPERO__
+      return "OPTIONS";
+#else
       return "START";
+#endif
     case rex::hid::kPadA:
       return "A";
     case rex::hid::kPadB:
@@ -149,13 +166,13 @@ const char* ButtonName(u16 button) {
     case rex::hid::kPadY:
       return "Y";
     case rex::hid::kPadLeftShoulder:
-      return "LB";
+      return kShoulders[0];
     case rex::hid::kPadRightShoulder:
-      return "RB";
+      return kShoulders[1];
     case rex::hid::kPadLeftThumb:
-      return "LS";
+      return kSticks[0];
     case rex::hid::kPadRightThumb:
-      return "RS";
+      return kSticks[1];
     default:
       return "?";
   }
@@ -1022,7 +1039,8 @@ class GameMenu::Panel final : public DialogBase {
       // An outlined disc with the button's letter in its color.
       p.list()->AddCircle(center, height * 0.5f - u, p.Pack(outline), 0, std::max(1.0f, 1.2f * u));
       const f32 letter_width = p.Measure(Font::kBold, kLegendEm, hint.letter);
-      p.Text(Font::kBold, kLegendEm, ImVec2(center.x - letter_width * 0.5f, center.y - p.LineHeight(kLegendEm) * 0.5f),
+      if (!dialog::DrawPadSymbol(p, center, height * 0.24f, hint.color, hint.letter))
+        p.Text(Font::kBold, kLegendEm, ImVec2(center.x - letter_width * 0.5f, center.y - p.LineHeight(kLegendEm) * 0.5f),
              hint.color, hint.letter);
     } else {
       // A key: a rounded box with the D-pad's cross, or arrows up and down, or left and right.
