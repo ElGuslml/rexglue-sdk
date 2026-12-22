@@ -37,11 +37,13 @@ enum Section : int {
   kPipeline,   // pipelines compiled
   kAcquire,    // a swapchain image waited for
   kPresent,    // a present
+  kProtect,    // mprotect calls, of every thread
+  kUpload,     // changed guest memory copied for the graphics chip
   kSectionCount,
 };
 
 inline constexpr std::array<const char*, kSectionCount> kSectionNames = {
-    "gpu_wait", "idle", "reg_wait", "submit", "swap", "draw", "pipeline", "acquire", "present"};
+    "gpu_wait", "idle", "reg_wait", "submit", "swap", "draw", "pipeline", "acquire", "present", "protect", "upload"};
 
 inline std::uint64_t Now() { return Ps5MonotonicNs(); }
 

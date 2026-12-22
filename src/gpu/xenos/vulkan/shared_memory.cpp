@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
@@ -256,6 +257,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   if (upload_page_ranges.empty()) {
     return true;
   }
+  REX_PS5_PROFILE(kUpload);
   // The ranges are sorted, so front and back bound the barrier.
   Use(Usage::kTransferDestination,
       std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),

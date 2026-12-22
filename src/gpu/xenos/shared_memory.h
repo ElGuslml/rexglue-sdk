@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -98,7 +99,20 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    * path). The ranges must be within the buffer.
    */
   bool RangesValid(const std::pair<u32, u32>* ranges, size_t count) const;
-  bool RequestRange(u32 start, u32 length);
+  /**
+   * @param whole_pages The GPU is about to write the range: its pages are uploaded whole, and marked
+   *                    valid, even where only bytes outside the range are out of date. Otherwise a
+   *                    hot page only has the requested bytes brought up to date.
+   */
+  bool RequestRange(u32 start, u32 length, bool whole_pages = false);
+
+  /**
+   * The guest may have changed memory the GPU has read: the bytes of hot pages found equal so far are
+   * compared again. On the renderer's thread, as OnFrameSwapped.
+   */
+  void AdvanceHotCheckEpoch();
+  /** Once per frame: from time to time, watches the hot pages the guest stopped changing again. */
+  void OnFrameSwapped();
 
   /**
    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
@@ -268,6 +282,49 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   /** Triggers the global and per range watches, removing the triggered range watches. */
   void FireWatches(u32 page_first, u32 page_last, bool invalidated_by_gpu);
   void FireWatchesLocked(u32 page_first, u32 page_last, bool invalidated_by_gpu);
+  /**
+   * Hot pages: a page the guest rewrites all the time is no longer write protected after each upload,
+   * since every round of it costs a fault and two or more mprotect calls (on the PS5 up to half of
+   * the renderer's time in Guitar Hero: Warriors of Rock). It stays invalid instead, and a copy of its
+   * last upload tells whether the bytes a draw requests changed. The method is the PS5 port of
+   * dragonscales123/rexglue-sdk-PS5's (shared_memory_hot_pages).
+   *
+   * A shadow always equals the GPU's copy of its page: every other way to change that copy drops it.
+   * Shadows belong to the renderer's thread, the hot bits and fault counts to the lock.
+   */
+  struct HotPageShadow {
+    std::unique_ptr<u8[]> data;
+    /** The 64ths of the page found equal to guest memory in the check epoch. */
+    u64 verified = 0;
+    u32 epoch = 0;
+    u32 uploaded_frame = 0;
+  };
+  static constexpr u8 kHotPageFaults = 3;
+  static constexpr u32 kHotPageMaxShadows = 2048;
+  static constexpr u32 kHotPageSweepFrames = 600;
+  bool hot_pages_enabled_ = false;
+  bool hot_pages_allowed_ = false;  // for the uploads of the current request
+  std::vector<u64> hot_pages_;
+  std::vector<u8> hot_page_faults_;
+  std::vector<HotPageShadow> hot_page_shadows_;
+  u32 hot_page_shadow_count_ = 0;
+  u32 hot_check_epoch_ = 1;
+  u32 hot_frame_ = 0;
+  std::atomic<bool> hot_shadows_stale_ = false;
+  std::vector<u32> hot_upload_pages_;
+
+  void DropHotPageShadow(u32 page) {
+    if (page < hot_page_shadows_.size() && hot_page_shadows_[page].data) {
+      hot_page_shadows_[page].data.reset();
+      --hot_page_shadow_count_;
+    }
+  }
+  void DropStaleHotPageShadows();
+  void SnapshotHotPage(u32 page);
+  bool HotPageBytesCurrent(u32 page, u32 begin, u32 end);
+  bool RangeCurrent(u32 start, u32 length);
+  /** Requires the lock from AcquireLock. */
+  bool PageHasRangeWatch(u32 page) const;
   /** Unlinks and frees the range and its nodes. Requires the lock from AcquireLock. */
   void UnlinkWatchRange(WatchRange* range);
 };

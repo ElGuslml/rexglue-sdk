@@ -348,6 +348,11 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   u32 ExecutePrimaryBuffer(u32 start_index, u32 end_index);
   virtual void OnPrimaryBufferEnd() {}
+  /**
+   * The guest may have changed memory the GPU has read already: new commands, a wait for the guest
+   * that ended, an interrupt or a swap.
+   */
+  virtual void OnGuestSync() {}
   void ExecuteIndirectBuffer(u32 ptr, u32 length);
   bool ExecutePacket(memory::RingBuffer* reader);
   bool ExecutePacketType0(memory::RingBuffer* reader, u32 packet);

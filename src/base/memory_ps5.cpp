@@ -26,6 +26,7 @@
  * @license     BSD 3-Clause License
  */
 
+#include <rex/ps5_profile.h>
 #include <rex/platform.h>
 
 #if REX_PLATFORM_PS5
@@ -143,6 +144,7 @@ bool InViews(uintptr_t address, size_t length) {
 std::atomic<bool> g_mprotect_warned{false};
 
 bool ChangeProtection(void* address, size_t length, PageAccess access) {
+  REX_PS5_PROFILE(kProtect);
   if (mprotect(address, length, int(ToPosixProtectFlags(access))) == 0) {
     return true;
   }

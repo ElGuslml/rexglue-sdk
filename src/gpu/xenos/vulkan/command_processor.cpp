@@ -593,6 +593,12 @@ void VulkanCommandProcessor::ClearCaches() {
   cache_clear_requested_ = true;
 }
 
+void VulkanCommandProcessor::OnGuestSync() {
+  if (shared_memory_) {
+    shared_memory_->AdvanceHotCheckEpoch();
+  }
+}
+
 void VulkanCommandProcessor::InvalidateGPUMemory() {
   if (shared_memory_) {
     shared_memory_->InvalidateAllPages();
@@ -2142,6 +2148,9 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   rex::ps5_profile::MarkFrame();
 #endif
   REX_PS5_PROFILE(kSwap);
+  if (shared_memory_) {
+    shared_memory_->OnFrameSwapped();
+  }
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -3793,7 +3802,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
     u32 memexport_range_base_bytes = memexport_range.base_address_dwords << 2;
-    if (!shared_memory_->RequestRange(memexport_range_base_bytes, memexport_range.size_bytes)) {
+    if (!shared_memory_->RequestRange(memexport_range_base_bytes, memexport_range.size_bytes,
+                                      true)) {
       REXGPU_FAIL(false,
                   "Failed to request memexport stream at 0x{:08X} (size {}) in the "
                   "shared memory",
@@ -3804,7 +3814,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         std::max(memexport_extent_end, memexport_range_base_bytes + memexport_range.size_bytes);
   }
   if (memexport_writes_possible && memexport_ranges_.empty()) {
-    if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
+    if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize, true)) {
       REXGPU_FAIL(false,
                   "Failed to request full shared memory residency for unresolved "
                   "memexport destinations");
