@@ -14,10 +14,9 @@ set(REX_PS5_STATIC_MODULES OFF)
 set_property(GLOBAL PROPERTY REX_PS5_MODULE_CANDIDATES "")
 
 # Modules left out of a PS5 title: they are not built by default and not listed in the table. The
-# Xenos GPU providers emulate the GPU through desktop Vulkan or D3D12 (a title on the PS5 renders
-# itself, as re:Blue does through plume), and XInput is Windows only.
+# Xenos GPU emulation runs on the RADV linked into the title. D3D12 and XInput are Windows only.
 set(REX_PS5_EXCLUDED_MODULES
-    "rexgpu-xenos-null;rexgpu-xenos-vulkan;rexgpu-xenos-d3d12;rexhid-xinput"
+    "rexgpu-xenos-null;rexgpu-xenos-d3d12;rexhid-xinput"
     CACHE STRING "SDK modules not linked into a PS5 title"
 )
 
