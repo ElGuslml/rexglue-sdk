@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -53,7 +54,10 @@ enum Nav : u32 {
   kNavAccept = 1u << 4,
   kNavClose = 1u << 5,
   kNavReset = 1u << 6,
-  kNavBits = 7,
+  kNavBack = 1u << 7,         // B: out of a section's rows, else as kNavClose
+  kNavSectionLeft = 1u << 8,  // LB and RB: the section before and after
+  kNavSectionRight = 1u << 9,
+  kNavBits = 10,
 };
 constexpr u32 kNavRepeats = kNavUp | kNavDown | kNavLeft | kNavRight;
 // A held direction repeats: first after kRepeatDelay, then every kRepeatInterval.
@@ -91,6 +95,20 @@ constexpr f32 kLegendHeight = 20.0f;
 constexpr f32 kLegendEm = 9.5f;
 constexpr f32 kLegendGap = 14.0f;
 constexpr f32 kTracking = 0.18f;  // the small capitals' letter spacing, in em
+// The whole window's (GameMenuPage::sections): three columns, centered.
+constexpr f32 kFullWidth = 1120.0f;
+constexpr f32 kFullMargin = 32.0f;       // at least, at the window's sides
+constexpr f32 kFullTop = 44.0f;
+constexpr f32 kSectionsWidth = 232.0f;
+constexpr f32 kColumnGap = 34.0f;
+constexpr f32 kHelpWidth = 262.0f;
+constexpr f32 kSectionHeight = 34.0f;
+constexpr f32 kSectionEm = 12.0f;
+constexpr f32 kSectionTitleEm = 17.0f;
+constexpr f32 kHelpPad = 16.0f;
+constexpr f32 kHelpEm = 9.5f;
+constexpr f32 kHelpPictureWidth = 96.0f, kHelpPictureHeight = 160.0f;
+constexpr f32 kFadeSeconds = 0.14f;
 
 // The controller's letters as the launcher draws them (its palette's kGlyphA, B, X).
 constexpr Color kGreen = Color::FromRGB8(0x5BC489);
@@ -104,18 +122,20 @@ struct Texts {
   const char* menu; /**< The hold's card, beside the button's pill. */
   const char* done; /**< A, while a choice is being changed. */
   const char* reset; /**< X: the row's default value. */
+  const char* open;  /**< A on a section. */
+  const char* back;  /**< B in a section's rows. */
 };
 
 // XLanguage (IUISystem::GetOverlayLanguage) -> texts; the others (Korean, Chinese, Polish, Russian)
 // get English.
 const Texts& TextsFor(u32 language) {
-  static const Texts kEnglish = {"Move", "Change", "Close", "Menu", "Done", "Reset"};
-  static const Texts kJapanese = {"移動", "変更", "閉じる", "メニュー", "決定", "リセット"};
-  static const Texts kGerman = {"Bewegen", "Ändern", "Schließen", "Menü", "Fertig", "Zurücksetzen"};
-  static const Texts kFrench = {"Déplacer", "Modifier", "Fermer", "Menu", "Valider", "Réinitialiser"};
-  static const Texts kSpanish = {"Mover", "Cambiar", "Cerrar", "Menú", "Listo", "Restablecer"};
-  static const Texts kItalian = {"Sposta", "Cambia", "Chiudi", "Menu", "Fatto", "Ripristina"};
-  static const Texts kPortuguese = {"Mover", "Alterar", "Fechar", "Menu", "Concluir", "Redefinir"};
+  static const Texts kEnglish = {"Move", "Change", "Close", "Menu", "Done", "Reset", "Open", "Back"};
+  static const Texts kJapanese = {"移動", "変更", "閉じる", "メニュー", "決定", "リセット", "開く", "戻る"};
+  static const Texts kGerman = {"Bewegen", "Ändern", "Schließen", "Menü", "Fertig", "Zurücksetzen", "Öffnen", "Zurück"};
+  static const Texts kFrench = {"Déplacer", "Modifier", "Fermer", "Menu", "Valider", "Réinitialiser", "Ouvrir", "Retour"};
+  static const Texts kSpanish = {"Mover", "Cambiar", "Cerrar", "Menú", "Listo", "Restablecer", "Abrir", "Volver"};
+  static const Texts kItalian = {"Sposta", "Cambia", "Chiudi", "Menu", "Fatto", "Ripristina", "Apri", "Indietro"};
+  static const Texts kPortuguese = {"Mover", "Alterar", "Fechar", "Menu", "Concluir", "Redefinir", "Abrir", "Voltar"};
   switch (language) {
     case 2:
       return kJapanese;
@@ -142,8 +162,24 @@ constexpr const char* kShoulders[] = {"LB", "RB"};
 constexpr const char* kSticks[] = {"LS", "RS"};
 #endif
 
-// A controller's button as the pills name it.
-const char* ButtonName(u16 button) {
+// A controller's button as the pills name it; several held together with a + between them.
+std::string ButtonName(u16 button) {
+  if (std::popcount(button) > 1) {
+    std::string names;
+    // START before BACK, as it is told.
+    for (const u16 one : {u16{rex::hid::kPadStart}, u16{rex::hid::kPadBack}}) {
+      if (button & one) {
+        names += (names.empty() ? "" : " + ") + ButtonName(one);
+        button = static_cast<u16>(button & ~one);
+      }
+    }
+    for (u32 bit = 0; bit < 16; ++bit) {
+      if (button & (1u << bit)) {
+        names += (names.empty() ? "" : " + ") + ButtonName(static_cast<u16>(1u << bit));
+      }
+    }
+    return names;
+  }
   switch (button) {
     case rex::hid::kPadBack:
 #ifdef __PROSPERO__
@@ -234,8 +270,13 @@ class GameMenu::HoldCard final : public DialogBase {
   /** Closed, or destroyed with the others (CancelPrompts): a next hold adds a card again. */
   ~HoldCard() override { owner_.card_wanted_ = false; }
 
-  /** The pill fills also while the title draws nothing. */
-  bool NeedsContinuousPaint() const override { return true; }
+  /** The pill fills also while the title draws nothing; at rest the card costs no frame of its own. */
+  bool NeedsContinuousPaint() const override {
+    f32 hold_seconds = 0.0f;
+    u16 button = 0;
+    bool hint = false;
+    return owner_.HoldProgress(hold_seconds, button, hint) > 0.0f;
+  }
 
   bool Draw(ImGuiIO& io) override {
     f32 hold_seconds = 0.0f;
@@ -261,9 +302,15 @@ class GameMenu::HoldCard final : public DialogBase {
                 label.empty() ? std::string_view(texts_.menu) : std::string_view(label), rows);
       return true;
     }
-    Paint(io, std::min(1.0f, Seconds(now - shown_since_) / kCardFadeSeconds),
-          hold_seconds > 0.0f ? held / hold_seconds : 0.0f, ButtonName(button),
-          label.empty() ? std::string_view(texts_.menu) : std::string_view(label));
+    const f32 alpha = std::min(1.0f, Seconds(now - shown_since_) / kCardFadeSeconds);
+    const f32 fill = hold_seconds > 0.0f ? held / hold_seconds : 0.0f;
+    const std::string name = ButtonName(button);
+    const std::string_view word = label.empty() ? std::string_view(texts_.menu) : std::string_view(label);
+    if (owner_.CardSmall()) {
+      PaintSmall(io, alpha, fill, name.c_str(), word);
+    } else {
+      Paint(io, alpha, fill, name.c_str(), word);
+    }
     return true;
   }
 
@@ -301,6 +348,24 @@ class GameMenu::HoldCard final : public DialogBase {
       DrawKeyPill(p, ImVec2(max.x - pad - keys, y), keys, key_height, kCardKeyEm, key.c_str(), 0.0f);
       y += key_height + space;
     }
+  }
+
+  // The word and the button in one line in the window's top right corner.
+  void PaintSmall(ImGuiIO& io, f32 alpha, f32 fill, const char* name, std::string_view word) const {
+    const Painter p(owner_.ui_, ImGui::GetForegroundDrawList(), Painter::ScaleFor(io), alpha);
+    const DialogStyle& s = p.style();
+    constexpr f32 kMargin = 8.0f, kHeight = 26.0f, kSide = 12.0f, kKeyHeight = 18.0f, kKeyEm = 9.5f, kTextEm = 10.5f;
+    const f32 key_width = p.Measure(Font::kCondensedBold, kKeyEm, name, 0.08f) + p.Px(16.0f);
+    const f32 text_width = p.Measure(Font::kSemiBold, kTextEm, word);
+    const f32 width = p.Px(kSide + 8.0f + 5.0f) + text_width + key_width;
+    const ImVec2 min(std::floor(io.DisplaySize.x - p.Px(kMargin) - width), std::floor(p.Px(kMargin)));
+    const ImVec2 max(min.x + width, min.y + p.Px(kHeight));
+    p.Rect(min, max, s.background.WithAlpha(0.8f), kHeight * 0.5f);
+    p.Border(min, max, s.border, kHeight * 0.5f);
+    p.Text(Font::kSemiBold, kTextEm,
+           ImVec2(min.x + p.Px(kSide), (min.y + max.y - p.LineHeight(kTextEm)) * 0.5f), s.text, word);
+    DrawKeyPill(p, ImVec2(max.x - p.Px(5.0f) - key_width, (min.y + max.y - p.Px(kKeyHeight)) * 0.5f), key_width,
+                p.Px(kKeyHeight), kKeyEm, name, fill);
   }
 
   void Paint(ImGuiIO& io, f32 alpha, f32 fill, const char* name, std::string_view word) const {
@@ -347,7 +412,8 @@ class GameMenu::Panel final : public DialogBase {
         generation_(generation),
         page_(std::move(page)),
         texts_(TextsFor(language)),
-        opened_(Clock::now()) {}
+        opened_(Clock::now()),
+        on_sections_(Full()) {}
 
   /**
    * Drawn with the title's frames, not at the host's refresh rate: the title keeps running beside
@@ -391,7 +457,7 @@ class GameMenu::Panel final : public DialogBase {
     {
       // A menu set again or removed: this panel is not its own.
       std::lock_guard lock(owner_.mutex_);
-      if (owner_.generation_ != generation_ || !owner_.config_) {
+      if (owner_.generation_ != generation_ || !owner_.config_ || owner_.close_wanted_) {
         close_ = true;
       }
     }
@@ -429,12 +495,21 @@ class GameMenu::Panel final : public DialogBase {
     }
     held_before_ = held;
 
+    if (Full()) {
+      if (!HandleSections(fired)) {
+        return false;
+      }
+    } else if (fired & kNavBack) {
+      fired |= kNavClose;
+    }
     FixCursor();
-    if (editing_) {
+    if (on_sections_) {
+      // The sections' own (HandleSections).
+    } else if (editing_) {
       // A choice held by A: up or right the next value, down or left the previous one (a guitar's
       // strum bar is its D-pad's up and down); A, B, Start or the menu's button let it go.
-      GameMenuRow& row = page_.rows[static_cast<size_t>(cursor_)];
-      if (fired & (kNavAccept | kNavClose)) {
+      GameMenuRow& row = Rows()[static_cast<size_t>(cursor_)];
+      if (fired & (kNavAccept | kNavClose | kNavBack)) {
         editing_ = false;
       } else {
         if (fired & (kNavUp | kNavRight)) {
@@ -455,7 +530,7 @@ class GameMenu::Panel final : public DialogBase {
         MoveCursor(1);
       }
       if (cursor_ >= 0) {
-        GameMenuRow& row = page_.rows[static_cast<size_t>(cursor_)];
+        GameMenuRow& row = Rows()[static_cast<size_t>(cursor_)];
         if (fired & kNavLeft) {
           Step(row, -1);
         }
@@ -470,11 +545,63 @@ class GameMenu::Panel final : public DialogBase {
         }
       }
     }
-    Paint(io, now);
+    Full() ? PaintFull(io, now) : Paint(io, now);
     return !close_;
   }
 
  private:
+  // The whole window's, in sections.
+  bool Full() const { return !page_.sections.empty(); }
+
+  std::vector<GameMenuRow>& Rows() {
+    return Full() ? page_.sections[static_cast<size_t>(section_)].rows : page_.rows;
+  }
+
+  void ChooseSection(int section) {
+    const int count = static_cast<int>(page_.sections.size());
+    section = std::clamp(section, 0, count - 1);
+    if (section == section_) {
+      return;
+    }
+    section_ = section;
+    cursor_ = 0;
+    scroll_ = 0.0f;
+    editing_ = false;
+  }
+
+  // The sections' input, what is left of `fired` for the rows. False: the menu closes.
+  bool HandleSections(u32& fired) {
+    if (editing_) {
+      return true;
+    }
+    if (fired & (kNavSectionLeft | kNavSectionRight)) {
+      ChooseSection(section_ + ((fired & kNavSectionRight) ? 1 : -1));
+      fired = 0;
+      return true;
+    }
+    if (!on_sections_) {
+      if (fired & kNavBack) {
+        on_sections_ = true;
+        fired = 0;
+      }
+      return true;
+    }
+    if (fired & (kNavBack | kNavClose)) {
+      return false;
+    }
+    if (fired & kNavUp) {
+      ChooseSection(section_ - 1);
+    }
+    if (fired & kNavDown) {
+      ChooseSection(section_ + 1);
+    }
+    if (fired & (kNavAccept | kNavRight)) {
+      on_sections_ = false;
+    }
+    fired = 0;
+    return true;
+  }
+
   static bool Shown(GameMenuRow& row) { return !row.shown || row.shown(); }
 
   static bool Selectable(GameMenuRow& row) {
@@ -494,8 +621,8 @@ class GameMenu::Panel final : public DialogBase {
         {ImGuiKey_RightArrow, VirtualKey::kRight, kNavRight},
         {ImGuiKey_Enter, VirtualKey::kReturn, kNavAccept},
         {ImGuiKey_KeypadEnter, VirtualKey::kReturn, kNavAccept},
-        {ImGuiKey_Escape, VirtualKey::kEscape, kNavClose},
-        {ImGuiKey_Backspace, VirtualKey::kBack, kNavClose},
+        {ImGuiKey_Escape, VirtualKey::kEscape, kNavBack},
+        {ImGuiKey_Backspace, VirtualKey::kBack, kNavBack},
     };
     for (const Key& key : kKeys) {
       // A key the keyboard's pad plays reaches the panel as that pad's button already.
@@ -514,17 +641,17 @@ class GameMenu::Panel final : public DialogBase {
   // The cursor on a row that shows and can be chosen: the next one, else the first. A choice
   // being changed stays so only while the cursor stays on it.
   void FixCursor() {
-    const int count = static_cast<int>(page_.rows.size());
-    if (cursor_ >= 0 && cursor_ < count && Selectable(page_.rows[static_cast<size_t>(cursor_)])) {
+    const int count = static_cast<int>(Rows().size());
+    if (cursor_ >= 0 && cursor_ < count && Selectable(Rows()[static_cast<size_t>(cursor_)])) {
       editing_ =
-          editing_ && page_.rows[static_cast<size_t>(cursor_)].kind == GameMenuRow::Kind::kChoice;
+          editing_ && Rows()[static_cast<size_t>(cursor_)].kind == GameMenuRow::Kind::kChoice;
       return;
     }
     editing_ = false;
     const int from = std::max(cursor_, 0);
     for (int step = 0; step < count; ++step) {
       const int i = (from + step) % count;
-      if (Selectable(page_.rows[static_cast<size_t>(i)])) {
+      if (Selectable(Rows()[static_cast<size_t>(i)])) {
         cursor_ = i;
         return;
       }
@@ -533,14 +660,14 @@ class GameMenu::Panel final : public DialogBase {
   }
 
   void MoveCursor(int direction) {
-    const int count = static_cast<int>(page_.rows.size());
+    const int count = static_cast<int>(Rows().size());
     if (count == 0 || cursor_ < 0) {
       return;
     }
     int i = cursor_;
     for (int step = 0; step < count; ++step) {
       i = (i + direction + count) % count;
-      if (Selectable(page_.rows[static_cast<size_t>(i)])) {
+      if (Selectable(Rows()[static_cast<size_t>(i)])) {
         cursor_ = i;
         return;
       }
@@ -615,13 +742,23 @@ class GameMenu::Panel final : public DialogBase {
     row.set(row.default_index);
   }
 
+  // A choice's value now, cut where it would leave its label less than a third of the row.
+  static std::string ValueText(const Painter& p, GameMenuRow& row, f32 text_width) {
+    if (row.values.empty()) {
+      return {};
+    }
+    f32 room = text_width * 0.66f - p.Px(kArrow + kArrowGap) * 2.0f - p.Px(20.0f);
+    if (row.picture) {
+      room -= p.Px(kPictureWidth + 8.0f);
+    }
+    return p.Ellipsize(Font::kBold, kValueEm, row.values[static_cast<size_t>(ChoiceIndex(row))], room);
+  }
+
   // The width of what a row shows at its right (a choice's chevrons, picture and value, a switch).
-  f32 ValueWidth(const Painter& p, GameMenuRow& row) {
+  f32 ValueWidth(const Painter& p, GameMenuRow& row, f32 text_width) {
     switch (row.kind) {
       case GameMenuRow::Kind::kChoice: {
-        const i32 index = ChoiceIndex(row);
-        const std::string_view value =
-            row.values.empty() ? std::string_view() : row.values[static_cast<size_t>(index)];
+        const std::string value = ValueText(p, row, text_width);
         f32 width = p.Px(kArrow + kArrowGap) * 2.0f + p.Measure(Font::kBold, kValueEm, value) + p.Px(20.0f);
         if (row.picture && Picture(row.picture())) {
           width += p.Px(kPictureWidth + 8.0f);
@@ -694,7 +831,8 @@ class GameMenu::Panel final : public DialogBase {
     const Painter back(owner_.ui_, ImGui::GetBackgroundDrawList(), scale);
     const DialogStyle& s = back.style();
     const f32 width = std::floor(back.Px(kPanelWidth));
-    const f32 x0 = std::floor(io.DisplaySize.x - width * slide);
+    const f32 x0 = std::floor(page_.left ? width * (slide - 1.0f) : io.DisplaySize.x - width * slide);
+    const f32 inner_edge = page_.left ? x0 + width : x0;
     const f32 height = io.DisplaySize.y;
 
     // The game a little dimmed (as the title asks: not at all where the panel changes what it shows);
@@ -705,7 +843,7 @@ class GameMenu::Panel final : public DialogBase {
     }
     back.Shadow(ImVec2(x0, 0), ImVec2(x0 + width, height), 0.0f);
     back.Rect(ImVec2(x0, 0), ImVec2(x0 + width, height), s.background);
-    back.list()->AddLine(ImVec2(x0, 0), ImVec2(x0, height), back.Pack(s.border),
+    back.list()->AddLine(ImVec2(inner_edge, 0), ImVec2(inner_edge, height), back.Pack(s.border),
                          std::max(1.0f, back.Px(1.0f)));
 
     ImGui::SetNextWindowPos(ImVec2(x0, 0), ImGuiCond_Always);
@@ -718,7 +856,7 @@ class GameMenu::Panel final : public DialogBase {
     const Painter p(owner_.ui_, ImGui::GetWindowDrawList(), scale);
     // A click on the game beside the panel closes it.
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && io.MousePos.x >= 0.0f &&
-        io.MousePos.x < x0) {
+        (page_.left ? io.MousePos.x >= x0 + width : io.MousePos.x < x0)) {
       close_ = true;
     }
 
@@ -750,42 +888,7 @@ class GameMenu::Panel final : public DialogBase {
     const f32 rows_top = y;
     const f32 rows_bottom = height - pad - legend_height - p.Px(18.0f);
 
-    const f32 row_left = x0 + p.Px(kRowInset);
-    const f32 row_width = width - p.Px(kRowInset) * 2.0f;
-    const f32 text_width = row_width - p.Px(kRowPadX) * 2.0f;
-    struct Placed {
-      size_t index;
-      f32 top;
-      f32 height;
-    };
-    std::vector<Placed> placed;
-    f32 rows_height = 0.0f;
-    for (size_t i = 0; i < page_.rows.size(); ++i) {
-      GameMenuRow& row = page_.rows[i];
-      if (!Shown(row)) {
-        continue;
-      }
-      const f32 row_height = RowHeight(p, row, text_width);
-      placed.push_back({i, rows_height, row_height});
-      rows_height += row_height + p.Px(kRowGap);
-    }
-    // The rows scroll when they do not fit, so that the cursor's stays in view.
-    const f32 view = std::max(0.0f, rows_bottom - rows_top);
-    for (const Placed& row : placed) {
-      if (static_cast<int>(row.index) != cursor_) {
-        continue;
-      }
-      scroll_ = std::min(scroll_, row.top);
-      scroll_ = std::max(scroll_, row.top + row.height - view);
-    }
-    scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, rows_height - p.Px(kRowGap) - view));
-
-    ImGui::PushClipRect(ImVec2(x0, rows_top), ImVec2(x0 + width, rows_bottom), true);
-    for (const Placed& placement : placed) {
-      PaintRow(p, placement.index, ImVec2(row_left, rows_top + placement.top - scroll_), row_width,
-               placement.height);
-    }
-    ImGui::PopClipRect();
+    PaintRows(p, x0 + p.Px(kRowInset), width - p.Px(kRowInset) * 2.0f, rows_top, rows_bottom);
 
     // The legend under a hairline, from the left.
     f32 legend_y = height - pad - legend_height;
@@ -805,9 +908,196 @@ class GameMenu::Panel final : public DialogBase {
     ImGui::PopStyleVar();
   }
 
+  // The rows in a column between `top` and `bottom`, scrolled so that the cursor's stays in view.
+  void PaintRows(const Painter& p, f32 left, f32 width, f32 top, f32 bottom) {
+    const f32 text_width = width - p.Px(kRowPadX) * 2.0f;
+    struct Placed {
+      size_t index;
+      f32 top;
+      f32 height;
+    };
+    std::vector<Placed> placed;
+    f32 rows_height = 0.0f;
+    for (size_t i = 0; i < Rows().size(); ++i) {
+      GameMenuRow& row = Rows()[i];
+      if (!Shown(row)) {
+        continue;
+      }
+      const f32 row_height = RowHeight(p, row, text_width);
+      placed.push_back({i, rows_height, row_height});
+      rows_height += row_height + p.Px(kRowGap);
+    }
+    const f32 view = std::max(0.0f, bottom - top);
+    for (const Placed& row : placed) {
+      if (static_cast<int>(row.index) != cursor_) {
+        continue;
+      }
+      scroll_ = std::min(scroll_, row.top);
+      scroll_ = std::max(scroll_, row.top + row.height - view);
+    }
+    scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, rows_height - p.Px(kRowGap) - view));
+    ImGui::PushClipRect(ImVec2(left - p.Px(2.0f), top), ImVec2(left + width + p.Px(2.0f), bottom), true);
+    for (const Placed& placement : placed) {
+      PaintRow(p, placement.index, ImVec2(left, top + placement.top - scroll_), width, placement.height);
+    }
+    ImGui::PopClipRect();
+  }
+
+  // GXNova's Customize pages over the whole window: the sections, the rows, the chosen row's help.
+  void PaintFull(ImGuiIO& io, Clock::time_point now) {
+    const f32 scale = std::min(Painter::ScaleFor(io), io.DisplaySize.x / (kFullWidth + kFullMargin * 2.0f));
+    const f32 shown = EaseOut(Seconds(now - opened_) / kFadeSeconds);
+    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(io.DisplaySize, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::Begin("##settings_menu", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollWithMouse);
+    const Painter p(owner_.ui_, ImGui::GetWindowDrawList(), scale, shown);
+    const DialogStyle& s = p.style();
+    // To the window's very edge, which an ImGui window's own clipping leaves out.
+    p.list()->PushClipRect(ImVec2(0, 0), io.DisplaySize);
+    p.Rect(ImVec2(0, 0), io.DisplaySize, s.background.WithAlpha(0.97f));
+    p.list()->PopClipRect();
+
+    const f32 height = io.DisplaySize.y;
+    const f32 left = std::floor((io.DisplaySize.x - p.Px(kFullWidth)) * 0.5f);
+    const f32 hairline = std::max(1.0f, p.Px(1.0f));
+    const f32 legend_y = height - p.Px(kPad) - p.Px(kLegendHeight);
+    const f32 bottom = legend_y - p.Px(24.0f);
+
+    // The head over the sections.
+    const f32 sections_width = p.Px(kSectionsWidth);
+    f32 y = p.Px(kFullTop);
+    if (!page_.eyebrow.empty()) {
+      p.Text(Font::kMono, kEyebrowEm, ImVec2(left, y), s.muted,
+             p.Ellipsize(Font::kMono, kEyebrowEm, page_.eyebrow, sections_width), kTracking);
+      y += p.LineHeight(kEyebrowEm) + p.Px(6.0f);
+    }
+    p.Text(Font::kTitle, kTitleEm, ImVec2(left, y), s.text,
+           p.Ellipsize(Font::kTitle, kTitleEm, page_.title, sections_width));
+    y += p.LineHeight(kTitleEm) + p.Px(22.0f);
+    const f32 columns_top = y;
+
+    for (size_t i = 0; i < page_.sections.size(); ++i) {
+      const ImVec2 min(left, y);
+      const ImVec2 max(left + sections_width, y + p.Px(kSectionHeight));
+      ImGui::SetCursorScreenPos(min);
+      ImGui::PushID(static_cast<int>(i) + 1000);
+      if (ImGui::InvisibleButton("##section", ImVec2(max.x - min.x, max.y - min.y))) {
+        ChooseSection(static_cast<int>(i));
+        on_sections_ = true;
+      }
+      const bool hovered = ImGui::IsItemHovered();
+      ImGui::PopID();
+      const bool chosen = static_cast<int>(i) == section_;
+      if (chosen) {
+        p.Rect(min, max, Color::Lerp(s.background.WithAlpha(1.0f), s.accent, 0.14f), kRowRounding);
+        if (on_sections_) {
+          p.Border(min, max, s.accent, kRowRounding);
+        }
+        p.Rect(ImVec2(min.x, min.y + p.Px(9.0f)), ImVec2(min.x + p.Px(3.0f), max.y - p.Px(9.0f)),
+               s.accent, 1.5f);
+      } else if (hovered) {
+        p.Rect(min, max, s.raised.WithAlpha(0.6f), kRowRounding);
+      }
+      p.Text(chosen ? Font::kBold : Font::kSemiBold, kSectionEm,
+             ImVec2(min.x + p.Px(16.0f), (min.y + max.y - p.LineHeight(kSectionEm)) * 0.5f),
+             chosen ? s.text : s.muted,
+             p.Ellipsize(Font::kBold, kSectionEm, page_.sections[i].title, sections_width - p.Px(26.0f)));
+      y = max.y + p.Px(4.0f);
+    }
+
+    // The chosen section's rows, its title level with the menu's.
+    const f32 rows_left = left + sections_width + p.Px(kColumnGap);
+    const f32 help_left = left + p.Px(kFullWidth - kHelpWidth);
+    const f32 rows_width = help_left - p.Px(kColumnGap) - rows_left;
+    const GameMenuSection& section = page_.sections[static_cast<size_t>(section_)];
+    f32 rows_top = columns_top - p.Px(22.0f) - p.LineHeight(kSectionTitleEm);
+    p.Text(Font::kTitle, kSectionTitleEm, ImVec2(rows_left + p.Px(kRowPadX), rows_top), s.text,
+           p.Ellipsize(Font::kTitle, kSectionTitleEm, section.title, rows_width));
+    rows_top = columns_top - p.Px(16.0f);
+    if (!section.subtitle.empty()) {
+      rows_top += p.Paragraph(Font::kRegular, kSubtitleEm, ImVec2(rows_left + p.Px(kRowPadX), rows_top),
+                              rows_width - p.Px(kRowPadX) * 2.0f, s.muted, section.subtitle, 3) +
+                  p.Px(8.0f);
+    }
+    PaintRows(p, rows_left, rows_width, rows_top, bottom);
+
+    if (!on_sections_ && cursor_ >= 0) {
+      PaintHelp(p, Rows()[static_cast<size_t>(cursor_)], ImVec2(help_left, columns_top), bottom);
+    }
+
+    // The legend under a hairline, from the left.
+    p.list()->AddLine(ImVec2(left, legend_y - p.Px(12.0f)),
+                      ImVec2(left + p.Px(kFullWidth), legend_y - p.Px(12.0f)), p.Pack(s.border), hairline);
+    f32 hint_x = left;
+    for (const Hint& hint : Hints()) {
+      DrawHint(p, hint, ImVec2(hint_x, legend_y));
+      hint_x += HintWidth(p, hint) + p.Px(kLegendGap);
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+  }
+
+  // The chosen row's card at the right: its picture, what it does and when a change applies.
+  void PaintHelp(const Painter& p, GameMenuRow& row, ImVec2 min, f32 bottom) {
+    const DialogStyle& s = p.style();
+    ImTextureData* picture = row.picture ? Picture(row.picture()) : nullptr;
+    std::string help = row.help;
+    if (row.value_help && row.get) {
+      const std::string now = row.value_help(row.get());
+      help += (help.empty() || now.empty() ? "" : "\n\n") + now;
+    }
+    if (help.empty() && row.when.empty() && !picture) {
+      return;
+    }
+    const f32 width = p.Px(kHelpWidth);
+    const f32 pad = p.Px(kHelpPad);
+    const f32 inner = width - pad * 2.0f;
+    const f32 x = min.x + pad;
+    // Measured, then drawn over its card.
+    f32 height = 0.0f;
+    for (const bool draw : {false, true}) {
+      if (draw) {
+        const ImVec2 max(min.x + width, std::min(bottom, min.y + height));
+        p.Rect(min, max, s.raised.WithAlpha(0.55f), s.rounding);
+        p.Border(min, max, s.border, s.rounding);
+        p.list()->PushClipRect(min, max, true);
+      }
+      f32 y = min.y + pad;
+      y += p.Paragraph(Font::kBold, kLabelEm, ImVec2(x, y), inner, s.text, row.label, 2, draw) + p.Px(8.0f);
+      if (picture) {
+        const ImVec2 pic_min(min.x + (width - p.Px(kHelpPictureWidth)) * 0.5f, y);
+        const ImVec2 pic_max(pic_min.x + p.Px(kHelpPictureWidth), y + p.Px(kHelpPictureHeight));
+        if (draw) {
+          p.list()->AddImageRounded(picture->GetTexRef(), pic_min, pic_max, ImVec2(0, 0), ImVec2(1, 1),
+                                    p.Pack(colors::kWhite), p.Px(6.0f));
+          p.Border(pic_min, pic_max, colors::kWhite.WithAlpha(0.35f), 6.0f);
+        }
+        y = pic_max.y + p.Px(10.0f);
+      }
+      if (!help.empty()) {
+        y += p.Paragraph(Font::kRegular, kHelpEm, ImVec2(x, y), inner, s.muted, help, 0, draw) + p.Px(10.0f);
+      }
+      if (!row.when.empty()) {
+        if (draw) {
+          p.list()->AddCircleFilled(ImVec2(x + p.Px(3.0f), y + p.LineHeight(kHelpEm) * 0.5f), p.Px(3.0f),
+                                    p.Pack(s.accent));
+        }
+        y += p.Paragraph(Font::kSemiBold, kHelpEm, ImVec2(x + p.Px(12.0f), y), inner - p.Px(12.0f),
+                         Color::Lerp(s.accent, colors::kWhite, 0.3f), row.when, 2, draw) +
+             p.Px(10.0f);
+      }
+      height = y - min.y + pad - p.Px(10.0f);
+    }
+    p.list()->PopClipRect();
+  }
+
   void PaintRow(const Painter& p, size_t index, ImVec2 min, f32 width, f32 height) {
     const DialogStyle& s = p.style();
-    GameMenuRow& row = page_.rows[index];
+    GameMenuRow& row = Rows()[index];
     const ImVec2 max(min.x + width, min.y + height);
     const f32 text_x = min.x + p.Px(kRowPadX);
     const f32 text_width = width - p.Px(kRowPadX) * 2.0f;
@@ -829,8 +1119,11 @@ class GameMenu::Panel final : public DialogBase {
     const bool clicked = ImGui::InvisibleButton("##row", ImVec2(width, height));
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
-    const bool selected = static_cast<int>(index) == cursor_;
+    const bool selected = static_cast<int>(index) == cursor_ && !on_sections_;
     const bool editing = selected && editing_;
+    if (clicked) {
+      on_sections_ = false;
+    }
     const f32 center_y = (min.y + max.y) * 0.5f;
     const f32 right = max.x - p.Px(kRowPadX);
 
@@ -872,7 +1165,7 @@ class GameMenu::Panel final : public DialogBase {
       p.Rect(min, max, s.raised.WithAlpha(0.6f), kRowRounding);
     }
 
-    const f32 value_width = ValueWidth(p, row);
+    const f32 value_width = ValueWidth(p, row, text_width);
     const f32 label_room = std::max(p.Px(40.0f), text_width - value_width - p.Px(8.0f));
     const f32 line = p.LineHeight(kLabelEm);
     const f32 hint_height =
@@ -892,8 +1185,7 @@ class GameMenu::Panel final : public DialogBase {
       case GameMenuRow::Kind::kChoice: {
         const i32 count = static_cast<i32>(row.values.size());
         const i32 current = ChoiceIndex(row);
-        const std::string_view value =
-            count == 0 ? std::string_view() : row.values[static_cast<size_t>(current)];
+        const std::string value = ValueText(p, row, text_width);
         const f32 arrow = p.Px(kArrow);
         const f32 gap = p.Px(kArrowGap);
         const f32 value_w = p.Measure(Font::kBold, kValueEm, value);
@@ -993,12 +1285,17 @@ class GameMenu::Panel final : public DialogBase {
               {Hint::Icon::kUpDown, nullptr, Color{}, texts_.change},
               {Hint::Icon::kDisc, "A", kGreen, texts_.done}};
     }
+    if (on_sections_) {
+      return {{Hint::Icon::kUpDown, nullptr, Color{}, texts_.move},
+              {Hint::Icon::kDisc, "A", kGreen, texts_.open},
+              {Hint::Icon::kDisc, "B", kRed, texts_.close}};
+    }
     std::vector<Hint> hints = {{Hint::Icon::kDpad, nullptr, Color{}, texts_.move},
                                {Hint::Icon::kLeftRight, nullptr, Color{}, texts_.change}};
-    if (cursor_ >= 0 && page_.rows[static_cast<size_t>(cursor_)].default_index >= 0) {
+    if (cursor_ >= 0 && Rows()[static_cast<size_t>(cursor_)].default_index >= 0) {
       hints.push_back({Hint::Icon::kDisc, "X", kBlue, texts_.reset});
     }
-    hints.push_back({Hint::Icon::kDisc, "B", kRed, texts_.close});
+    hints.push_back({Hint::Icon::kDisc, "B", kRed, Full() ? texts_.back : texts_.close});
     return hints;
   }
 
@@ -1112,6 +1409,9 @@ class GameMenu::Panel final : public DialogBase {
   Clock::time_point opened_;
   bool close_ = false;
   bool closed_ = false;
+  /** The section chosen, and whether the input moves among the sections or in its rows. */
+  int section_ = 0;
+  bool on_sections_ = false;
   int cursor_ = 0;
   /** The cursor's choice held by A: up and down change it. */
   bool editing_ = false;
@@ -1125,7 +1425,7 @@ class GameMenu::Panel final : public DialogBase {
 
 // --- GameMenu.
 
-GameMenu::GameMenu(IUISystem& ui, UISettings& settings) : ui_(ui), settings_(settings) {}
+GameMenu::GameMenu(IUISystem& ui, Setting<bool>* enabled) : ui_(ui), enabled_(enabled) {}
 
 GameMenu::~GameMenu() = default;
 
@@ -1153,7 +1453,7 @@ void GameMenu::Set(GameMenuConfig config) {
     ++generation_;
     // A hold under way ends: its button stays hidden from the title until let go.
     for (UserHold& hold : holds_) {
-      if (hold.phase == Phase::kHolding) {
+      if (hold.phase != Phase::kHandingBack) {
         hold = {};
       }
     }
@@ -1165,6 +1465,44 @@ void GameMenu::Set(GameMenuConfig config) {
 bool GameMenu::IsOpen() const {
   std::lock_guard lock(mutex_);
   return open_;
+}
+
+void GameMenu::Open(u32 user) {
+  std::lock_guard lock(mutex_);
+  if (open_ || !config_) {
+    return;
+  }
+  open_ = true;
+  opener_ = user;
+  nav_pressed_ = 0;
+  close_wanted_ = false;
+  ui_.PostTask([this] { OpenPanel(); });
+}
+
+void GameMenu::Close() {
+  std::lock_guard lock(mutex_);
+  close_wanted_ = open_;
+}
+
+bool GameMenu::OpensAtPress() const {
+  std::lock_guard lock(mutex_);
+  return config_ && config_->hold_seconds <= 0.0f;
+}
+
+u16 GameMenu::HeldBack(u32 user) const {
+  std::lock_guard lock(mutex_);
+  if (!config_ || user >= holds_.size() || std::popcount(config_->button) < 2) {
+    return 0;
+  }
+  switch (holds_[user].phase) {
+    case Phase::kWithheld:
+      return holds_[user].buttons;
+    case Phase::kHolding:
+    case Phase::kReadying:
+      return config_->button;
+    default:
+      return 0;
+  }
 }
 
 u32 GameMenu::NavBits(const rex::hid::PadState& state, u16 menu_button) {
@@ -1192,13 +1530,22 @@ u32 GameMenu::NavBits(const rex::hid::PadState& state, u16 menu_button) {
   if (buttons & rex::hid::kPadX) {
     bits |= kNavReset;
   }
-  if (buttons & (rex::hid::kPadB | rex::hid::kPadStart | menu_button)) {
+  if (buttons & rex::hid::kPadB) {
+    bits |= kNavBack;
+  }
+  if (buttons & (rex::hid::kPadStart | menu_button)) {
     bits |= kNavClose;
+  }
+  if (buttons & rex::hid::kPadLeftShoulder) {
+    bits |= kNavSectionLeft;
+  }
+  if (buttons & rex::hid::kPadRightShoulder) {
+    bits |= kNavSectionRight;
   }
   return bits;
 }
 
-HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, bool blocked) {
+HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, bool blocked, bool user_busy) {
   if (user >= holds_.size()) {
     return {};
   }
@@ -1219,10 +1566,16 @@ HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, boo
   }
 
   // The card at rest, where the title wants it.
-  hint_ = !blocked && config_ && button != 0 && config_->hint && settings_.game_menu.Get() &&
+  hint_ = !blocked && config_ && button != 0 && config_->hint && (!enabled_ || enabled_->Get()) &&
           config_->hint();
+  hint_at_ = Clock::now();
   if (hint_) {
     RequestHoldCard();
+  }
+  blocked = blocked || user_busy;
+
+  if (std::popcount(button) > 1) {
+    return FilterTogether(user, state.buttons & button, pressed & button, blocked);
   }
 
   UserHold& hold = holds_[user];
@@ -1231,7 +1584,7 @@ HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, boo
     case Phase::kIdle: {
       // Another dialog has the pads, there is no menu, or the press is not the button's: the
       // title's.
-      if (blocked || !config_ || button == 0 || !(pressed & button) || !settings_.game_menu.Get()) {
+      if (blocked || !config_ || button == 0 || !(pressed & button) || (enabled_ && !enabled_->Get())) {
         return {};
       }
       if (config_->condition && !config_->condition()) {
@@ -1241,7 +1594,9 @@ HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, boo
         // Opened by the press itself (a screen where the title has no use for the button): taken, and what is
         // held then is not new to the panel.
         open_ = true;
+        opener_ = user;
         nav_pressed_ = 0;
+        close_wanted_ = false;
         ui_.PostTask([this] { OpenPanel(); });
         return true;
       }
@@ -1266,11 +1621,7 @@ HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, boo
         if (Seconds(now - hold.since) < config_->hold_seconds) {
           return Hide(button);
         }
-        hold = {};
-        open_ = true;
-        nav_pressed_ = 0;
-        ui_.PostTask([this] { OpenPanel(); });
-        return true;
+        return HeldForItsTime(user);
       }
       // Let go before the time: the title reads the press now.
       hold.phase = Phase::kHandingBack;
@@ -1286,8 +1637,104 @@ HostFilterResult GameMenu::Filter(u32 user, const rex::hid::PadState& state, boo
       }
       return Add(button);
     }
+    case Phase::kReadying:
+      return HeldForItsTime(user);
+    case Phase::kWithheld:
+      break;
   }
   return {};
+}
+
+HostFilterResult GameMenu::HeldForItsTime(u32 user) {
+  UserHold& hold = holds_[user];
+  const u16 button = config_->button;
+  const Clock::time_point now = Clock::now();
+  if (config_->ready && !config_->ready()) {
+    if (hold.phase != Phase::kReadying) {
+      hold.phase = Phase::kReadying;
+      hold.since = now;
+      hold.reads = 0;
+    }
+    if (now - hold.since >= kReadyTime) {
+      hold = {};
+      return Hide(button);
+    }
+    HostFilterResult result = Hide(button);
+    // The press the title makes itself ready with, once.
+    if (++hold.reads <= kHandBackReads || now - hold.since < kHandBackTime) {
+      result.add = config_->ready_button;
+    }
+    return result;
+  }
+  hold = {};
+  open_ = true;
+  opener_ = user;
+  nav_pressed_ = 0;
+  close_wanted_ = false;
+  ui_.PostTask([this] { OpenPanel(); });
+  return true;
+}
+
+HostFilterResult GameMenu::FilterTogether(u32 user, u16 down, u16 pressed, bool blocked) {
+  UserHold& hold = holds_[user];
+  const u16 button = config_->button;
+  const Clock::time_point now = Clock::now();
+  if (blocked || (enabled_ && !enabled_->Get())) {
+    hold = {};
+    return {};
+  }
+  if (hold.phase == Phase::kReadying) {
+    return HeldForItsTime(user);
+  }
+  const bool all = down == button;
+  if (hold.phase == Phase::kHolding) {
+    // Let go early, or the screen changed: nothing for the title, which never saw them pressed
+    // together.
+    if (!all || (config_->condition && !config_->condition())) {
+      hold = {};
+      return Hide(button);
+    }
+    return Seconds(now - hold.since) < config_->hold_seconds ? Hide(button) : HeldForItsTime(user);
+  }
+  if (all && pressed != 0 && (!config_->condition || config_->condition())) {
+    hold = {};
+    hold.phase = Phase::kHolding;
+    hold.since = now;
+    RequestHoldCard();
+    return Hide(button);
+  }
+  switch (hold.phase) {
+    case Phase::kIdle: {
+      // One of them alone: it waits for the others where the title asks.
+      const u16 waits = pressed != 0 && config_->withheld && (!config_->condition || config_->condition())
+                            ? static_cast<u16>(pressed & config_->withheld())
+                            : u16{0};
+      if (waits == 0) {
+        return {};
+      }
+      hold.phase = Phase::kWithheld;
+      hold.since = now;
+      hold.buttons = waits;
+      return Hide(waits);
+    }
+    case Phase::kWithheld:
+      if ((down & hold.buttons) == hold.buttons && now - hold.since < kTogetherTime) {
+        return Hide(hold.buttons);
+      }
+      // Alone after all: the title reads the press now.
+      hold.phase = Phase::kHandingBack;
+      hold.since = now;
+      hold.reads = 0;
+      [[fallthrough]];
+    case Phase::kHandingBack:
+      if (++hold.reads > kHandBackReads && now - hold.since >= kHandBackTime) {
+        hold = {};
+        return {};
+      }
+      return Add(hold.buttons);
+    default:
+      return {};
+  }
 }
 
 std::string GameMenu::CardLabel() const {
@@ -1300,12 +1747,17 @@ std::vector<std::pair<std::string, std::string>> GameMenu::CardRows() const {
   return config_ ? config_->card_rows : std::vector<std::pair<std::string, std::string>>();
 }
 
+bool GameMenu::CardSmall() const {
+  std::lock_guard lock(mutex_);
+  return config_ && config_->card_small;
+}
+
 f32 GameMenu::HoldProgress(f32& hold_seconds, u16& button, bool& hint) const {
   std::lock_guard lock(mutex_);
   hold_seconds = config_ ? config_->hold_seconds : 0.0f;
   button = config_ ? config_->button : u16{0};
-  hint = hint_ && !open_;
   const Clock::time_point now = Clock::now();
+  hint = hint_ && !open_ && now - hint_at_ < std::chrono::milliseconds(500);
   f32 longest = 0.0f;
   for (const UserHold& hold : holds_) {
     if (hold.phase == Phase::kHolding) {
@@ -1332,16 +1784,21 @@ void GameMenu::OpenHoldCard() {
 void GameMenu::OpenPanel() {
   std::shared_ptr<GameMenuConfig> config;
   u64 generation = 0;
+  u32 opener = 0;
   {
     std::lock_guard lock(mutex_);
     config = config_;
     generation = generation_;
+    opener = opener_;
     if (!input_ || !config || !config->build || !open_) {
       open_ = false;
       return;
     }
   }
   const u32 language = ui_.GetOverlayLanguage();
+  if (config->opening) {
+    config->opening(opener);
+  }
   GameMenuPage page = config->build(language);
   REXUI_INFO("[game_menu] Open: {} ({} rows)", page.title, page.rows.size());
   ui_.AddDialog(

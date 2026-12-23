@@ -95,6 +95,13 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   bool IsInvitePromptOpen() const override;
   void SetGameMenu(ui::GameMenuConfig config) override;
   bool IsGameMenuOpen() const override;
+  void SetSettingsMenu(ui::GameMenuConfig config) override;
+  void OpenSettingsMenu(u32 user) override;
+  void CloseSettingsMenu() override;
+  bool IsSettingsMenuOpen() const override;
+  void SetPlayerBar(ui::PlayerBarConfig config) override;
+  void OfferPlayerBar() override;
+  bool IsPlayerPanelOpen() const override;
   std::vector<ui::Monitor> GetDisplays() override;
   std::vector<platform::HostLocale> GetPreferredLocales() override;
 

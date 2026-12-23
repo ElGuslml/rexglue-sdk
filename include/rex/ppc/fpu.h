@@ -826,6 +826,26 @@ template <bool NonJava>
 
 }  // namespace simd
 
+/**
+ * Computes a * b + c with a single rounding to f64, as std::fma, for fmadds, fmsubs, fnmadds and
+ * fnmsubs, which take singles.
+ *
+ * The product of two factors of at most 24 significant bits, as every single has, is exact in f64:
+ * the sum's rounding is the only one, so the result is std::fma's bit for bit. Built for processors
+ * without FMA3, std::fma is a call into the C runtime, which computes it in software (ten times
+ * slower) where the processor has none. A wider factor, which the guest leaves undefined here,
+ * still takes it.
+ */
+[[nodiscard]] inline f64 MultiplyAddSingle(f64 a, f64 b, f64 c) noexcept {
+#if !defined(__FMA__) && !defined(__aarch64__)
+  constexpr u64 kBelowSingle = 0x1FFFFFFFull;  // the mantissa bits a single does not have
+  if (((std::bit_cast<u64>(a) | std::bit_cast<u64>(b)) & kBelowSingle) == 0) [[likely]] {
+    return a * b + c;
+  }
+#endif
+  return std::fma(a, b, c);
+}
+
 }  // namespace rex::ppc
 
 namespace rex::ppc::simd {

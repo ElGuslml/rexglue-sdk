@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
@@ -132,7 +133,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * reads neutral. Without focus the pads read neutral unless background_input is on.
  * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 15)
+REX_DECLARE_INTERFACE(IInputSystem, 16)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -182,12 +183,34 @@ REX_DECLARE_INTERFACE(IInputSystem, 15)
    *
    * @param user Slot 0 to 3.
    * @param state The pad as held, after deadzone and guide masking, before the block and the
-   *              buttons hidden from the title.
+   *              buttons hidden from the title; without those held since before the last block
+   *              ended (ReleaseUIBlock), which are no press of anybody's until released.
    * @param blocked A UI block hides the pad from the title.
    * @return What to do with the read (HostFilterResult); true takes it. Ignored while blocked.
    */
   using HostInputFilter =
       MoveOnlyFunction<HostFilterResult(u32 user, const PadState& state, bool blocked)>;
+
+  /** A user's place among the players (OfferPlayers). */
+  struct PlayerPlace {
+    /** The user plays: user 0 unless it left its place, users 1 to 3 once they pressed Start. */
+    bool joined = false;
+    bool connected = false;  /**< A device that counts is assigned to the user. */
+    bool controller = false; /**< A controller is. */
+    bool keyboard = false;   /**< The keyboard's pad is. */
+    /** The device subtype the title is told for the device in the player's hands. */
+    u8 subtype = 0x01;
+    std::string device; /**< Its controller's name, UTF-8, empty without one. */
+  };
+
+  /** Every user's place, and the keyboard's. */
+  struct PlayerPlaces {
+    std::array<PlayerPlace, kMaxUsers> users;
+    bool keyboard_on = false;    /**< The keyboard plays as a pad (hid.mnk_mode). */
+    bool keyboard_apart = false; /**< As a player of its own (SetKeyboardApart). */
+    std::string keyboard_start;  /**< The key of the keyboard's Start ("Return"), empty for none. */
+    std::string keyboard_back;   /**< The key of its Back. */
+  };
 
   virtual InputSettings& GetSettings() = 0;
 
@@ -307,6 +330,52 @@ REX_DECLARE_INTERFACE(IInputSystem, 15)
    * @param open True to open the window.
    */
   virtual void SetPrimaryPressWindow(bool open) = 0;
+
+  /**
+   * The players take their places on the title's screen for it (its main menu), which offers it
+   * each frame: Start on a controller without a place gives it the lowest free one, that user's
+   * number (its controller and the one there change users, reported as connection changes), and
+   * only user 0 drives the title: the others read at rest. An offer counts for a few frames, so a
+   * title that stops offering ends it. A place is kept until the player leaves it
+   * (SetPlayerJoined) or is offered while its controller is not connected.
+   *
+   * User 0 leaves its place too, for whoever should have had it: nobody drives the title then, and
+   * the next Start takes it, from a player with another place as well, who moves. The device that
+   * left is a player of its own from there, also of the two user 0 had (the keyboard's pad and a
+   * controller). A title that stops offering gives the place back to user 0's devices. Nothing
+   * with hid.shared_pads. Any thread, never waits for the input lock.
+   *
+   * @param join False: nobody takes a place, only user 0 drives the title (a submenu).
+   */
+  virtual void OfferPlayers(bool join) = 0;
+
+  /**
+   * Reports whether a user reads at rest because the title offers the places (OfferPlayers): users
+   * 1 to 3, and user 0 while its place is free. Any thread, never waits.
+   */
+  virtual bool IsKeptFromTitle(u32 user) const = 0;
+
+  /**
+   * Returns the players' places as of the title's last read of user 0's pad while they were
+   * offered. Any thread, a HostInputFilter too: it never waits for the input lock.
+   */
+  virtual PlayerPlaces GetPlayerPlaces() = 0;
+
+  /**
+   * Gives a user its place or takes it away: a player who leaves, or who joined or left on the
+   * title's own screens. Done at the title's next read of user 0's pad. Any thread, never waits.
+   *
+   * @param user Slot 0 to 3. User 0's place is free only while the title lets players join.
+   */
+  virtual void SetPlayerJoined(u32 user, bool joined) = 0;
+
+  /**
+   * The keyboard's pad as a player of its own rather than user 0's second device. Of user 0's
+   * controller and the keyboard, the one last used stays user 0's; the other takes a place with
+   * its Start. False: with user 0 again. Without a controller for user 0, a keyboard apart with no
+   * place goes back to user 0 by itself. Done as SetPlayerJoined.
+   */
+  virtual void SetKeyboardApart(bool apart) = 0;
 
   /** Reports whether a controller (or the keyboard's pad) that counts is assigned to a user. */
   virtual bool UserHasDevice(u32 user) = 0;
