@@ -26,6 +26,7 @@
 #include <rex/module.h>
 #include <rex/ui/dialog.h>
 #include <rex/ui/game_menu.h>
+#include <rex/ui/player_bar.h>
 #include <rex/platform/locale.h>
 #include <rex/platform/native_window.h>
 #include <rex/ui/window.h>
@@ -174,7 +175,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 8)
+REX_DECLARE_INTERFACE(IUISystem, 9)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -432,6 +433,44 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
 
   /** Reports whether the game menu's panel is open or opening. Any thread. */
   virtual bool IsGameMenuOpen() const = 0;
+
+  /**
+   * Sets a second menu of the title's (GameMenuConfig), apart from SetGameMenu's and with a button
+   * of its own, for its settings: a page with sections takes the whole window. ui.game_menu does
+   * not turn it off. Any thread.
+   */
+  virtual void SetSettingsMenu(ui::GameMenuConfig config) = 0;
+
+  /**
+   * Opens the settings menu without its button (an item of the title's own menus, a key), as if
+   * that user had held it. Nothing without a menu, or while it is open. Any thread.
+   */
+  virtual void OpenSettingsMenu(u32 user) = 0;
+
+  /** Closes the settings menu, as its own button does (the title goes on by itself). Any thread. */
+  virtual void CloseSettingsMenu() = 0;
+
+  /** Reports whether the settings menu is open or opening. Any thread. */
+  virtual bool IsSettingsMenuOpen() const = 0;
+
+  /**
+   * Sets the bar of the title's players (PlayerBarConfig): it shows while the title offers it.
+   * Any thread.
+   */
+  virtual void SetPlayerBar(ui::PlayerBarConfig config) = 0;
+
+  /**
+   * The title's main menu shows now, where its players take their places: called each frame of it,
+   * it keeps the bar shown and lets them join (IInputSystem::OfferPlayers). Nothing before
+   * SetPlayerBar or without a window. Any thread.
+   */
+  virtual void OfferPlayerBar() = 0;
+
+  /**
+   * Reports whether a player's panel shows over the bar: its input is not the title's, which may
+   * take the menu for idle. Any thread.
+   */
+  virtual bool IsPlayerPanelOpen() const = 0;
 
   /**
    * @return The displays, empty when headless.

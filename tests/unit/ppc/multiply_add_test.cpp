@@ -9,7 +9,10 @@
  */
 
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <span>
 
 #include "rex_test.h"
@@ -298,5 +301,34 @@ REX_TEST_CASE("MultiplyAdd and NegativeMultiplySubtract keep denormals when VSCR
       CAPTURE(expected.negate, i, expected.a[i], expected.b[i], expected.c[i]);
       CHECK(host[3 - i] == expected.out[i]);
     }
+  }
+}
+
+REX_TEST_CASE("the scalar multiply add of singles is the fused one bit for bit", "[ppc]") {
+  u64 state = 1;
+  const auto single = [&state] {
+    return static_cast<f64>(std::bit_cast<f32>(static_cast<u32>(Next(state))));
+  };
+  const auto check = [](f64 a, f64 b, f64 c) {
+    const f64 fused = std::fma(a, b, c);
+    const f64 result = rex::ppc::MultiplyAddSingle(a, b, c);
+    if (std::isnan(fused) ? !std::isnan(result)
+                          : std::bit_cast<u64>(fused) != std::bit_cast<u64>(result)) {
+      CAPTURE(a, b, c, fused, result);
+      CHECK(false);
+    }
+  };
+  for (u32 i = 0; i < 1'000'000; ++i) {
+    const f64 a = single();
+    const f64 b = single();
+    check(a, b, single());
+    check(a, b, -static_cast<f64>(static_cast<f32>(a * b)));  // most of the sum cancels
+    check(a, b, std::bit_cast<f64>(Next(state)));             // any f64 added
+    check(std::bit_cast<f64>(Next(state)), b, single());      // a factor wider than a single
+  }
+  for (const f64 zero : {0.0, -0.0}) {
+    check(zero, 1.0, 0.0);
+    check(zero, 1.0, -0.0);
+    check(zero, std::numeric_limits<f64>::infinity(), 1.0);
   }
 }

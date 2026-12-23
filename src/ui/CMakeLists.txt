@@ -16,9 +16,11 @@ add_library(
   overlay/image_decode.cpp
   overlay/overlay_registry.cpp
   overlay/settings_overlay.cpp
+  overlay/thumbnails.cpp
   game_menu.cpp
   invite_prompt.cpp
   keyboard_prompt.cpp
+  player_bar.cpp
   prompt.cpp
   quit_prompt.cpp
   style.cpp

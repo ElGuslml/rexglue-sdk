@@ -236,6 +236,35 @@ REX_TEST_CASE("a host input filter sees the pad while a UI block is held", "[hid
   });
 }
 
+REX_TEST_CASE("a button held as a UI block ends is no press for the host input filter", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    u16 seen = 0;
+    auto guard = input.SetHostInputFilter([&](u32, const rex::hid::PadState& state, bool) {
+      seen = state.buttons;
+      return false;
+    });
+    CHECK(input.GetState(0)->state.buttons == 0);
+    // Pressed and the block ended before the title reads again.
+    input.AcquireUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadStart);
+    input.ReleaseUIBlock();
+    CHECK(input.GetState(0)->state.buttons == 0);
+    CHECK(seen == 0);
+    // Another button with it is a press; the one held stays hidden until released.
+    g_fake[0].states[1] = Buttons(rex::hid::kPadStart | rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(seen == rex::hid::kPadA);
+    g_fake[0].states[1] = Buttons(0);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(rex::hid::kPadStart);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadStart);
+    CHECK(seen == rex::hid::kPadStart);
+  });
+}
+
 REX_TEST_CASE("a host input filter hides a button until released and hands a press back", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
@@ -934,6 +963,303 @@ REX_TEST_CASE("a press on another user's pad in the primary press window makes i
     g_fake[0].states[1] = Buttons(rex::hid::kPadA);
     CHECK(input.GetState(1)->state.buttons == rex::hid::kPadA);
     input.SetPrimaryPressWindow(false);
+  });
+}
+
+namespace {
+
+/** Reads the four users as a title does each frame, its players' places offered. */
+void ReadPlayers(rex::hid::IInputSystem& input, bool join = true) {
+  input.OfferPlayers(join);
+  for (u32 user = 0; user < 4; ++user) {
+    (void)input.GetState(user);
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("Start takes the lowest free place among the players", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0, "one"), MakePad(2, 1, "two"), MakePad(3, 2, "three")};
+    for (u64 id = 1; id <= 3; ++id) {
+      g_fake[0].states[id] = Buttons(0);
+    }
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().users[0].joined);
+    CHECK_FALSE(input.GetPlayerPlaces().users[1].joined);
+
+    // The third controller first: the second place, and user 1's number; the other moves to user 2.
+    g_fake[0].states[3] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    auto places = input.GetPlayerPlaces();
+    CHECK(places.users[1].joined);
+    CHECK(places.users[1].device == "three");
+    CHECK_FALSE(places.users[2].joined);
+    CHECK(places.users[2].device == "two");
+    // Its Start again is no second place; the others' other buttons are none.
+    g_fake[0].states[3] = Buttons(0);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+    ReadPlayers(input);
+    g_fake[0].states[3] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    places = input.GetPlayerPlaces();
+    CHECK(places.users[1].joined);
+    CHECK_FALSE(places.users[2].joined);
+
+    // It leaves: its place is free again, and its next Start takes it back.
+    input.SetPlayerJoined(1, false);
+    g_fake[0].states[3] = Buttons(0);
+    ReadPlayers(input);
+    CHECK_FALSE(input.GetPlayerPlaces().users[1].joined);
+    ReadPlayers(input);
+    g_fake[0].states[3] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().users[1].device == "three");
+    CHECK(input.GetPlayerPlaces().users[1].joined);
+  });
+}
+
+REX_TEST_CASE("only user 0 drives the title where the players take their places", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadB);
+    input.OfferPlayers(false);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(input.GetState(1)->state.buttons == 0);
+    CHECK(*input.TakePadPresses(1) == 0);
+    // Without joining, Start gives no place.
+    g_fake[0].states[2] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input, false);
+    CHECK_FALSE(input.GetPlayerPlaces().users[1].joined);
+    // No longer offered: what it held stays hidden until let go, then it is the title's again.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK_FALSE(input.IsKeptFromTitle(1));
+    CHECK(input.GetState(1)->state.buttons == 0);
+    g_fake[0].states[2] = Buttons(0);
+    (void)input.GetState(1);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(1)->state.buttons == rex::hid::kPadA);
+  });
+}
+
+REX_TEST_CASE("user 0's place is left for the next Start", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0, "one"), MakePad(2, 1, "two"), MakePad(3, 2, "three")};
+    for (u64 id = 1; id <= 3; ++id) {
+      g_fake[0].states[id] = Buttons(0);
+    }
+    const auto start = [&](u64 id) {
+      g_fake[0].states[id] = Buttons(rex::hid::kPadStart);
+      ReadPlayers(input);
+      const u16 seen = input.GetState(0)->state.buttons;
+      g_fake[0].states[id] = Buttons(0);
+      ReadPlayers(input);
+      return seen;
+    };
+    ReadPlayers(input);
+    start(3);
+    CHECK(input.GetPlayerPlaces().users[1].device == "three");
+
+    // Left: nobody drives the title, the button that left is no Start, the others stay.
+    input.SetPlayerJoined(0, false);
+    ReadPlayers(input);
+    CHECK_FALSE(input.GetPlayerPlaces().users[0].joined);
+    CHECK(input.GetPlayerPlaces().users[1].joined);
+    CHECK(input.IsKeptFromTitle(0));
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    ReadPlayers(input);
+    CHECK(input.GetState(0)->state.buttons == 0);
+    g_fake[0].states[1] = Buttons(0);
+    ReadPlayers(input);
+
+    // A controller without a place takes it, and its Start is not the title's.
+    CHECK(start(2) == 0);
+    auto places = input.GetPlayerPlaces();
+    CHECK((places.users[0].joined && places.users[0].device == "two"));
+    CHECK((places.users[1].joined && places.users[1].device == "three"));
+    CHECK_FALSE(places.users[2].joined);
+    CHECK_FALSE(input.IsKeptFromTitle(0));
+    g_fake[0].states[2] = Buttons(rex::hid::kPadA);
+    ReadPlayers(input);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    g_fake[0].states[2] = Buttons(0);
+    // The one that left joins as any other: the third place.
+    start(1);
+    CHECK(input.GetPlayerPlaces().users[2].device == "one");
+    CHECK(input.GetPlayerPlaces().users[2].joined);
+
+    // A player with another place moves to it; theirs is free.
+    input.SetPlayerJoined(0, false);
+    ReadPlayers(input);
+    start(3);
+    places = input.GetPlayerPlaces();
+    CHECK((places.users[0].joined && places.users[0].device == "three"));
+    CHECK((!places.users[1].joined && places.users[1].device == "two"));
+    CHECK(places.users[2].joined);
+
+    // Left and then taken by the same controller; left as the title goes on: user 0's again.
+    input.SetPlayerJoined(0, false);
+    ReadPlayers(input);
+    start(3);
+    CHECK(input.GetPlayerPlaces().users[0].device == "three");
+    CHECK(input.GetPlayerPlaces().users[0].joined);
+    input.SetPlayerJoined(0, false);
+    ReadPlayers(input);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK_FALSE(input.IsKeptFromTitle(0));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    g_fake[0].states[3] = Buttons(rex::hid::kPadA);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().users[0].joined);
+  });
+}
+
+REX_TEST_CASE("the Start that takes user 0's place is no press for the host input filter", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0, "one"), MakePad(2, 1, "two")};
+    g_fake[0].states[1] = Buttons(0);
+    g_fake[0].states[2] = Buttons(0);
+    u16 seen = 0;
+    auto guard = input.SetHostInputFilter([&](u32 user, const rex::hid::PadState& state, bool) {
+      if (user == 0) {
+        seen |= state.buttons;
+      }
+      return false;
+    });
+    ReadPlayers(input);
+    input.SetPlayerJoined(0, false);
+    ReadPlayers(input);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().users[0].device == "two");
+    CHECK(seen == 0);
+    g_fake[0].states[2] = Buttons(0);
+    ReadPlayers(input);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    CHECK(seen == rex::hid::kPadStart);
+  });
+}
+
+REX_TEST_CASE("user 0's controller leaves its place to the keyboard", "[hid][keyboard]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  g_fake[0].devices = {MakePad(1, 0, "one")};
+  g_fake[0].states[1] = Buttons(0);
+  const auto key = [&](bool down) {
+    rex::test_ui::DeliverKey(
+        down ? rex::InputEvent::Type::kKeyDown : rex::InputEvent::Type::kKeyUp,
+        rex::VirtualKey::kReturn);
+    app.Pump();
+    ReadPlayers(input);
+  };
+  const auto pad = [&](u16 button) {
+    g_fake[0].states[1] = Buttons(button);
+    ReadPlayers(input);
+    g_fake[0].states[1] = Buttons(0);
+    ReadPlayers(input);
+  };
+  ReadPlayers(input);
+  pad(rex::hid::kPadA);
+  input.SetPlayerJoined(0, false);
+  ReadPlayers(input);
+  CHECK_FALSE(input.GetPlayerPlaces().users[0].joined);
+
+  // The keyboard's Start: the first place its alone, the controller a player of its own.
+  key(true);
+  key(false);
+  auto places = input.GetPlayerPlaces();
+  CHECK(places.users[0].joined);
+  CHECK((places.users[0].keyboard && !places.users[0].controller));
+  CHECK(places.keyboard_apart);
+  pad(rex::hid::kPadStart);
+  places = input.GetPlayerPlaces();
+  CHECK((places.users[1].joined && places.users[1].device == "one"));
+
+  // And back: the keyboard leaves it, the controller moves to it, the keyboard joins second.
+  input.SetPlayerJoined(0, false);
+  ReadPlayers(input);
+  pad(rex::hid::kPadStart);
+  places = input.GetPlayerPlaces();
+  CHECK((places.users[0].joined && places.users[0].device == "one" && !places.users[0].keyboard));
+  key(true);
+  key(false);
+  places = input.GetPlayerPlaces();
+  CHECK((places.users[1].joined && places.users[1].keyboard));
+  REQUIRE(input.GetSettings().mnk_mode.Set(false));
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a player's place is free again once its controller is gone", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+    g_fake[0].states[1] = Buttons(0);
+    g_fake[0].states[2] = Buttons(0);
+    ReadPlayers(input);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadStart);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().users[1].joined);
+    g_fake[0].devices = {MakePad(1, 0)};
+    ++g_fake[0].revision;
+    ReadPlayers(input);
+    CHECK_FALSE(input.GetPlayerPlaces().users[1].joined);
+    // Connected again with Start held: no press.
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+    ++g_fake[0].revision;
+    ReadPlayers(input);
+    ReadPlayers(input);
+    CHECK_FALSE(input.GetPlayerPlaces().users[1].joined);
+  });
+}
+
+REX_TEST_CASE("the keyboard plays apart from user 0's controller", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    REQUIRE(input.GetSettings().mnk_mode.Set(true));
+    g_fake[0].devices = {MakePad(1, 0, "one")};
+    g_fake[0].states[1] = Buttons(0);
+    ReadPlayers(input);
+    // The controller is the one in the player's hands.
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    ReadPlayers(input);
+    auto places = input.GetPlayerPlaces();
+    CHECK(places.keyboard_on);
+    CHECK_FALSE(places.keyboard_apart);
+    CHECK((places.users[0].keyboard && places.users[0].controller));
+
+    input.SetKeyboardApart(true);
+    ReadPlayers(input);
+    places = input.GetPlayerPlaces();
+    CHECK(places.keyboard_apart);
+    CHECK((places.users[0].controller && !places.users[0].keyboard));
+    CHECK((places.users[1].keyboard && !places.users[1].joined));
+
+    // Its place given, then taken as it goes back to user 0.
+    input.SetPlayerJoined(1, true);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().users[1].joined);
+    input.SetKeyboardApart(false);
+    ReadPlayers(input);
+    places = input.GetPlayerPlaces();
+    CHECK((places.users[0].keyboard && places.users[0].controller));
+    CHECK_FALSE(places.users[1].joined);
+    CHECK_FALSE(places.users[1].connected);
+
+    // Apart and without a place, it is user 0's again when user 0's controller goes away.
+    input.SetKeyboardApart(true);
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().keyboard_apart);
+    g_fake[0].devices.clear();
+    ++g_fake[0].revision;
+    ReadPlayers(input);
+    CHECK(input.GetPlayerPlaces().users[0].keyboard);
+    CHECK_FALSE(input.GetPlayerPlaces().keyboard_apart);
+    REQUIRE(input.GetSettings().mnk_mode.Set(false));
   });
 }
 

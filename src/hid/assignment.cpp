@@ -28,7 +28,8 @@ void AssignOrdinals(const std::vector<Device>& previous, std::vector<Device>& se
 
   auto taken = [&](u32 candidate) {
     for (size_t j = 0; j < seen.size(); ++j) {
-      if (!fresh[j] && !seen[j].synthetic && seen[j].ordinal == candidate) {
+      // The keyboard's pad has kSyntheticOrdinal, or an ordinal of its own (SetKeyboardApart).
+      if (!fresh[j] && seen[j].ordinal == candidate) {
         return true;
       }
     }
@@ -70,7 +71,7 @@ std::array<std::vector<DeviceKey>, kMaxUsers> AssignUsers(const std::vector<Devi
                                                           bool shared) {
   std::array<std::vector<DeviceKey>, kMaxUsers> users;
   for (const Device& device : devices) {
-    if (shared || device.synthetic) {
+    if (shared || (device.synthetic && device.ordinal == kSyntheticOrdinal)) {
       users[0].push_back(device.key);
     } else if (device.ordinal < kMaxUsers) {
       users[device.ordinal].push_back(device.key);

@@ -79,7 +79,9 @@ UISystem::State::State(UISystem& owner_system)
     : owner(owner_system),
       quit_prompt(owner_system, owner_system.GetSettings()),
       invite_prompt(owner_system),
-      game_menu(owner_system, owner_system.GetSettings()) {}
+      game_menu(owner_system, &owner_system.GetSettings().game_menu),
+      settings_menu(owner_system, nullptr),
+      player_bar(owner_system) {}
 
 UISystem::State::~State() = default;
 
@@ -376,16 +378,46 @@ void UISystem::State::OpenWindow() {
   quit_prompt.Attach(input, [this] { RequestClose(); });
   invite_prompt.Attach();
   game_menu.Attach(input);
+  settings_menu.Attach(input);
+  player_bar.Attach(input);
   if (input) {
-    // All three see every read: the game menu's button held opens it (a shorter press handed back
-    // to the title), the invite card takes START while it shows, the quit prompt opens on B. While
-    // the game menu has the pads (open, its block not begun yet) the other two see them blocked.
+    // All four see every read: the game menu's button held opens it (a shorter press handed back
+    // to the title), a player's BACK its panel over the players' bar, the invite card takes START
+    // while it shows, the quit prompt opens on B. While the game menu has the pads (open, its block
+    // not begun yet) the others see them blocked, and so do the last two those of a player with its
+    // panel open, or without a say in the title where the players take their places.
     prompts_filter = input->SetHostInputFilter(
-        [this](u32 user, const rex::hid::PadState& pad,
+        [this](u32 user, const rex::hid::PadState& raw,
                bool blocked) -> rex::hid::IInputSystem::HostFilterResult {
-          rex::hid::IInputSystem::HostFilterResult result = game_menu.Filter(user, pad, blocked);
-          const bool others_blocked = blocked || game_menu.IsOpen();
-          const bool card_took = invite_prompt.Filter(user, pad, others_blocked);
+          // The settings menu first: its buttons are the others' too, so while it waits to see
+          // whether they are pressed together the others read them let go.
+          const rex::hid::IInputSystem::HostFilterResult settings = settings_menu.Filter(
+              user, raw, blocked || game_menu.IsOpen(), player_bar.IsPanelOpen(user));
+          rex::hid::PadState pad = raw;
+          pad.buttons = static_cast<u16>(pad.buttons & ~settings_menu.HeldBack(user));
+          blocked = blocked || settings_menu.IsOpen();
+          // A press it hands back may be let go by then, and the others never read it. It is first
+          // of those that take the press itself: the game menu opened by it, the invite card. The
+          // ones that wait for a hold have no use for one that short. The press that makes the title
+          // ready (GameMenuConfig::ready_button), given while it hides its buttons, is the title's.
+          rex::hid::PadState handed = pad;
+          handed.buttons = static_cast<u16>(handed.buttons | (settings.add & ~settings.hide));
+          rex::hid::IInputSystem::HostFilterResult result =
+              game_menu.Filter(user, game_menu.OpensAtPress() ? handed : pad, blocked);
+          const bool menu_blocked = blocked || game_menu.IsOpen();
+          const rex::hid::IInputSystem::HostFilterResult bar =
+              player_bar.Filter(user, pad, menu_blocked);
+          result.take = result.take || bar.take;
+          result.hide |= bar.hide;
+          result.add |= bar.add;
+          // A press the settings menu hands back is the title's unless one of the others has a use
+          // for it.
+          result.add |= static_cast<u16>(settings.add & ~result.hide);
+          result.hide |= settings.hide;
+          result.take = result.take || settings.take;
+          const bool others_blocked =
+              menu_blocked || bar.take || input->IsKeptFromTitle(user);
+          const bool card_took = invite_prompt.Filter(user, handed, others_blocked);
           const bool prompt_took = quit_prompt.Filter(user, pad, others_blocked);
           result.take = result.take || card_took || prompt_took;
           return result;
@@ -413,6 +445,8 @@ void UISystem::State::CloseWindow() {
   quit_prompt.Detach();
   invite_prompt.Detach();
   game_menu.Detach();
+  settings_menu.Detach();
+  player_bar.Detach();
   watches.clear();
   ReleaseToast();
   achievements = nullptr;
@@ -751,6 +785,34 @@ void UISystem::SetGameMenu(ui::GameMenuConfig config) {
 
 bool UISystem::IsGameMenuOpen() const {
   return state_->game_menu.IsOpen();
+}
+
+void UISystem::SetSettingsMenu(ui::GameMenuConfig config) {
+  state_->settings_menu.Set(std::move(config));
+}
+
+void UISystem::OpenSettingsMenu(u32 user) {
+  state_->settings_menu.Open(user);
+}
+
+void UISystem::CloseSettingsMenu() {
+  state_->settings_menu.Close();
+}
+
+bool UISystem::IsSettingsMenuOpen() const {
+  return state_->settings_menu.IsOpen();
+}
+
+void UISystem::SetPlayerBar(ui::PlayerBarConfig config) {
+  state_->player_bar.Set(std::move(config));
+}
+
+void UISystem::OfferPlayerBar() {
+  state_->player_bar.Offer();
+}
+
+bool UISystem::IsPlayerPanelOpen() const {
+  return state_->player_bar.IsPanelOpen();
 }
 
 void UISystem::State::SyncOverlayBlock() {
