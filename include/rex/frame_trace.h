@@ -190,9 +190,7 @@ class Song {
   static constexpr std::size_t kStripBefore = 7, kStripAfter = 4;
   static constexpr std::uint64_t kStripFrom = 600;  // not the song's first seconds
 
-  /** `kind`: which half of its scene the title drew (1 or 2, 0 not known). */
-  void Add(const std::array<FrameTimes, kThreadCount>& threads, std::uint64_t blanks, std::uint32_t kind,
-           std::uint64_t period) {
+  void Add(const std::array<FrameTimes, kThreadCount>& threads, std::uint64_t blanks, std::uint64_t period) {
     const FrameTimes& render = threads[kRender];
     if (!render.count || !render.wall) {
       return;
@@ -216,14 +214,22 @@ class Song {
       }
       last_count_[thread] = times.count;
     }
-    Kind& half = kinds_[kind <= 2 ? kind : 0];
-    ++half.frames;
-    half.late += late;
-    half.work += double(render.Work());
+    // Whether the main thread finished a frame since the render thread's last one: if not, there was nothing new to draw.
+    const std::uint64_t main_count = threads[kMain].count;
+    const bool update = !have_main_ || main_count != last_main_;
+    updates_ += have_main_ && main_count > last_main_ ? main_count - last_main_ : 0;
+    have_main_ = true;
+    last_main_ = main_count;
+    blanks_ += blanks;
+    Kind& kind = kinds_[update];
+    ++kind.frames;
+    kind.late += late;
+    kind.work += double(render.Work());
     if (late) {
-      // What the render thread did before it began to wait for the blank.
+      // What the render thread did before it began to wait for the blank. Less than a blank's time and late all the
+      // same: the frame did not begin at a blank, the one before ended after it.
       const std::uint64_t before = render.wall - std::min(render.wall, render.waits[kBlank]);
-      before >= period ? ++late_not_ready_ : ++late_ready_;
+      before >= period ? ++late_long_ : ++late_begun_;
       std::size_t longest = kWork;
       std::uint64_t most = render.Work();
       const auto larger = [&](std::size_t cause, std::uint64_t time) {
@@ -243,10 +249,10 @@ class Song {
     // The first late frame after the song's start, with its neighbours.
     ++frames_;
     if (strip_left_) {
-      strip_.push_back({threads, blanks, kind});
+      strip_.push_back({threads, blanks, update});
       --strip_left_;
     } else if (!strip_done_) {
-      strip_.push_back({threads, blanks, kind});
+      strip_.push_back({threads, blanks, update});
       if (strip_.size() > kStripBefore + 1) {
         strip_.erase(strip_.begin());
       }
@@ -290,9 +296,9 @@ class Song {
     }
     std::string line;
     if (groups_[1].frames) {
-      add(line, "late frames: %llu not ready within %.2f ms, %llu ready in time. The render thread's longest part:",
-          static_cast<unsigned long long>(late_not_ready_), double(period) * 1e-6,
-          static_cast<unsigned long long>(late_ready_));
+      add(line, "late frames: %llu longer than %.2f ms themselves, %llu shorter but begun after a blank. The render thread's longest part:",
+          static_cast<unsigned long long>(late_long_), double(period) * 1e-6,
+          static_cast<unsigned long long>(late_begun_));
       for (std::size_t cause = 0; cause < causes_.size(); ++cause) {
         if (causes_[cause]) {
           add(line, " %s %llu", cause == kWork ? "work" : cause == kOther ? "other" : kWaitNames[cause],
@@ -302,12 +308,15 @@ class Song {
       lines.push_back(line);
       line.clear();
     }
-    line = "by half of the scene:";
-    for (std::size_t kind = 0; kind < kinds_.size(); ++kind) {
-      if (kinds_[kind].frames) {
-        add(line, " [%s] %llu frames, %llu late, render work %.2f ms", kind == 0 ? "not known" : kind == 1 ? "1" : "2",
-            static_cast<unsigned long long>(kinds_[kind].frames), static_cast<unsigned long long>(kinds_[kind].late),
-            kinds_[kind].work * 1e-6 / double(kinds_[kind].frames));
+    const double seconds = double(blanks_) * double(period) * 1e-9;
+    add(line, "%.1f s: the render thread's frames %.1f a second, the main thread's %.1f.", seconds,
+        double(frames_) / seconds, double(updates_) / seconds);
+    for (const std::size_t update : {1, 0}) {
+      const Kind& kind = kinds_[update];
+      if (kind.frames) {
+        add(line, " %s: %llu, %llu late, render work %.2f ms.", update ? "With a new one" : "Without",
+            static_cast<unsigned long long>(kind.frames), static_cast<unsigned long long>(kind.late),
+            kind.work * 1e-6 / double(kind.frames));
       }
     }
     lines.push_back(line);
@@ -320,9 +329,9 @@ class Song {
       for (const Entry& entry : strip_) {
         const FrameTimes& render = entry.threads[kRender];
         line.clear();
-        add(line, "around a late frame: %llu blanks, half %u, render %.2f ms = work %.2f swap %.2f gpu %.2f kernel %.2f "
+        add(line, "around a late frame: %llu blanks, %s, render %.2f ms = work %.2f swap %.2f gpu %.2f kernel %.2f "
             "lock %.2f blank %.2f other %.2f | main work %.2f | translate work %.2f idle %.2f fence %.2f",
-            static_cast<unsigned long long>(entry.blanks), entry.kind, double(render.wall) * 1e-6,
+            static_cast<unsigned long long>(entry.blanks), entry.update ? "new" : "nothing new", double(render.wall) * 1e-6,
             double(render.Work()) * 1e-6, double(render.waits[kSwap]) * 1e-6, double(render.waits[kGpu]) * 1e-6,
             double(render.waits[kKernel]) * 1e-6, double(render.waits[kLock]) * 1e-6,
             double(render.waits[kBlank]) * 1e-6, double(render.Other()) * 1e-6,
@@ -352,16 +361,16 @@ class Song {
   struct Entry {
     std::array<FrameTimes, kThreadCount> threads;
     std::uint64_t blanks;
-    std::uint32_t kind;
+    bool update;
   };
   std::array<Group, 2> groups_;
-  std::array<Kind, 3> kinds_;
+  std::array<Kind, 2> kinds_;  // without and with a new frame of the main thread
   std::array<std::uint64_t, kWaitCount + 2> causes_{};
   std::array<std::uint64_t, kThreadCount> last_count_{}, jumps_{};
-  std::uint64_t late_not_ready_ = 0, late_ready_ = 0, frames_ = 0;
+  std::uint64_t late_long_ = 0, late_begun_ = 0, frames_ = 0, blanks_ = 0, updates_ = 0, last_main_ = 0;
   std::vector<Entry> strip_;
   std::size_t strip_left_ = 0;
-  bool strip_done_ = false;
+  bool strip_done_ = false, have_main_ = false;
 };
 
 }  // namespace rex::frame_trace
