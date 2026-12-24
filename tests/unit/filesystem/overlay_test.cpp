@@ -423,3 +423,34 @@ REX_TEST_CASE_METHOD(Fixture, "A file that a provider overlay gains after the mo
   CHECK(ReadText(*Open("game:\\data\\songs\\disc.pak").file) == "disc");
   CHECK_FALSE(GetFileSystem().Open("game:\\data\\songs\\never.pak", {}));
 }
+
+// The game looks for a song's music in its folder (FindFirstFile with the file's name) and opens it only then.
+REX_TEST_CASE_METHOD(Fixture, "A search by name finds a file that a provider overlay gained",
+                     "[filesystem][overlay]") {
+  WriteHost(GetTemp() / "game" / "data" / "music" / "disc.fsb", "disc music");
+  auto library = std::make_shared<GrowingProvider>();
+  library->Add("data\\songs\\first.pak", "first");
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
+                                                   .provider = {},
+                                                   .vfs_overlays = {{{}, library}},
+                                                   .vfs_write_overlay = {},
+                                                   .scratch_root = {},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  const auto search = [this](std::string_view pattern) {
+    std::vector<std::string> names;
+    auto folder = GetFileSystem().Open("game:\\data\\music", {});
+    REQUIRE(folder);
+    auto listing = folder->file->List(pattern);
+    REQUIRE(listing);
+    while (const auto entry = (*listing)->Next()) names.push_back(entry->name);
+    return names;
+  };
+  CHECK(search("late_1.fsb").empty());
+  library->Add("data\\music\\late_1.fsb", "late music");
+  CHECK(search("late_1.fsb") == std::vector<std::string>{"late_1.fsb"});
+  CHECK(search("disc.fsb") == std::vector<std::string>{"disc.fsb"});
+  CHECK(search("never.fsb").empty());
+  CHECK(search("late*").size() == 1);
+  CHECK(ReadText(*Open("game:\\data\\music\\late_1.fsb").file) == "late music");
+}
