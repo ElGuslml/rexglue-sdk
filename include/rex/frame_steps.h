@@ -9,11 +9,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -23,8 +25,18 @@
 namespace rex::frame_steps {
 
 inline constexpr std::uint64_t kSampleEvery = 60;
+/** With gpu.xenos.trace_swap. Odd: the title can draw its scene in two halves, one a frame, and an even step
+ *  would always meet the same half. */
+inline constexpr std::uint64_t kTracedSampleEvery = 61;
+inline constexpr std::uint64_t SampleEvery(bool traced) { return traced ? kTracedSampleEvery : kSampleEvery; }
 
-enum class Kind : std::uint8_t { kOther, kDraw, kResolve, kTransfer, kTextureLoad, kUpload, kFinish };
+enum class Kind : std::uint8_t { kOther, kDraw, kResolve, kTransfer, kTextureLoad, kUpload, kFinish,
+  // Only with gpu.xenos.trace_swap.
+  kSwapTransition, kGamma, kFxaa, kFallbackDraw, kSwapTail };
+/** The swap's own passes, which without the trace fall into the label before them (or into kFinish). */
+inline constexpr bool IsSwapKind(Kind kind) { return kind >= Kind::kSwapTransition; }
+inline constexpr std::size_t kKindCount = static_cast<std::size_t>(Kind::kSwapTail) + 1;
+
 inline const char* KindName(Kind kind) {
   switch (kind) {
     case Kind::kDraw: return "draw";
@@ -33,6 +45,11 @@ inline const char* KindName(Kind kind) {
     case Kind::kTextureLoad: return "texture load";
     case Kind::kUpload: return "upload";
     case Kind::kFinish: return "finish";
+    case Kind::kSwapTransition: return "swap transition";
+    case Kind::kGamma: return "gamma";
+    case Kind::kFxaa: return "fxaa";
+    case Kind::kFallbackDraw: return "fallback draw";
+    case Kind::kSwapTail: return "swap tail";
     default: return "other";
   }
 }
@@ -55,12 +72,84 @@ struct Mark {
   std::uint64_t vertices = 0;
 };
 
+/** One submission of a sampled frame, read back later (gpu.xenos.trace_swap). */
+struct TracedSubmission {
+  std::uint64_t frame = 0;  // the renderer's own frame number: its parity does not name the title's half of a scene
+  bool starts_frame = false;
+  bool ends_frame = false;
+  bool read_failed = false;
+  std::uint32_t dropped = 0;  // marks without a query left for them
+  std::uint64_t begin = 0, end = 0;  // the whole submission, less what ran of the one before it. 0: not known
+  std::vector<Mark> marks;
+  std::vector<std::uint64_t> ticks;  // one more than the marks, or none
+};
+
+/** A sampled frame's times in ms. The old grouping is made again from the same intervals. */
+struct TracedFrame {
+  std::uint64_t frame = 0, first_tick = 0, last_tick = 0;
+  std::uint32_t marks = 0;
+  double total = 0.0;     // the submissions' whole spans
+  double unmarked = 0.0;  // of it, outside all marks
+  double old_sum = 0.0, split_sum = 0.0;
+  double old_load = 0.0;
+  double swap_in_load = 0.0;  // the swap's time that the old grouping gives to the texture loads
+  std::array<double, kKindCount> kinds{};
+  bool swap_labelled = false;  // a label stood before the swap's passes
+  Kind before_swap = Kind::kOther;
+};
+
 class Steps {
  public:
   void Start() {
     std::lock_guard lock(mutex_);
     sums_.clear();
     frames_ = 0;
+    traced_ = false;
+    pending_.clear();
+    frames_traced_.clear();
+    counts_ = {};
+  }
+  /** A frame that was due and not sampled, as the last one was not read yet. */
+  void CountSkipped() {
+    std::lock_guard lock(mutex_);
+    traced_ = true;
+    ++counts_.skipped;
+  }
+  /** The submissions of a sampled frame, in order. The frame counts once, at its last, and only when whole. */
+  void AddTraced(TracedSubmission submission, double period_ns) {
+    std::lock_guard lock(mutex_);
+    traced_ = true;
+    if (submission.starts_frame) {
+      if (!pending_.empty()) {
+        ++counts_.partial;
+      }
+      pending_.clear();
+    } else if (pending_.empty() || pending_.back().frame != submission.frame) {
+      // Its first submissions belong to the song before.
+      if (submission.ends_frame) {
+        ++counts_.partial;
+      }
+      pending_.clear();
+      return;
+    }
+    const bool ends = submission.ends_frame;
+    pending_.push_back(std::move(submission));
+    if (ends) {
+      FinishTraced(period_ns);
+      pending_.clear();
+    }
+  }
+  struct Counts {
+    std::uint32_t skipped = 0, partial = 0, read_failed = 0, dropped_marks = 0, dropped = 0, no_span = 0, bad_ticks = 0,
+                  no_period = 0;
+  };
+  Counts counts() const {
+    std::lock_guard lock(mutex_);
+    return counts_;
+  }
+  std::vector<TracedFrame> traced_frames() const {
+    std::lock_guard lock(mutex_);
+    return frames_traced_;
   }
   /** `ticks` has one more entry than `marks`: a mark's time ends at the next timestamp. */
   void Add(const std::vector<Mark>& marks, const std::vector<std::uint64_t>& ticks, double period_ns) {
@@ -81,6 +170,7 @@ class Steps {
     std::lock_guard lock(mutex_);
     std::vector<std::string> lines;
     if (!frames_) {
+      AppendTrace(lines);
       return lines;
     }
     std::vector<std::pair<Key, Sum>> order(sums_.begin(), sums_.end());
@@ -116,10 +206,156 @@ class Steps {
       }
       lines.push_back(line);
     }
+    AppendTrace(lines);
     return lines;
   }
 
  private:
+  void FinishTraced(double period_ns) {
+    bool good = period_ns > 0.0;
+    counts_.no_period += good ? 0 : 1;
+    std::uint32_t dropped = 0;
+    bool failed = false, no_span = false, bad = false;
+    for (const TracedSubmission& submission : pending_) {
+      dropped += submission.dropped;
+      failed |= submission.read_failed || (!submission.marks.empty() && submission.ticks.size() != submission.marks.size() + 1);
+      no_span |= !submission.end;
+      bad |= submission.end < submission.begin || !std::is_sorted(submission.ticks.begin(), submission.ticks.end());
+    }
+    counts_.read_failed += failed ? 1 : 0;
+    counts_.dropped_marks += dropped;
+    counts_.dropped += dropped ? 1 : 0;
+    counts_.no_span += no_span ? 1 : 0;
+    counts_.bad_ticks += bad ? 1 : 0;
+    if (!good || failed || dropped || no_span || bad) {
+      return;
+    }
+    const double to_ms = period_ns / 1e6;
+    TracedFrame frame;
+    frame.frame = pending_.front().frame;
+    frame.first_tick = pending_.front().begin;
+    frame.last_tick = pending_.back().end;
+    for (const TracedSubmission& submission : pending_) {
+      const double span = static_cast<double>(submission.end - submission.begin) * to_ms;
+      frame.total += span;
+      frame.unmarked += span;
+      frame.marks += static_cast<std::uint32_t>(submission.marks.size());
+      // What the old marks give each interval to: the label before the swap, or kFinish from the fallback's draw on.
+      const Key* label = nullptr;
+      const Key finish{.kind = Kind::kFinish};
+      for (std::size_t i = 0; i < submission.marks.size(); ++i) {
+        const Mark& mark = submission.marks[i];
+        const std::uint64_t ticks = submission.ticks[i + 1] - submission.ticks[i];
+        const double ms = static_cast<double>(ticks) * to_ms;
+        frame.kinds[static_cast<std::size_t>(mark.key.kind)] += ms;
+        frame.split_sum += ms;
+        frame.unmarked -= ms;
+        if (!IsSwapKind(mark.key.kind)) {
+          label = &mark.key;
+        } else {
+          if (mark.key.kind == Kind::kSwapTransition && !frame.swap_labelled) {
+            frame.swap_labelled = label != nullptr;
+            frame.before_swap = label ? label->kind : Kind::kOther;
+          }
+          if (mark.key.kind == Kind::kFallbackDraw) {
+            label = &finish;
+          }
+        }
+        frame.old_sum += ms;
+        if (!label) {
+          continue;  // no timestamp stood here before
+        }
+        if (label->kind == Kind::kTextureLoad) {
+          frame.old_load += ms;
+          frame.swap_in_load += IsSwapKind(mark.key.kind) ? ms : 0.0;
+        }
+        Sum& sum = sums_[*label];
+        sum.ns += static_cast<double>(ticks) * period_ns;
+        sum.draws += mark.draws;
+        sum.vertices += mark.vertices;
+      }
+    }
+    ++frames_;
+    frames_traced_.push_back(frame);
+  }
+
+  void AppendTrace(std::vector<std::string>& lines) const {
+    if (!traced_) {
+      return;
+    }
+    char text[512];
+    std::size_t odd = 0;
+    double difference = 0.0;
+    std::map<std::string, int> before;
+    for (const TracedFrame& frame : frames_traced_) {
+      odd += frame.frame & 1;
+      if (frame.split_sum > 0.0) {
+        difference = std::max(difference, std::abs(frame.old_sum - frame.split_sum) / frame.split_sum * 100.0);
+      }
+      ++before[frame.swap_labelled ? KindName(frame.before_swap) : "none"];
+    }
+    std::snprintf(text, sizeof text,
+                  "swap trace, one frame in %llu: %zu valid (%zu even, %zu odd). Not used: %u read failed, %u with %u "
+                  "marks lost, %u no span, %u bad ticks, %u no tick length, %u partial. %u skipped",
+                  static_cast<unsigned long long>(kTracedSampleEvery), frames_traced_.size(),
+                  frames_traced_.size() - odd, odd, counts_.read_failed, counts_.dropped, counts_.dropped_marks,
+                  counts_.no_span, counts_.bad_ticks, counts_.no_period, counts_.partial, counts_.skipped);
+    lines.emplace_back(text);
+    if (frames_traced_.empty()) {
+      return;
+    }
+    std::string line = "swap trace, the label before the swap:";
+    for (const auto& [name, count] : before) {
+      std::snprintf(text, sizeof text, " %s %d", name.c_str(), count);
+      line += text;
+    }
+    std::snprintf(text, sizeof text, ". Old and split sums differ by %.3f %% at most", difference);
+    lines.push_back(line + text);
+    for (std::uint64_t parity = 0; parity < 2; ++parity) {
+      TracedFrame sum;
+      double count = 0.0;
+      for (const TracedFrame& frame : frames_traced_) {
+        if ((frame.frame & 1) != parity) {
+          continue;
+        }
+        count += 1.0;
+        sum.total += frame.total;
+        sum.unmarked += frame.unmarked;
+        sum.old_load += frame.old_load;
+        sum.swap_in_load += frame.swap_in_load;
+        for (std::size_t kind = 0; kind < kKindCount; ++kind) {
+          sum.kinds[kind] += frame.kinds[kind];
+        }
+      }
+      if (count == 0.0) {
+        continue;
+      }
+      const auto mean = [&](Kind kind) { return sum.kinds[static_cast<std::size_t>(kind)] / count; };
+      std::snprintf(text, sizeof text,
+                    "swap trace, %s: %.0f frames, total %.3f ms, texture load old %.3f corrected %.3f (swap in it %.3f), "
+                    "gamma %.3f, fxaa %.3f, fallback draw %.3f, transitions %.3f, tail %.3f, unmarked %.3f",
+                    parity ? "odd" : "even", count, sum.total / count, sum.old_load / count, mean(Kind::kTextureLoad),
+                    sum.swap_in_load / count, mean(Kind::kGamma), mean(Kind::kFxaa), mean(Kind::kFallbackDraw),
+                    mean(Kind::kSwapTransition), mean(Kind::kSwapTail), sum.unmarked / count);
+      lines.emplace_back(text);
+    }
+    // The longest frames, each with what is needed to find it again.
+    std::vector<TracedFrame> longest = frames_traced_;
+    std::stable_sort(longest.begin(), longest.end(),
+                     [](const TracedFrame& a, const TracedFrame& b) { return a.total > b.total; });
+    for (std::size_t i = 0; i < longest.size() && i < 3; ++i) {
+      const TracedFrame& frame = longest[i];
+      std::snprintf(text, sizeof text,
+                    "swap trace, long frame %llu: ticks %llu to %llu, %u marks, %.3f ms, texture load old %.3f corrected "
+                    "%.3f, before the swap: %s",
+                    static_cast<unsigned long long>(frame.frame), static_cast<unsigned long long>(frame.first_tick),
+                    static_cast<unsigned long long>(frame.last_tick), frame.marks, frame.total, frame.old_load,
+                    frame.kinds[static_cast<std::size_t>(Kind::kTextureLoad)],
+                    frame.swap_labelled ? KindName(frame.before_swap) : "none");
+      lines.emplace_back(text);
+    }
+  }
+
   struct Sum {
     double ns = 0.0;
     std::uint64_t draws = 0;
@@ -128,6 +364,10 @@ class Steps {
   mutable std::mutex mutex_;
   std::map<Key, Sum> sums_;
   std::uint64_t frames_ = 0;
+  bool traced_ = false;
+  std::vector<TracedSubmission> pending_;
+  std::vector<TracedFrame> frames_traced_;
+  Counts counts_;
 };
 
 inline Steps g_steps;
