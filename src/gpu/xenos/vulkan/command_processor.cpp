@@ -2002,6 +2002,13 @@ void VulkanCommandProcessor::ShutdownContext() {
   }
   semaphores_free_.clear();
   timed_submissions_.clear();
+  timed_steps_.clear();
+  step_marks_.clear();
+  sampling_steps_ = false;
+  if (step_query_pool_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyQueryPool(device, step_query_pool_, nullptr);
+    step_query_pool_ = VK_NULL_HANDLE;
+  }
   if (timestamp_query_pool_ != VK_NULL_HANDLE) {
     dfn.vkDestroyQueryPool(device, timestamp_query_pool_, nullptr);
     timestamp_query_pool_ = VK_NULL_HANDLE;
@@ -2785,6 +2792,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
               static_cast<u32>(swap_descriptor_sets.size()), swap_descriptor_sets.data(), 0,
               nullptr);
 
+          MarkStep(rex::frame_steps::Kind::kFinish);
           deferred_command_buffer_.CmdVkDraw(3, 1, 0, 0);
           deferred_command_buffer_.CmdVkEndRenderPass();
 
@@ -3905,6 +3913,24 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       render_target_cache_->GetLastUpdateRenderPass(),
       render_target_cache_->GetLastUpdateFramebuffer());
 
+  if (sampling_steps_) {
+    rex::frame_steps::Key step;
+    step.kind = rex::frame_steps::Kind::kDraw;
+    if (pixel_shader) {
+      step.pixel_shader = pixel_shader->GetUcodeDataHash();
+      step.textures = static_cast<std::uint8_t>(std::popcount(pixel_shader->GetUsedTextureMaskAfterTranslation()));
+    }
+    const VkExtent2D& step_extent = render_target_cache_->GetLastUpdateFramebuffer()->host_extent;
+    step.width = static_cast<std::uint16_t>(step_extent.width);
+    step.height = static_cast<std::uint16_t>(step_extent.height);
+    step.samples = static_cast<std::uint8_t>(
+        1u << static_cast<u32>(render_target_cache_->GetLastUpdateRenderPassKey().msaa_samples));
+    step.blended = (normalized_color_mask & 0b1111) &&
+                   regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]).value !=
+                       0x00010001u;
+    step.depth_write = normalized_depth_control.z_enable && normalized_depth_control.z_write_enable;
+    MarkStep(step, primitive_processing_result.host_draw_vertex_count);
+  }
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
       shader_32bit_index_dma) {
@@ -4736,6 +4762,49 @@ void VulkanCommandProcessor::CreateTimestampQueryPool() {
                                                       &timestamp_query_pool_) != VK_SUCCESS) {
     timestamp_query_pool_ = VK_NULL_HANDLE;
     REXGPU_WARN("time_frame_parts: no timestamps, the graphics chip is not timed");
+    return;
+  }
+  pool_info.queryCount = kStepQueries;
+  if (vulkan_device->GetFunctions().vkCreateQueryPool(vulkan_device->GetDevice(), &pool_info, nullptr,
+                                                      &step_query_pool_) != VK_SUCCESS) {
+    step_query_pool_ = VK_NULL_HANDLE;
+    REXGPU_WARN("time_frame_parts: no timestamps for the steps of a frame");
+  }
+}
+
+void VulkanCommandProcessor::MarkSampledStep(const rex::frame_steps::Key& key, u32 vertices) {
+  const bool draw = key.kind == rex::frame_steps::Kind::kDraw;
+  // One query stays for the submission's end. Without room the rest belongs to the last step.
+  if ((step_marks_.empty() || step_marks_.back().key != key) &&
+      step_queries_used_ + step_marks_.size() + 1 < kStepQueries) {
+    deferred_command_buffer_.CmdVkWriteTimestamp(
+        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, step_query_pool_,
+        step_queries_used_ + static_cast<u32>(step_marks_.size()));
+    step_marks_.push_back({key, 0, 0});
+  }
+  if (draw && !step_marks_.empty()) {
+    ++step_marks_.back().draws;
+    step_marks_.back().vertices += vertices;
+  }
+}
+
+void VulkanCommandProcessor::ReadSteps() {
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  while (!timed_steps_.empty() && timed_steps_.front().submission <= submission_completed_) {
+    const TimedSteps timed = std::move(timed_steps_.front());
+    timed_steps_.pop_front();
+    if (!timed.marks.empty()) {
+      std::vector<std::uint64_t> ticks(timed.marks.size() + 1);
+      if (vulkan_device->GetFunctions().vkGetQueryPoolResults(
+              vulkan_device->GetDevice(), step_query_pool_, timed.first_query,
+              static_cast<u32>(ticks.size()), ticks.size() * sizeof(ticks[0]), ticks.data(),
+              sizeof(ticks[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        rex::frame_steps::g_steps.Add(timed.marks, ticks, graphics_clock_.period());
+      }
+    }
+    if (timed.ends_frame) {
+      rex::frame_steps::g_steps.EndFrame();
+    }
   }
 }
 
@@ -4830,6 +4899,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
                                       submissions_in_flight_fences_awaited_end);
   submission_completed_ += fences_awaited;
   ReadTimestamps();
+  ReadSteps();
 
   while (!submissions_in_flight_semaphores_.empty()) {
     const auto& semaphore_submission = submissions_in_flight_semaphores_.front();
@@ -5189,7 +5259,15 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                               timestamp_query_pool_, first_query);
     }
+    if (!step_marks_.empty()) {
+      dfn.vkCmdResetQueryPool(command_buffer.buffer, step_query_pool_, step_queries_used_,
+                              static_cast<u32>(step_marks_.size()) + 1);
+    }
     deferred_command_buffer_.Execute(command_buffer.buffer);
+    if (!step_marks_.empty()) {
+      dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, step_query_pool_,
+                              step_queries_used_ + static_cast<u32>(step_marks_.size()));
+    }
     if (timed) {
       dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                               timestamp_query_pool_, first_query + 1);
@@ -5247,6 +5325,12 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     if (timed) {
       timed_submissions_.push_back({submission_current, frame_current_});
     }
+    if (sampling_steps_) {
+      const u32 queries = step_marks_.empty() ? 0 : static_cast<u32>(step_marks_.size()) + 1;
+      timed_steps_.push_back({submission_current, step_queries_used_, is_closing_frame, std::move(step_marks_)});
+      step_marks_.clear();
+      step_queries_used_ += queries;
+    }
     fences_free_.pop_back();
 
     submission_open_ = false;
@@ -5257,6 +5341,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
     }
     frame_open_ = false;
+    // One frame in kSampleEvery is timed step by step, when the last one's times have been read.
+    sampling_steps_ = step_query_pool_ != VK_NULL_HANDLE && timed_steps_.empty() &&
+                      graphics_clock_.period() > 0.0 &&
+                      rex::frame_steps::g_active.load(std::memory_order_relaxed) &&
+                      frame_current_ % rex::frame_steps::kSampleEvery == 0;
+    if (sampling_steps_) {
+      step_queries_used_ = 0;
+    }
     // The frame's last submission is the one that ended.
     closed_frame_submissions_[(frame_current_++) % kMaxFramesInFlight] = GetCurrentSubmission() - 1;
 

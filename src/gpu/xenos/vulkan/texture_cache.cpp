@@ -1502,6 +1502,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
                                           &load_constants.host_offset);
       }
       command_processor_.SubmitBarriers(true);
+      command_processor_.MarkStep(rex::frame_steps::Kind::kTextureLoad);
       command_buffer.CmdVkDispatch(group_count_x, group_count_y, load_constants.size_blocks[2]);
       load_constants.guest_offset += level_array_layer_stride_bytes_scaled;
       load_constants.host_offset += static_cast<u32>(level_host_layout.layer_size_bytes);
@@ -1601,6 +1602,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
                                             &load_constants_float_convert.host_offset);
         }
         command_processor_.SubmitBarriers(true);
+        command_processor_.MarkStep(rex::frame_steps::Kind::kTextureLoad);
         command_buffer.CmdVkDispatch(group_count_x, group_count_y,
                                      load_constants_float_convert.size_blocks[2]);
         load_constants_float_convert.guest_offset += level_array_layer_stride_bytes;
@@ -1632,6 +1634,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         texture_dst_access_mask, texture_old_layout, texture_new_layout);
   }
   command_processor_.SubmitBarriers(true);
+  command_processor_.MarkStep(rex::frame_steps::Kind::kTextureLoad);
   VkBufferImageCopy* copy_regions = command_buffer.CmdVkCopyBufferToImageEmplace(
       scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       level_last - level_first + 1);
