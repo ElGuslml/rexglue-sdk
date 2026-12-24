@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <rex/frame_parts.h>
+#include <rex/frame_steps.h>
 #include <rex/assert.h>
 #include <rex/types.h>
 #include "gpu/xenos/command_processor.h"
@@ -145,6 +146,15 @@ class VulkanCommandProcessor : public CommandProcessor {
                           std::vector<u32>& spirv_out, std::string& error_out) const;
 
   /** Returns the deferred drawing command list for the open submission. */
+  /** The commands recorded from here on belong to this step (gpu.xenos.time_frame_parts, sampled frames). */
+  void MarkStep(const rex::frame_steps::Key& key, u32 vertices = 0) {
+    if (sampling_steps_) {
+      MarkSampledStep(key, vertices);
+    }
+  }
+  void MarkStep(rex::frame_steps::Kind kind) { MarkStep(rex::frame_steps::Key{.kind = kind}); }
+  void MarkSampledStep(const rex::frame_steps::Key& key, u32 vertices);
+
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
     REX_ASSERT(submission_open_);
     return deferred_command_buffer_;
@@ -541,6 +551,21 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::deque<std::pair<u64, VkSemaphore>> submissions_in_flight_semaphores_;
 
   /** gpu.xenos.time_frame_parts: two timestamps a submission. */
+  /** The steps of a sampled frame: a timestamp at each change of step and one at the submission's end. */
+  static constexpr u32 kStepQueries = 4096;
+  VkQueryPool step_query_pool_ = VK_NULL_HANDLE;
+  bool sampling_steps_ = false;
+  u32 step_queries_used_ = 0;
+  std::vector<rex::frame_steps::Mark> step_marks_;
+  struct TimedSteps {
+    u64 submission;
+    u32 first_query;
+    bool ends_frame;
+    std::vector<rex::frame_steps::Mark> marks;
+  };
+  std::deque<TimedSteps> timed_steps_;
+  void ReadSteps();
+
   static constexpr u32 kTimedSubmissions = 256;
   VkQueryPool timestamp_query_pool_ = VK_NULL_HANDLE;
   struct TimedSubmission {

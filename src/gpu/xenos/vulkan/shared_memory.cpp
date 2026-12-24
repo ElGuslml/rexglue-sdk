@@ -297,6 +297,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
       std::memcpy(upload_buffer_mapping, upload_source, upload_buffer_size);
       if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
         REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
+        command_processor_.MarkStep(rex::frame_steps::Kind::kUpload);
         command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
                                        static_cast<u32>(upload_regions_.size()),
                                        upload_regions_.data());
@@ -317,6 +318,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   }
   if (!upload_regions_.empty()) {
     REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
+    command_processor_.MarkStep(rex::frame_steps::Kind::kUpload);
     command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
                                    static_cast<u32>(upload_regions_.size()),
                                    upload_regions_.data());

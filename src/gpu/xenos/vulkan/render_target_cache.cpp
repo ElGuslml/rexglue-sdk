@@ -1188,6 +1188,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                 sizeof(copy_shader_constants), &copy_shader_constants);
           }
           command_processor_.SubmitBarriers(true);
+          command_processor_.MarkStep(rex::frame_steps::Kind::kResolve);
           command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
 
           texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
@@ -1241,6 +1242,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                                             VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                             sizeof(depth_clear_constants), &depth_clear_constants);
           command_processor_.SubmitBarriers(true);
+          command_processor_.MarkStep(rex::frame_steps::Kind::kResolve);
           command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
         }
         if (clear_color) {
@@ -1261,6 +1263,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                 sizeof(color_clear_constants), &color_clear_constants);
           }
           command_processor_.SubmitBarriers(true);
+          command_processor_.MarkStep(rex::frame_steps::Kind::kResolve);
           command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
         }
         MarkEDRAMBufferModified();
@@ -4293,6 +4296,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
             static_cast<u32>(offsetof(HostDepthStoreConstants, rectangle)),
             sizeof(host_depth_store_rectangle_constant), &host_depth_store_rectangle_constant);
         command_processor_.SubmitBarriers(true);
+        command_processor_.MarkStep(rex::frame_steps::Kind::kTransfer);
         command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
         MarkEDRAMBufferModified();
       }
@@ -4859,6 +4863,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
               command_buffer.CmdVkSetStencilWriteMask(VK_STENCIL_FACE_FRONT_AND_BACK,
                                                       transfer_stencil_bit);
             }
+            command_processor_.MarkStep(rex::frame_steps::Kind::kTransfer);
             command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0);
           }
         }
@@ -4985,6 +4990,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           } break;
         }
       }
+      command_processor_.MarkStep(rex::frame_steps::Kind::kResolve);
       command_buffer.CmdVkClearAttachments(1, &resolve_clear_attachment, 1, &resolve_clear_rect);
     }
   }
@@ -5673,6 +5679,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
                                           sizeof(last_offsets), &last_offsets);
       }
       command_processor_.SubmitBarriers(true);
+      command_processor_.MarkStep(rex::frame_steps::Kind::kTransfer);
       command_buffer.CmdVkDispatch(
           (GetDrawResolutionScaleX() *
                (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(rt_key.Is64bpp())) *
