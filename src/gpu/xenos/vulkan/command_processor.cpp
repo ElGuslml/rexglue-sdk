@@ -27,6 +27,7 @@
 #include <SPIRV/GlslangToSpv.h>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/build_info.h>
+#include <rex/frame_parts.h>
 #include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
@@ -732,6 +733,7 @@ bool VulkanCommandProcessor::SetupContext() {
     REXGPU_FAIL(false, "Failed to initialize base command processor context");
   }
   InvalidateAllVertexBufferResidency();
+  CreateTimestampQueryPool();
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
@@ -1999,6 +2001,11 @@ void VulkanCommandProcessor::ShutdownContext() {
     dfn.vkDestroySemaphore(device, semaphore, nullptr);
   }
   semaphores_free_.clear();
+  timed_submissions_.clear();
+  if (timestamp_query_pool_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyQueryPool(device, timestamp_query_pool_, nullptr);
+    timestamp_query_pool_ = VK_NULL_HANDLE;
+  }
   for (VkFence fence : fences_free_) {
     dfn.vkDestroyFence(device, fence, nullptr);
   }
@@ -2168,6 +2175,11 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   rex::ps5_profile::MarkFrame();
 #endif
   REX_PS5_PROFILE(kSwap);
+  rex::frame_parts::t_translates = true;
+  if (rex::frame_parts::Enabled()) {
+    rex::frame_parts::Publish(rex::frame_parts::kTranslate,
+                              rex::frame_parts::g_translate_clock.EndFrame(rex::frame_parts::Now()));
+  }
   if (shared_memory_) {
     shared_memory_->OnFrameSwapped();
   }
@@ -4709,6 +4721,43 @@ void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address,
   WriteSampleCounts(*sample_counts, clamped);
 }
 
+void VulkanCommandProcessor::CreateTimestampQueryPool() {
+  const bool enabled = GetXenosSettings().time_frame_parts.Get();
+  rex::frame_parts::g_enabled.store(enabled, std::memory_order_relaxed);
+  if (!enabled) {
+    return;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  VkQueryPoolCreateInfo pool_info = {};
+  pool_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+  pool_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+  pool_info.queryCount = kTimedSubmissions * 2;
+  if (vulkan_device->GetFunctions().vkCreateQueryPool(vulkan_device->GetDevice(), &pool_info, nullptr,
+                                                      &timestamp_query_pool_) != VK_SUCCESS) {
+    timestamp_query_pool_ = VK_NULL_HANDLE;
+    REXGPU_WARN("time_frame_parts: no timestamps, the graphics chip is not timed");
+  }
+}
+
+void VulkanCommandProcessor::ReadTimestamps() {
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  while (!timed_submissions_.empty() && timed_submissions_.front().submission <= submission_completed_) {
+    const TimedSubmission timed = timed_submissions_.front();
+    timed_submissions_.pop_front();
+    u64 ticks[2] = {};
+    if (vulkan_device->GetFunctions().vkGetQueryPoolResults(
+            vulkan_device->GetDevice(), timestamp_query_pool_,
+            static_cast<u32>(timed.submission % kTimedSubmissions) * 2, 2, sizeof(ticks), ticks,
+            sizeof(u64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+      continue;
+    }
+    std::uint64_t frame_ns = 0;
+    if (graphics_clock_.Add(timed.frame, ticks[0], ticks[1], rex::frame_parts::Now(), frame_ns)) {
+      rex::frame_parts::Publish(rex::frame_parts::kGraphics, frame_ns);
+    }
+  }
+}
+
 void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submission) {
   // Reported once, retrying a wait that cannot succeed is pointless.
   if (device_lost_) {
@@ -4734,6 +4783,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     constexpr size_t kFenceWaitChunkSize = 32;
     const size_t fences_to_await = static_cast<size_t>(await_submission - submission_completed_);
     REX_PS5_PROFILE(kFenceWait);
+    const rex::frame_parts::TranslateWaitScope frame_wait;
     while (fences_awaited < fences_to_await) {
       const u32 chunk_size =
           static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -4779,6 +4829,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
   submissions_in_flight_fences_.erase(submissions_in_flight_fences_.cbegin(),
                                       submissions_in_flight_fences_awaited_end);
   submission_completed_ += fences_awaited;
+  ReadTimestamps();
 
   while (!submissions_in_flight_semaphores_.empty()) {
     const auto& semaphore_submission = submissions_in_flight_semaphores_.front();
@@ -5128,7 +5179,21 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
       REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
     }
+    // Skipped when the ring is full, a submission without timestamps only lowers that frame's time.
+    const u32 first_query = static_cast<u32>(GetCurrentSubmission() % kTimedSubmissions) * 2;
+    const bool timed = timestamp_query_pool_ != VK_NULL_HANDLE &&
+                       (timed_submissions_.empty() ||
+                        GetCurrentSubmission() - timed_submissions_.front().submission < kTimedSubmissions);
+    if (timed) {
+      dfn.vkCmdResetQueryPool(command_buffer.buffer, timestamp_query_pool_, first_query, 2);
+      dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                              timestamp_query_pool_, first_query);
+    }
     deferred_command_buffer_.Execute(command_buffer.buffer);
+    if (timed) {
+      dfn.vkCmdWriteTimestamp(command_buffer.buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                              timestamp_query_pool_, first_query + 1);
+    }
     if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
       REXGPU_FAIL(false, "Failed to end a Vulkan command buffer");
     }
@@ -5179,6 +5244,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     command_buffers_submitted_.emplace_back(submission_current, command_buffer);
     command_buffers_writable_.pop_back();
     submissions_in_flight_fences_.push_back(fence);
+    if (timed) {
+      timed_submissions_.push_back({submission_current, frame_current_});
+    }
     fences_free_.pop_back();
 
     submission_open_ = false;

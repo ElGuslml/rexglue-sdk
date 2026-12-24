@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/frame_parts.h>
 #include <rex/assert.h>
 #include <rex/types.h>
 #include "gpu/xenos/command_processor.h"
@@ -538,6 +539,18 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<VkPipelineStageFlags> current_submission_wait_stage_masks_;
   std::vector<VkFence> submissions_in_flight_fences_;
   std::deque<std::pair<u64, VkSemaphore>> submissions_in_flight_semaphores_;
+
+  /** gpu.xenos.time_frame_parts: two timestamps a submission. */
+  static constexpr u32 kTimedSubmissions = 256;
+  VkQueryPool timestamp_query_pool_ = VK_NULL_HANDLE;
+  struct TimedSubmission {
+    u64 submission;
+    u64 frame;
+  };
+  std::deque<TimedSubmission> timed_submissions_;
+  rex::frame_parts::GraphicsClock graphics_clock_;
+  void CreateTimestampQueryPool();
+  void ReadTimestamps();
 
   static constexpr u32 kMaxFramesInFlight = 3;
   bool frame_open_ = false;
