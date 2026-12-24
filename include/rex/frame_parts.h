@@ -63,23 +63,6 @@ class WorkClock {
   std::uint64_t waited_ = 0;
 };
 
-/** A wait of the thread that owns the clock. Not nested. */
-class WaitScope {
- public:
-  explicit WaitScope(WorkClock& clock) : clock_(Enabled() ? &clock : nullptr), start_(clock_ ? Now() : 0) {}
-  ~WaitScope() {
-    if (clock_) {
-      clock_->AddWait(Now() - start_);
-    }
-  }
-  WaitScope(const WaitScope&) = delete;
-  WaitScope& operator=(const WaitScope&) = delete;
-
- private:
-  WorkClock* clock_;
-  std::uint64_t start_;
-};
-
 /** The renderer's thread, and whether the calling thread is it (a window's own paints can come from another). */
 inline WorkClock g_translate_clock;
 inline thread_local bool t_translates = false;
