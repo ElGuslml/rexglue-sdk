@@ -153,6 +153,12 @@ class VulkanCommandProcessor : public CommandProcessor {
     }
   }
   void MarkStep(rex::frame_steps::Kind kind) { MarkStep(rex::frame_steps::Key{.kind = kind}); }
+  /** The swap's own passes, only with gpu.xenos.trace_swap. */
+  void MarkSwapStep(rex::frame_steps::Kind kind) {
+    if (trace_swap_) {
+      MarkStep(kind);
+    }
+  }
   void MarkSampledStep(const rex::frame_steps::Key& key, u32 vertices);
 
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
@@ -556,12 +562,23 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkQueryPool step_query_pool_ = VK_NULL_HANDLE;
   bool sampling_steps_ = false;
   u32 step_queries_used_ = 0;
+  /** gpu.xenos.trace_swap. */
+  bool trace_swap_ = false;
+  bool step_frame_started_ = false;
+  u32 step_marks_dropped_ = 0;
+  u64 last_submission_end_tick_ = 0;
   std::vector<rex::frame_steps::Mark> step_marks_;
   struct TimedSteps {
     u64 submission;
     u32 first_query;
     bool ends_frame;
     std::vector<rex::frame_steps::Mark> marks;
+    // For the trace: the frame that was sampled, not the one that armed the sampling.
+    u64 frame;
+    bool starts_frame;
+    u32 dropped;
+    u64 begin_tick = 0;
+    u64 end_tick = 0;
   };
   std::deque<TimedSteps> timed_steps_;
   void ReadSteps();
