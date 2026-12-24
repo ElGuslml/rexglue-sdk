@@ -28,6 +28,7 @@
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/build_info.h>
 #include <rex/frame_parts.h>
+#include <rex/frame_trace.h>
 #include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
@@ -2190,6 +2191,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
     rex::frame_parts::Publish(rex::frame_parts::kTranslate,
                               rex::frame_parts::g_translate_clock.EndFrame(rex::frame_parts::Now()));
   }
+  rex::frame_trace::EndFrame(rex::frame_trace::kTranslate);
   if (shared_memory_) {
     shared_memory_->OnFrameSwapped();
   }
@@ -4762,6 +4764,8 @@ void VulkanCommandProcessor::CreateTimestampQueryPool() {
   const bool enabled = GetXenosSettings().time_frame_parts.Get();
   rex::frame_parts::g_enabled.store(enabled, std::memory_order_relaxed);
   trace_swap_ = enabled && GetXenosSettings().trace_swap.Get();
+  rex::frame_trace::g_enabled.store(enabled && GetXenosSettings().trace_frames.Get(),
+                                    std::memory_order_relaxed);
   if (!enabled) {
     return;
   }
@@ -4897,6 +4901,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     const size_t fences_to_await = static_cast<size_t>(await_submission - submission_completed_);
     REX_PS5_PROFILE(kFenceWait);
     const rex::frame_parts::TranslateWaitScope frame_wait;
+    const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kFence);
     while (fences_awaited < fences_to_await) {
       const u32 chunk_size =
           static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
@@ -5343,6 +5348,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     }
     VkResult submit_result;
     {
+      const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kSubmit);
       gpu::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
           vulkan_device->AcquireQueue(vulkan_device->GetQueueFamilyGraphicsCompute(), 0);
       submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, fence);
@@ -5392,6 +5398,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     // With gpu.xenos.trace_swap one in 61, so that even and odd frames take turns.
     const bool sample_due = step_query_pool_ != VK_NULL_HANDLE && graphics_clock_.period() > 0.0 &&
                             rex::frame_steps::g_active.load(std::memory_order_relaxed) &&
+                            !rex::frame_steps::g_paused.load(std::memory_order_relaxed) &&
                             frame_current_ % rex::frame_steps::SampleEvery(trace_swap_) == 0;
     sampling_steps_ = sample_due && timed_steps_.empty();
     if (sampling_steps_) {

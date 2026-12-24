@@ -23,6 +23,7 @@
 #include <format>
 
 #include <rex/frame_parts.h>
+#include <rex/frame_trace.h>
 #include <rex/ps5_profile.h>
 #include <rex/bit.h>
 #include <rex/platform/perf.h>
@@ -307,6 +308,7 @@ void CommandProcessor::WorkerThreadMain() {
       REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
       REX_PS5_PROFILE(kIdle);
       const rex::frame_parts::TranslateWaitScope frame_wait;
+      const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kIdle);
       PrepareForWait();
       do {
         const int wait_time_ms = 5;
@@ -1163,6 +1165,7 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
       PrepareForWait(is_memory, poll_reg_addr, attempts);
       {
         const rex::frame_parts::TranslateWaitScope frame_wait;
+        const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kRegister);
         back_off();
       }
       if (wait >= 0x100) {
