@@ -373,5 +373,7 @@ class Steps {
 inline Steps g_steps;
 /** The title sets it while a song plays. */
 inline std::atomic<bool> g_active{false};
+/** No play right now (a pause, or the time after the music): a frame is not sampled then. */
+inline std::atomic<bool> g_paused{false};
 
 }  // namespace rex::frame_steps

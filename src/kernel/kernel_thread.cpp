@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include <rex/frame_trace.h>
 #include <rex/chrono.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
@@ -1128,6 +1129,7 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
   const auto duration = DelayFromTicks(static_cast<i64>(interval));
   CheckStop();
   WriteKernelTime();
+  const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kSleep);
   if (alertable) {
     ObserveDelay(duration, true);
     auto result = rex::platform::AlertableSleep(duration);
