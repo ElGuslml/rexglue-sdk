@@ -48,6 +48,11 @@ class InputSystem final : public rex::hid::IInputSystem {
   void SetTapGate(bool (*gate)()) override;
   bool PlaysKey(VirtualKey key) const override;
   void SetPrimaryPressWindow(bool open) override;
+  void OfferPlayers(bool join) override;
+  bool IsKeptFromTitle(u32 user) const override;
+  PlayerPlaces GetPlayerPlaces() override;
+  void SetPlayerJoined(u32 user, bool joined) override;
+  void SetKeyboardApart(bool apart) override;
   bool UserHasDevice(u32 user) override;
   bool TakeDeviceKindChange(u32 user) override;
   bool PlaysGh3Layout(u32 user) override;

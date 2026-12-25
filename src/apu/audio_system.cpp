@@ -302,6 +302,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     std::array<u32, kMaxStreams> generations{};
     bool open = false;
     bool wanted = false;
+    u32 owed = 0;
     {
       std::lock_guard lock(s.mutex);
       const auto now = Clock::now();
@@ -323,8 +324,10 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
               now - slot.last_submit < kStreamActive && slot.owed < kMaxOwedFrames) {
             ++slot.owed;
           }
+          owed = std::max(owed, slot.owed);
           continue;
         }
+        owed = std::max(owed, slot.owed);
         taken[i] = slot.queue.front();
         slot.queue.pop_front();
         have[i] = true;
@@ -366,7 +369,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     }
 
     if (s.health && open) {
-      s.health->Mixed(s.planar, !wanted);
+      s.health->Mixed(s.planar, !wanted, owed);
     }
 
     const bool muted =

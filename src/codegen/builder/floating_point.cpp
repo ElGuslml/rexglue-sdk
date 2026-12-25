@@ -196,8 +196,8 @@ bool Build<PPC_INST_FMADD>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_FMADDS>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(false);
-  ctx.Println("\t{}.f64 = f64(f32(std::fma({}.f64, {}.f64, {}.f64)));", ctx.F(ctx.insn.operands[0]),
-              ctx.F(ctx.insn.operands[1]), ctx.F(ctx.insn.operands[2]),
+  ctx.Println("\t{}.f64 = f64(f32(rex::ppc::MultiplyAddSingle({}.f64, {}.f64, {}.f64)));",
+              ctx.F(ctx.insn.operands[0]), ctx.F(ctx.insn.operands[1]), ctx.F(ctx.insn.operands[2]),
               ctx.F(ctx.insn.operands[3]));
   return true;
 }
@@ -214,7 +214,7 @@ bool Build<PPC_INST_FMSUB>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_FMSUBS>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(false);
-  ctx.Println("\t{}.f64 = f64(f32(std::fma({}.f64, {}.f64, -{}.f64)));",
+  ctx.Println("\t{}.f64 = f64(f32(rex::ppc::MultiplyAddSingle({}.f64, {}.f64, -{}.f64)));",
               ctx.F(ctx.insn.operands[0]), ctx.F(ctx.insn.operands[1]), ctx.F(ctx.insn.operands[2]),
               ctx.F(ctx.insn.operands[3]));
   return true;
@@ -232,7 +232,7 @@ bool Build<PPC_INST_FNMADD>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_FNMADDS>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(false);
-  ctx.Println("\t{}.f64 = f64(f32(-std::fma({}.f64, {}.f64, {}.f64)));",
+  ctx.Println("\t{}.f64 = f64(f32(-rex::ppc::MultiplyAddSingle({}.f64, {}.f64, {}.f64)));",
               ctx.F(ctx.insn.operands[0]), ctx.F(ctx.insn.operands[1]), ctx.F(ctx.insn.operands[2]),
               ctx.F(ctx.insn.operands[3]));
   return true;
@@ -250,7 +250,7 @@ bool Build<PPC_INST_FNMSUB>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_FNMSUBS>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(false);
-  ctx.Println("\t{}.f64 = f64(f32(-std::fma({}.f64, {}.f64, -{}.f64)));",
+  ctx.Println("\t{}.f64 = f64(f32(-rex::ppc::MultiplyAddSingle({}.f64, {}.f64, -{}.f64)));",
               ctx.F(ctx.insn.operands[0]), ctx.F(ctx.insn.operands[1]), ctx.F(ctx.insn.operands[2]),
               ctx.F(ctx.insn.operands[3]));
   return true;

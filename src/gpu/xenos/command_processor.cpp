@@ -22,6 +22,9 @@
 
 #include <format>
 
+#include <rex/frame_parts.h>
+#include <rex/frame_trace.h>
+#include <rex/translate_trace.h>
 #include <rex/ps5_profile.h>
 #include <rex/bit.h>
 #include <rex/platform/perf.h>
@@ -305,6 +308,9 @@ void CommandProcessor::WorkerThreadMain() {
     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
       REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
       REX_PS5_PROFILE(kIdle);
+      const rex::frame_parts::TranslateWaitScope frame_wait;
+      const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
+      const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kIdle);
       PrepareForWait();
       do {
         const int wait_time_ms = 5;
@@ -1159,7 +1165,12 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     }
     if (!matched) {
       PrepareForWait(is_memory, poll_reg_addr, attempts);
-      back_off();
+      {
+        const rex::frame_parts::TranslateWaitScope frame_wait;
+        const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
+        const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kRegister);
+        back_off();
+      }
       if (wait >= 0x100) {
         rex::platform::SyncMemory();
       }

@@ -18,13 +18,13 @@
 
 #include <rex/hid/input_system.h>
 #include <rex/hid/pad.h>
+#include <rex/setting.h>
 #include <rex/types.h>
 #include <rex/ui/game_menu.h>
 
 namespace rex::ui {
 
 class IUISystem;
-class UISettings;
 
 /**
  * The title's menu (GameMenuConfig). Its button, held, opens a panel at the window's right edge:
@@ -54,8 +54,15 @@ class GameMenu {
   static constexpr u32 kHandBackReads = 2;
   /** The hold's card shows after this long. */
   static constexpr auto kHoldCardDelay = std::chrono::milliseconds(300);
+  /** How long a withheld press waits for the other buttons (GameMenuConfig::withheld). */
+  static constexpr auto kTogetherTime = std::chrono::milliseconds(120);
+  /** How long an opening waits for the title (GameMenuConfig::ready). */
+  static constexpr auto kReadyTime = std::chrono::seconds(2);
 
-  GameMenu(IUISystem& ui, UISettings& settings);
+  /**
+   * @param enabled The setting that turns the menu off, read at each press; null for none.
+   */
+  GameMenu(IUISystem& ui, Setting<bool>* enabled);
   ~GameMenu();
 
   GameMenu(const GameMenu&) = delete;
@@ -77,12 +84,29 @@ class GameMenu {
   /** Reports whether the panel is open or opening. Any thread. */
   bool IsOpen() const;
 
+  /** Opens the panel without its button. Any thread. */
+  void Open(u32 user);
+
+  /** Closes the panel at its next frame. Any thread. */
+  void Close();
+
+  /** Whether the button's press opens the panel, with no hold (GameMenuConfig::hold_seconds). */
+  bool OpensAtPress() const;
+
+  /**
+   * The menu's buttons that nobody else may read now: withheld while they may still be pressed
+   * together, held together, or the panel on its way.
+   */
+  u16 HeldBack(u32 user) const;
+
   /**
    * The host input filter's part (IInputSystem::HostInputFilter): the hold, and the panel's input
    * while it shows. On the title's reading thread with the input lock held.
+   *
+   * @param user_busy This user's input is another panel's: no hold, but the title's hint stays.
    */
   rex::hid::IInputSystem::HostFilterResult Filter(u32 user, const rex::hid::PadState& state,
-                                                  bool blocked);
+                                                  bool blocked, bool user_busy = false);
 
  private:
   class HoldCard;
@@ -95,13 +119,23 @@ class GameMenu {
     kIdle,
     kHolding,     /**< The button held since `since`, hidden from the title. */
     kHandingBack, /**< Let go early: the title reads it pressed until the time and reads pass. */
+    kWithheld,    /**< One of several buttons, hidden until the others are pressed too or not. */
+    kReadying,    /**< Held for the time: the title made ready (GameMenuConfig::ready). */
   };
 
   struct UserHold {
     Phase phase = Phase::kIdle;
     Clock::time_point since{};
     u32 reads = 0;
+    u16 buttons = 0; /**< The press withheld, or handed back. */
   };
+
+  /** The hold with several buttons (GameMenuConfig::button). The lock is held. */
+  rex::hid::IInputSystem::HostFilterResult FilterTogether(u32 user, u16 down, u16 pressed,
+                                                          bool blocked);
+
+  /** Held for its time: opens the panel, or makes the title ready first. The lock is held. */
+  rex::hid::IInputSystem::HostFilterResult HeldForItsTime(u32 user);
 
   /** The panel's input, from a pad: one bit each (Panel's kNav*). */
   static u32 NavBits(const rex::hid::PadState& state, u16 menu_button);
@@ -121,9 +155,11 @@ class GameMenu {
   std::string CardLabel() const;
   /** The card's rows (GameMenuConfig::card_rows). */
   std::vector<std::pair<std::string, std::string>> CardRows() const;
+  /** Whether it is the small one (GameMenuConfig::card_small). */
+  bool CardSmall() const;
 
   IUISystem& ui_;
-  UISettings& settings_;
+  Setting<bool>* enabled_;
 
   // UI thread.
   rex::hid::IInputSystem* input_ = nullptr;
@@ -133,8 +169,12 @@ class GameMenu {
   /** Counts the menus set, so that a panel of a menu replaced or removed closes. */
   u64 generation_ = 0;
   bool open_ = false;
-  /** The title's hint at its last read. */
+  bool close_wanted_ = false;
+  /** The user whose button opened it (GameMenuConfig::opening). */
+  u32 opener_ = 0;
+  /** The title's hint at its last read, and when that was: a title that reads no pads (loading) has none. */
   bool hint_ = false;
+  Clock::time_point hint_at_{};
   /** The hold's card asked for or added (until it is destroyed). */
   std::atomic<bool> card_wanted_{false};
   std::array<UserHold, rex::hid::IInputSystem::kMaxUsers> holds_{};

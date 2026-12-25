@@ -39,6 +39,8 @@ struct XAMSettings {
   Setting<bool>* signin_ui_cancel = nullptr;
   /** Users 1-3 with a controller are guests of the profile. */
   Setting<bool>* signin_guests = nullptr;
+  /** The guests' own names, users 1 to 3 separated by |, UTF-8. */
+  Setting<std::string>* guest_names = nullptr;
   /** The signed-in profile's folder, empty for the user data folder. */
   Setting<std::filesystem::path>* profile_root = nullptr;
   /** The signed-in profile's name, UTF-8, empty for User. */
