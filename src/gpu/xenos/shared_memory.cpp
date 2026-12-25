@@ -375,6 +375,9 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
   // thread). Not with sparse host memory, whose allocation the usual path ensures.
   if (host_gpu_memory_sparse_granularity_log2_ == UINT32_MAX &&
       RangesValid(merged_ranges.data(), merged_ranges.size())) {
+    for (const std::pair<u32, u32>& range : merged_ranges) {
+      MarkPagesUsed(range.first, range.second);
+    }
     return true;
   }
 
@@ -408,7 +411,35 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     }
   }
 
-  return UploadMergedRanges(merged_ranges.data(), merged_ranges.size(), count);
+  const bool uploaded = UploadMergedRanges(merged_ranges.data(), merged_ranges.size(), count);
+  // Marked after the upload, which must see only what earlier requests used.
+  for (const std::pair<u32, u32>& range : merged_ranges) {
+    MarkPagesUsed(range.first, range.second);
+  }
+  return uploaded;
+}
+
+void SharedMemory::MarkPagesUsed(u32 start, u32 length) {
+  if (used_pages_.empty()) {
+    used_pages_.resize(((kBufferSize >> page_size_log2_) + 63) / 64);
+  }
+  for (u32 page = start >> page_size_log2_; page <= (start + length - 1) >> page_size_log2_; ++page) {
+    used_pages_[page >> 6] |= u64(1) << (page & 63);
+  }
+}
+
+bool SharedMemory::AnyPageUsed(const std::vector<std::pair<u32, u32>>& page_ranges) const {
+  if (used_pages_.empty()) {
+    return false;
+  }
+  for (const auto& [first, count] : page_ranges) {
+    for (u32 page = first; page < first + count; ++page) {
+      if (used_pages_[page >> 6] & (u64(1) << (page & 63))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 bool SharedMemory::RangesValid(const std::pair<u32, u32>* ranges, size_t count) const {
@@ -526,7 +557,9 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
     return false;
   }
   const std::pair<u32, u32> range(start, length);
-  return UploadMergedRanges(&range, 1, 1);
+  const bool uploaded = UploadMergedRanges(&range, 1, 1);
+  MarkPagesUsed(start, length);
+  return uploaded;
 }
 
 PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_range) {

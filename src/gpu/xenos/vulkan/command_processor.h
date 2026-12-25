@@ -147,6 +147,12 @@ class VulkanCommandProcessor : public CommandProcessor {
     return deferred_command_buffer_;
   }
 
+  /** Commands of the open submission that run before everything in GetDeferredCommandBuffer. */
+  DeferredCommandBuffer& GetUploadCommandBuffer() {
+    REX_ASSERT(submission_open_);
+    return deferred_upload_command_buffer_;
+  }
+
   bool IsSubmissionOpen() const { return submission_open_; }
   u64 GetCurrentSubmission() const {
     return submission_completed_ + static_cast<u64>(submissions_in_flight_fences_.size()) + 1;
@@ -553,6 +559,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<CommandBuffer> command_buffers_writable_;
   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
   DeferredCommandBuffer deferred_command_buffer_;
+  DeferredCommandBuffer deferred_upload_command_buffer_;
 
   std::vector<VkSparseMemoryBind> sparse_memory_binds_;
   std::vector<SparseBufferBind> sparse_buffer_binds_;
