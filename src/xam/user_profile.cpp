@@ -115,6 +115,10 @@ std::string GamerName(std::string_view utf8) {
 
 }  // namespace
 
+std::string UserProfile::TitleName(std::string_view utf8) {
+  return GamerName(utf8);
+}
+
 void UserProfile::SetName(std::string_view utf8) {
   std::string name = GamerName(utf8);
   name_ = name.empty() ? "User" : std::move(name);

@@ -168,7 +168,8 @@ struct DeviceKey {
 struct Device {
   DeviceKey key;
   rex::hid::PadDevice pad;
-  bool synthetic = false; /**< Keyboard and mouse and the idle pad take no ordinal. */
+  /** Keyboard and mouse and the idle pad: no ordinal, but a keyboard apart (SetKeyboardApart). */
+  bool synthetic = false;
   bool counts = true;     /**< Counts as a connected pad of its user. */
   u16 seen_buttons = 0;   /**< The buttons down at the last read. */
   u32 ordinal = 0;

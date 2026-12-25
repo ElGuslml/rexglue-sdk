@@ -97,6 +97,11 @@ Result<void> XAMModule::Init() {
     return Err(signin_guests.error());
   }
   found.signin_guests = *signin_guests;
+  auto guest_names = FindSetting<std::string>(*settings_, "kernel.guest_names");
+  if (!guest_names) {
+    return Err(guest_names.error());
+  }
+  found.guest_names = *guest_names;
   auto profile_root = FindSetting<std::filesystem::path>(*settings_, "kernel.profile_root");
   if (!profile_root) {
     return Err(profile_root.error());

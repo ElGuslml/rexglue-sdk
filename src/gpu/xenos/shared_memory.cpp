@@ -23,6 +23,7 @@
 #include "gpu/xenos/shared_memory.h"
 #include <rex/math.h>
 #include <rex/memory.h>
+#include <rex/translate_trace.h>
 
 namespace rex::gpu {
 
@@ -318,6 +319,7 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
   u32 valid_block_first = valid_page_first >> 6;
   u32 valid_block_last = valid_page_last >> 6;
 
+  rex::translate_trace::StepScope trace_step(rex::translate_trace::kUploadMark);
   const bool allow_hot = hot_pages_enabled_ && hot_pages_allowed_ && !written_by_gpu;
   hot_upload_pages_.clear();
   {
@@ -366,11 +368,14 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
     }
   }
 
+  rex::translate_trace::Add(rex::translate_trace::kUploadHot, hot_upload_pages_.size());
   if (write_listener_registered_) {
+    trace_step.Next(rex::translate_trace::kUploadWatch);
     // The runs between the hot pages.
     u32 run_first = valid_page_first;
     const auto watch_until = [&](u32 page_end) {
       if (page_end > run_first) {
+        rex::translate_trace::Add(rex::translate_trace::kUploadWatches, 1);
         write_watch_.WatchPhysicalWrites(
             {run_first << page_size_log2_, (page_end - run_first) << page_size_log2_});
       }
@@ -422,6 +427,11 @@ bool SharedMemory::HotPageBytesCurrent(u32 page, u32 begin, u32 end) {
   const u32 line_log2 = page_size_log2_ - 6;
   const u32 line_bytes = static_cast<u32>(1) << line_log2;
   const u8* guest = nullptr;
+  u32 compared = 0;
+  const auto count = [&](bool same) {
+    rex::translate_trace::Add(rex::translate_trace::kCompares, compared);
+    return same;
+  };
   for (u32 line = begin >> line_log2; line <= (end - 1) >> line_log2; ++line) {
     const u64 bit = static_cast<u64>(1) << line;
     if (shadow.verified & bit) {
@@ -437,14 +447,15 @@ bool SharedMemory::HotPageBytesCurrent(u32 page, u32 begin, u32 end) {
     // The first and the last line only where requested: the guest may be writing next to it.
     const u32 first = std::max(begin, line << line_log2);
     const u32 last = std::min(end, (line + 1) << line_log2);
+    ++compared;
     if (std::memcmp(shadow.data.get() + first, guest + first, last - first) != 0) {
-      return false;
+      return count(false);
     }
     if (last - first == line_bytes) {
       shadow.verified |= bit;
     }
   }
-  return true;
+  return count(true);
 }
 
 bool SharedMemory::RangeCurrent(u32 start, u32 length) {

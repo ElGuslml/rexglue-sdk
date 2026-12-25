@@ -44,6 +44,7 @@
 #include "ui/overlay/overlay_registry.h"
 #include "ui/game_menu.h"
 #include "ui/invite_prompt.h"
+#include "ui/player_bar.h"
 #include "ui/quit_prompt.h"
 
 namespace rex::apu {
@@ -124,9 +125,11 @@ struct UISystem::State {
   ui::QuitPrompt quit_prompt;
   ui::InvitePrompt invite_prompt;
   ui::GameMenu game_menu;
+  ui::GameMenu settings_menu;
+  ui::PlayerBar player_bar;
   /**
-   * The input system's host filter while the window is open: the game menu's, the invite card's
-   * and the quit prompt's parts.
+   * The input system's host filter while the window is open: the game menu's, the players' bar's,
+   * the invite card's and the quit prompt's parts.
    */
   ScopeGuard prompts_filter;
   std::atomic<u32> overlay_language{0}; /**< SetOverlayLanguage's XLanguage, 0 for none. */

@@ -19,6 +19,9 @@
 #include <utility>
 #include <vector>
 
+#include <rex/frame_parts.h>
+#include <rex/frame_trace.h>
+#include <rex/translate_trace.h>
 #include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
@@ -981,6 +984,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   u64 current_paint_submission_index = paint_context_.submission_tracker.GetCurrentSubmission();
   u64 paint_submission_count = static_cast<u64>(paint_context_.submissions.size());
   if (current_paint_submission_index >= paint_submission_count) {
+    const rex::frame_parts::TranslateWaitScope frame_wait;
+    const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
+    const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kFence);
     paint_context_.submission_tracker.AwaitSubmissionCompletion(current_paint_submission_index -
                                                                 paint_submission_count);
   }
@@ -1015,6 +1021,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   VkResult acquire_result;
   {
     REX_PS5_PROFILE(kAcquire);
+    const rex::frame_parts::TranslateWaitScope frame_wait;
+    const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
+    const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kAcquire);
     acquire_result =
         dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
                                   VK_NULL_HANDLE, &swapchain_image_index);
@@ -1424,6 +1433,8 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   VkResult present_result;
   {
     REX_PS5_PROFILE(kPresent);
+    const rex::translate_trace::StepScope trace_step(rex::translate_trace::kPresent);
+    const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kPresent);
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
     present_result = dfn.vkQueuePresentKHR(queue_acquisition.GetQueue(), &present_info);

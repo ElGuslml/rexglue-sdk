@@ -7,6 +7,7 @@
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
 #include <rex/filesystem/directory.h>
+#include <rex/string/path.h>
 
 #include "filesystem/provider.h"
 
@@ -93,6 +94,13 @@ Result<std::span<const u8>> NodeFile::View() {
 NodeDirectory::NodeDirectory(Node& node, std::string_view pattern)
     : provider_(node.GetProvider().shared_from_this()), node_(&node), matcher_(pattern) {
   node_->AddOpen();
+  // A search for one name finds what an open of it finds: a file that appeared while mounted has no
+  // node until it is asked for (a song added while the game runs, whose music the game searches for
+  // before it opens it).
+  if (!pattern.empty() && pattern.find_first_of("*?<>\"\\") == std::string_view::npos &&
+      node_->IsDirectory() && !node_->GetChild(pattern)) {
+    (void)provider_->Resolve(string::utf8_join_guest_paths(node_->GetPath(), pattern));
+  }
 }
 
 NodeDirectory::~NodeDirectory() {
