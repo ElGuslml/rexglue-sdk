@@ -1754,6 +1754,12 @@ void SDL3InputDriver::State::Pump() const {
   if (!running || !events_up) {
     return;
   }
+  // The poll thread reads the controllers a thousand times a second and the UI thread's own loop pumps the rest: nothing
+  // to ask for. The question made the title's main thread wait for the UI thread several times a frame: on the PS5 about
+  // 11 of 16 ms in a song at 120 Hz, so the game updated 62 times a second (2026-12-25).
+  if (poll_running.load(std::memory_order_relaxed)) {
+    return;
+  }
   std::ignore = context->RunOnUIThread([] { SDL_PumpEvents(); });
 }
 
