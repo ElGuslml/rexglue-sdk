@@ -83,6 +83,9 @@ class XenosSettings : public SettingOwner {
               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
               "lowers CPU cost but may break memory coherency");
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
+  REX_SETTING(bool, reload_changed_tiles, true,
+              "Load only the tiles that changed when a big texture that the game draws itself is written "
+              "again, instead of the whole (Vulkan, with draw resolution scaling)");
   REX_SETTING(bool, trace_swap, false,
               "With time_frame_parts: sample every 61st frame instead of every 60th, so that even and "
               "odd frames are both timed, and time the swap's own passes apart (Vulkan)");

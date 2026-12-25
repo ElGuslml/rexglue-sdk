@@ -4825,7 +4825,8 @@ void VulkanCommandProcessor::MarkSampledStep(const rex::frame_steps::Key& key, u
   } else if (step_marks_.empty() || step_marks_.back().key != key) {
     ++step_marks_dropped_;
   }
-  if (draw && !step_marks_.empty()) {
+  // A load or a resolve that names its memory is counted too.
+  if ((draw || key.pixel_shader) && !step_marks_.empty()) {
     ++step_marks_.back().draws;
     step_marks_.back().vertices += vertices;
   }

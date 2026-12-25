@@ -134,7 +134,8 @@ void TextureCache::BeginFrame() {
   ResetTextureBindings();
 }
 
-void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) {
+void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled,
+                                       const ResolvedTiles& tiles) {
   if (length_unscaled == 0) {
     return;
   }
@@ -161,7 +162,9 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) 
   }
 
   // Toggling a texture between scaled and unscaled relies on this invalidation.
+  resolved_tiles_ = tiles.valid ? &tiles : nullptr;
   GetSharedMemory().RangeWrittenByGPU(start_unscaled, length_unscaled);
+  resolved_tiles_ = nullptr;
 }
 
 u32 TextureCache::GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle) {
@@ -458,6 +461,37 @@ TextureCache::Texture::Texture(TextureCache& texture_cache, const TextureKey& ke
   outdated_mask_.store(
       (base_outdated_ ? kOutdatedBitBase : 0) | (mips_outdated_ ? kOutdatedBitMips : 0),
       std::memory_order_relaxed);
+
+  // A 2D tiled texture of 4 bytes a texel has each 32x32 tile in a page of its own (ChangedTiles).
+  constexpr u32 kMinTexels = 1024 * 1024;
+  const u32 width = key.GetWidth(), height = key.GetHeight();
+  const u32 pitch_tiles = guest_layout_.base.row_pitch_bytes / (kChangedTileSize * 4);
+  if (key.scaled_resolve && key.tiled && key.format == xenos::TextureFormat::k_8_8_8_8 &&
+      key.dimension == xenos::DataDimension::k2DOrStacked && key.GetDepthOrArraySize() == 1 &&
+      !key.mip_max_level && key.base_page && width * height >= kMinTexels &&
+      !(width % kChangedTileSize) && !(height % kChangedTileSize) &&
+      pitch_tiles * kChangedTileSize >= width && texture_cache.scaled_resolve_global_watch_handle_ &&
+      texture_cache.settings_.reload_changed_tiles.Get()) {
+    changed_tiles_ = std::make_unique<ChangedTiles>(key.base_page, pitch_tiles, width / kChangedTileSize,
+                                                    height / kChangedTileSize);
+    auto lock = texture_cache.GetSharedMemory().AcquireLock();
+    texture_cache.textures_loaded_in_parts_.push_back(this);
+  }
+}
+
+bool TextureCache::Texture::TakeChangedTiles(std::vector<TileRect>& rects_out) {
+  if (!changed_tiles_) {
+    return false;
+  }
+  auto lock = GetTextureCache().GetSharedMemory().AcquireLock();
+  return changed_tiles_->Take(rects_out);
+}
+
+void TextureCache::Texture::ForgetLoadedTiles() {
+  if (changed_tiles_) {
+    auto lock = GetTextureCache().GetSharedMemory().AcquireLock();
+    changed_tiles_->MarkAll();
+  }
 }
 
 TextureCache::Texture::~Texture() {
@@ -465,6 +499,9 @@ TextureCache::Texture::~Texture() {
     // The handles are read and unlinked under the watch lock.
     SharedMemory& shared_memory = GetTextureCache().GetSharedMemory();
     auto lock = shared_memory.AcquireLock();
+    if (changed_tiles_) {
+      std::erase(texture_cache_.textures_loaded_in_parts_, this);
+    }
     if (mips_watch_handle_) {
       shared_memory.UnwatchMemoryRange(lock, mips_watch_handle_);
     }
@@ -908,6 +945,13 @@ void TextureCache::ScaledResolveGlobalWatchCallbackThunk(void* context, u32 addr
 void TextureCache::ScaledResolveGlobalWatchCallback(u32 address_first, u32 address_last,
                                                     bool invalidated_by_gpu) {
   REX_ASSERT(IsDrawResolutionScaled());
+  for (Texture* texture : textures_loaded_in_parts_) {
+    if (invalidated_by_gpu && resolved_tiles_) {
+      texture->changed_tiles_->MarkTiles(*resolved_tiles_);
+    } else {
+      texture->changed_tiles_->MarkPages(address_first >> 12, address_last >> 12);
+    }
+  }
   if (invalidated_by_gpu) {
     // Resolves set these bits themselves, so invalidations by the GPU are ignored.
     return;

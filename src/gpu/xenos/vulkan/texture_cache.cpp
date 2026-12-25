@@ -1186,6 +1186,35 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     load_shader_info_float_convert = &GetLoadShaderInfo(load_shader_float_convert);
   }
 
+  // The tiles that changed since the last load, or the whole. A load that fails leaves the next one whole.
+  std::vector<TileRect> changed_tiles;
+  bool load_changed_tiles = false;
+  if (vulkan_texture.GetTileCount()) {
+    load_changed_tiles = vulkan_texture.TakeChangedTiles(changed_tiles) && load_base && !load_mips &&
+                         !vulkan_texture.IsForceLoad3DTiling() &&
+                         load_shader == kLoadShaderIndex32bpb && !load_shader_info_float_convert &&
+                         vulkan_texture.GetUsage() != VulkanTexture::Usage::kUndefined;
+    u32 tiles = load_changed_tiles ? 0 : vulkan_texture.GetTileCount();
+    if (load_changed_tiles) {
+      for (const TileRect& rect : changed_tiles) {
+        tiles += rect.width * rect.height;
+      }
+    }
+    rex::frame_steps::g_part_loads.Count(tiles, vulkan_texture.GetTileCount());
+    if (!tiles) {
+      vulkan_texture.MarkAsUsed();
+      return true;
+    }
+  }
+  struct ForgetUnlessLoaded {
+    VulkanTexture* texture;
+    ~ForgetUnlessLoaded() {
+      if (texture) {
+        texture->ForgetLoadedTiles();
+      }
+    }
+  } forget_unless_loaded{&vulkan_texture};
+
   const xenos::GuestTextureLayout& guest_layout = vulkan_texture.GetGuestLayout();
   xenos::DataDimension dimension = texture_key.dimension;
   bool is_3d = dimension == xenos::DataDimension::k3D;
@@ -1491,6 +1520,34 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     load_constants.host_pitch =
         load_shader_info.bytes_per_host_block * level_host_layout.x_pitch_blocks;
 
+    if (load_changed_tiles) {
+      // The tiled address function repeats every 32 texels, so a tile's page and its place in the image are all that
+      // a part's load differs in from the whole's.
+      const u32 tile_host_width = kChangedTileSize * texture_resolution_scale_x;
+      const u32 tile_host_height = kChangedTileSize * texture_resolution_scale_y;
+      command_processor_.SubmitBarriers(true);
+      command_processor_.MarkStep(step_key(false));
+      for (const TileRect& rect : changed_tiles) {
+        LoadConstants part = load_constants;
+        part.guest_offset += (rect.y * (level_guest_pitch / kChangedTileSize) + rect.x) * 4096 *
+                             (texture_resolution_scale_x * texture_resolution_scale_y);
+        part.host_offset += rect.y * tile_host_height * load_constants.host_pitch +
+                            rect.x * tile_host_width * load_shader_info.bytes_per_host_block;
+        part.size_blocks[0] = rect.width * tile_host_width;
+        part.size_blocks[1] = rect.height * tile_host_height;
+        part.height_texels = rect.height * kChangedTileSize;
+        command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                          sizeof(part), &part);
+        command_buffer.CmdVkDispatch(
+            (part.size_blocks[0] + ((UINT32_C(1) << guest_x_blocks_per_group_log2) - 1)) >>
+                guest_x_blocks_per_group_log2,
+            (part.size_blocks[1] + ((UINT32_C(1) << kLoadGuestYBlocksPerGroupLog2) - 1)) >>
+                kLoadGuestYBlocksPerGroupLog2,
+            1);
+      }
+      continue;
+    }
+
     command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                       sizeof(load_constants), &load_constants);
 
@@ -1642,6 +1699,29 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
   }
   command_processor_.SubmitBarriers(true);
   command_processor_.MarkStep(step_key(true));
+  forget_unless_loaded.texture = nullptr;
+  if (load_changed_tiles) {
+    const u32 tile_host_width = kChangedTileSize * texture_resolution_scale_x;
+    const u32 tile_host_height = kChangedTileSize * texture_resolution_scale_y;
+    VkBufferImageCopy* parts = command_buffer.CmdVkCopyBufferToImageEmplace(
+        scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        static_cast<u32>(changed_tiles.size()));
+    for (size_t i = 0; i < changed_tiles.size(); ++i) {
+      const TileRect& rect = changed_tiles[i];
+      const u32 x = rect.x * tile_host_width, y = rect.y * tile_host_height;
+      VkBufferImageCopy& part = parts[i];
+      part.bufferOffset =
+          host_layout_base.offset_bytes +
+          load_shader_info.bytes_per_host_block *
+              (static_cast<VkDeviceSize>(y) * host_layout_base.x_pitch_blocks + x);
+      part.bufferRowLength = host_layout_base.x_pitch_blocks;
+      part.bufferImageHeight = host_layout_base.y_pitch_blocks;
+      part.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      part.imageOffset = {static_cast<int32_t>(x), static_cast<int32_t>(y), 0};
+      part.imageExtent = {rect.width * tile_host_width, rect.height * tile_host_height, 1};
+    }
+    return true;
+  }
   VkBufferImageCopy* copy_regions = command_buffer.CmdVkCopyBufferToImageEmplace(
       scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       level_last - level_first + 1);
