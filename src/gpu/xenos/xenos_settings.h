@@ -86,6 +86,9 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, trace_swap, false,
               "With time_frame_parts: sample every 61st frame instead of every 60th, so that even and "
               "odd frames are both timed, and time the swap's own passes apart (Vulkan)");
+  REX_SETTING(bool, trace_translate, false,
+              "Record what the renderer's thread does in the frames that take it longer than a vertical "
+              "blank, beside the others; written to the log each 3,600 frames");
   REX_SETTING(bool, trace_frames, false,
               "With time_frame_parts: record each frame's work and named waits on the title's main and "
               "render threads and on the renderer's");
