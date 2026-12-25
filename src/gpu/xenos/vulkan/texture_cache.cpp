@@ -1199,18 +1199,18 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
                   texture_key.signed_separate ? ", signed" : "");
     rex::frame_steps::g_order.Add(text);
   }
-  // The tiles that changed since the last load, or the whole. A load that fails leaves the next one whole.
-  std::vector<TileRect> changed_tiles;
+  // The tiles of each level that changed since the last load, or the whole. A load that fails leaves the next one whole.
+  std::vector<LevelRect> changed_tiles;
   bool load_changed_tiles = false;
   if (vulkan_texture.GetTileCount()) {
-    load_changed_tiles = vulkan_texture.TakeChangedTiles(changed_tiles) && load_base && !load_mips &&
-                         !vulkan_texture.IsForceLoad3DTiling() &&
+    vulkan_texture.TakeChangedTiles(load_base, load_mips, changed_tiles);
+    load_changed_tiles = !vulkan_texture.IsForceLoad3DTiling() &&
                          load_shader == kLoadShaderIndex32bpb && !load_shader_info_float_convert &&
                          vulkan_texture.GetUsage() != VulkanTexture::Usage::kUndefined;
     u32 tiles = load_changed_tiles ? 0 : vulkan_texture.GetTileCount();
     if (load_changed_tiles) {
-      for (const TileRect& rect : changed_tiles) {
-        tiles += rect.width * rect.height;
+      for (const LevelRect& part : changed_tiles) {
+        tiles += part.rect.width * part.rect.height;
       }
     }
     rex::frame_steps::g_part_loads.Count(tiles, vulkan_texture.GetTileCount());
@@ -1546,7 +1546,10 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       const u32 tile_host_height = kChangedTileSize * texture_resolution_scale_y;
       command_processor_.SubmitBarriers(true);
       command_processor_.MarkStep(step_key(false));
-      for (const TileRect& rect : changed_tiles) {
+      for (const auto& [part_level, rect] : changed_tiles) {
+        if (part_level != level) {
+          continue;
+        }
         LoadConstants part = load_constants;
         part.guest_offset += (rect.y * (level_guest_pitch / kChangedTileSize) + rect.x) * 4096 *
                              (texture_resolution_scale_x * texture_resolution_scale_y);
@@ -1726,16 +1729,17 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         static_cast<u32>(changed_tiles.size()));
     for (size_t i = 0; i < changed_tiles.size(); ++i) {
-      const TileRect& rect = changed_tiles[i];
+      const auto& [level, rect] = changed_tiles[i];
+      const HostLayout& level_host_layout = level ? host_layout_mips[level] : host_layout_base;
       const u32 x = rect.x * tile_host_width, y = rect.y * tile_host_height;
       VkBufferImageCopy& part = parts[i];
       part.bufferOffset =
-          host_layout_base.offset_bytes +
+          level_host_layout.offset_bytes +
           load_shader_info.bytes_per_host_block *
-              (static_cast<VkDeviceSize>(y) * host_layout_base.x_pitch_blocks + x);
-      part.bufferRowLength = host_layout_base.x_pitch_blocks;
-      part.bufferImageHeight = host_layout_base.y_pitch_blocks;
-      part.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+              (static_cast<VkDeviceSize>(y) * level_host_layout.x_pitch_blocks + x);
+      part.bufferRowLength = level_host_layout.x_pitch_blocks;
+      part.bufferImageHeight = level_host_layout.y_pitch_blocks;
+      part.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
       part.imageOffset = {static_cast<int32_t>(x), static_cast<int32_t>(y), 0};
       part.imageExtent = {rect.width * tile_host_width, rect.height * tile_host_height, 1};
     }
@@ -1800,6 +1804,8 @@ void VulkanTextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
     bool uses_unsigned = xenos::HasNonSignedComponent(binding->swizzled_signs);
     bool uses_signed = xenos::HasSignedComponent(binding->swizzled_signs);
     xenos::TextureFormat format = binding->key.format;
+    // The texture may have more levels than this version of the picture (FindOrCreateTexture).
+    const u32 levels = binding->key.mip_max_level + 1;
     if (uses_unsigned && host_format_pair.format_unsigned.format == VK_FORMAT_UNDEFINED) {
       unsupported_format_features_used_[static_cast<u32>(format)] |= kUnsupportedUnormBit;
     }
@@ -1810,21 +1816,21 @@ void VulkanTextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
       if (binding->texture && uses_unsigned &&
           host_format_pair.format_unsigned.format != VK_FORMAT_UNDEFINED) {
         vulkan_binding.image_view_unsigned =
-            static_cast<VulkanTexture*>(binding->texture)->GetView(false, binding->host_swizzle);
+            static_cast<VulkanTexture*>(binding->texture)->GetView(false, binding->host_swizzle, true, levels);
       }
       if (binding->texture_signed && uses_signed &&
           host_format_pair.format_signed.format != VK_FORMAT_UNDEFINED) {
         vulkan_binding.image_view_signed = static_cast<VulkanTexture*>(binding->texture_signed)
-                                               ->GetView(true, binding->host_swizzle);
+                                               ->GetView(true, binding->host_swizzle, true, levels);
       }
     } else {
       VulkanTexture* texture = static_cast<VulkanTexture*>(binding->texture);
       if (texture) {
         if (uses_unsigned && host_format_pair.format_unsigned.format != VK_FORMAT_UNDEFINED) {
-          vulkan_binding.image_view_unsigned = texture->GetView(false, binding->host_swizzle);
+          vulkan_binding.image_view_unsigned = texture->GetView(false, binding->host_swizzle, true, levels);
         }
         if (uses_signed && host_format_pair.format_signed.format != VK_FORMAT_UNDEFINED) {
-          vulkan_binding.image_view_signed = texture->GetView(true, binding->host_swizzle);
+          vulkan_binding.image_view_signed = texture->GetView(true, binding->host_swizzle, true, levels);
         }
       }
     }
@@ -1860,7 +1866,7 @@ VulkanTextureCache::VulkanTexture::~VulkanTexture() {
 }
 
 VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_swizzle,
-                                                       bool is_array) {
+                                                       bool is_array, u32 levels) {
   xenos::DataDimension dimension = GetKey().dimension;
   if (dimension == xenos::DataDimension::k3D || dimension == xenos::DataDimension::kCube) {
     is_array = false;
@@ -1890,6 +1896,10 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_
   view_key.host_swizzle = host_swizzle;
 
   view_key.is_array = static_cast<u32>(is_array);
+  if (levels > GetKey().mip_max_level) {
+    levels = 0;
+  }
+  view_key.levels = levels;
 
   auto it = views_.find(view_key);
   if (it != views_.end()) {
@@ -1909,6 +1919,9 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_
   view_create_info.components.b = GetComponentSwizzle(host_swizzle, 2);
   view_create_info.components.a = GetComponentSwizzle(host_swizzle, 3);
   view_create_info.subresourceRange = gpu::vulkan::objects::BuildSubresourceRange();
+  if (levels) {
+    view_create_info.subresourceRange.levelCount = levels;
+  }
   switch (dimension) {
     case xenos::DataDimension::k3D:
       view_create_info.viewType = VK_IMAGE_VIEW_TYPE_3D;

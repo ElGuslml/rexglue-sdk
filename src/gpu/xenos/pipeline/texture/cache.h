@@ -216,14 +216,16 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     void WatchCallback(bool is_mip);
 
     /**
-     * Takes the tiles written since the last load, for a texture that is loaded in parts.
-     *
-     * @return False when the whole has to be loaded.
+     * Takes the tiles written since the last load, for a texture that is loaded in parts: the base level's if `base`,
+     * the others' if `mips`. The other marks stay.
      */
-    bool TakeChangedTiles(std::vector<TileRect>& rects_out);
+    void TakeChangedTiles(bool base, bool mips, std::vector<LevelRect>& rects_out);
     /** After a load that failed: the next one is of the whole. */
     void ForgetLoadedTiles();
-    u32 GetTileCount() const { return changed_tiles_ ? changed_tiles_->tile_count() : 0; }
+    /** Of all levels; 0 for a texture that is not loaded in parts. */
+    u32 GetTileCount() const;
+    /** Whether `key` is this texture's memory with as many levels or fewer. */
+    bool Holds(TextureKey key) const;
 
     /** Updates the last usage and moves the texture to the end of the LRU usage queue. */
     void MarkAsUsed();
@@ -260,8 +262,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     bool mips_outdated_ = false;
     std::atomic<u32> outdated_mask_{0};
     friend class TextureCache;
-    /** Only for a texture that can be loaded in parts, used under the shared memory's lock. */
-    std::unique_ptr<ChangedTiles> changed_tiles_;
+    /** By level, only for a texture that can be loaded in parts, used under the shared memory's lock. */
+    std::vector<ChangedTiles> changed_tiles_;
 
     SharedMemory::WatchHandle base_watch_handle_ = nullptr;
     SharedMemory::WatchHandle mips_watch_handle_ = nullptr;
@@ -409,6 +411,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * caller, so implementations consider only format related fields.
    */
   virtual bool IsScaledResolveSupportedForFormat(TextureKey /*key*/) const { return false; }
+  /** Whether a binding's view shows the levels of its key only, so that a texture with more of them can serve it. */
+  virtual bool ViewsLimitMipLevels() const { return false; }
   /**
    * Formats with fewer than 4 components replicate the last component into the missing ones (.xxxx,
    * .xyyy, .xyzz, .xyzw), and DXT3A and DXT5A use RRRR.

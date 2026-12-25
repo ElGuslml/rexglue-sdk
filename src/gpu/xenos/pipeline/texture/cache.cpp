@@ -462,35 +462,81 @@ TextureCache::Texture::Texture(TextureCache& texture_cache, const TextureKey& ke
       (base_outdated_ ? kOutdatedBitBase : 0) | (mips_outdated_ ? kOutdatedBitMips : 0),
       std::memory_order_relaxed);
 
-  // A 2D tiled texture of 4 bytes a texel has each 32x32 tile in a page of its own (ChangedTiles).
+  // A 2D tiled texture of 4 bytes a texel has each 32x32 tile in a page of its own (ChangedTiles), in each of its
+  // levels up to the packed tail.
   constexpr u32 kMinTexels = 1024 * 1024;
   const u32 width = key.GetWidth(), height = key.GetHeight();
   const u32 pitch_tiles = guest_layout_.base.row_pitch_bytes / (kChangedTileSize * 4);
   if (key.scaled_resolve && key.tiled && key.format == xenos::TextureFormat::k_8_8_8_8 &&
       key.dimension == xenos::DataDimension::k2DOrStacked && key.GetDepthOrArraySize() == 1 &&
-      !key.mip_max_level && key.base_page && width * height >= kMinTexels &&
-      !(width % kChangedTileSize) && !(height % kChangedTileSize) &&
-      pitch_tiles * kChangedTileSize >= width && texture_cache.scaled_resolve_global_watch_handle_ &&
+      key.base_page && width * height >= kMinTexels && !(width % kChangedTileSize) &&
+      !(height % kChangedTileSize) && pitch_tiles * kChangedTileSize >= width && texture_cache.scaled_resolve_global_watch_handle_ &&
       texture_cache.settings_.reload_changed_tiles.Get()) {
-    changed_tiles_ = std::make_unique<ChangedTiles>(key.base_page, pitch_tiles, width / kChangedTileSize,
-                                                    height / kChangedTileSize);
-    auto lock = texture_cache.GetSharedMemory().AcquireLock();
-    texture_cache.textures_loaded_in_parts_.push_back(this);
+    std::vector<ChangedTiles> levels;
+    levels.emplace_back(key.base_page, pitch_tiles, width / kChangedTileSize, height / kChangedTileSize);
+    bool in_tiles = !key.mip_max_level || (key.mip_page && guest_layout_.packed_level > key.mip_max_level);
+    for (u32 level = 1; in_tiles && level <= key.mip_max_level; ++level) {
+      const u32 level_width = width >> level, level_height = height >> level;
+      const u32 level_pitch = guest_layout_.mips[level].row_pitch_bytes / (kChangedTileSize * 4);
+      const u32 offset = static_cast<u32>(guest_layout_.mip_offsets_bytes[level]);
+      in_tiles = level_width && level_height && !(level_width % kChangedTileSize) &&
+                 !(level_height % kChangedTileSize) && level_pitch * kChangedTileSize >= level_width &&
+                 !(offset & 4095);
+      levels.emplace_back(key.mip_page + (offset >> 12), level_pitch, level_width / kChangedTileSize,
+                          level_height / kChangedTileSize);
+    }
+    if (in_tiles) {
+      changed_tiles_ = std::move(levels);
+      auto lock = texture_cache.GetSharedMemory().AcquireLock();
+      texture_cache.textures_loaded_in_parts_.push_back(this);
+    }
   }
 }
 
-bool TextureCache::Texture::TakeChangedTiles(std::vector<TileRect>& rects_out) {
-  if (!changed_tiles_) {
+void TextureCache::Texture::TakeChangedTiles(bool base, bool mips, std::vector<LevelRect>& rects_out) {
+  rects_out.clear();
+  std::vector<TileRect> rects;
+  auto lock = GetTextureCache().GetSharedMemory().AcquireLock();
+  for (u32 level = 0; level < changed_tiles_.size(); ++level) {
+    if (!(level ? mips : base)) {
+      continue;  // stays marked for the load that its watch asks for
+    }
+    if (!changed_tiles_[level].Take(rects)) {
+      rects.assign(1, changed_tiles_[level].whole());
+    }
+    for (const TileRect& rect : rects) {
+      rects_out.push_back({level, rect});
+    }
+  }
+}
+
+u32 TextureCache::Texture::GetTileCount() const {
+  u32 count = 0;
+  for (const ChangedTiles& level : changed_tiles_) {
+    count += level.tile_count();
+  }
+  return count;
+}
+
+bool TextureCache::Texture::Holds(TextureKey key) const {
+  TextureKey own = key_;
+  if (key.mip_max_level > own.mip_max_level) {
     return false;
   }
-  auto lock = GetTextureCache().GetSharedMemory().AcquireLock();
-  return changed_tiles_->Take(rects_out);
+  own.mip_max_level = key.mip_max_level;
+  if (!key.mip_max_level) {
+    own.mip_page = key.mip_page;
+    own.packed_mips = key.packed_mips;
+  }
+  return own == key;
 }
 
 void TextureCache::Texture::ForgetLoadedTiles() {
-  if (changed_tiles_) {
+  if (!changed_tiles_.empty()) {
     auto lock = GetTextureCache().GetSharedMemory().AcquireLock();
-    changed_tiles_->MarkAll();
+    for (ChangedTiles& level : changed_tiles_) {
+      level.MarkAll();
+    }
   }
 }
 
@@ -499,7 +545,7 @@ TextureCache::Texture::~Texture() {
     // The handles are read and unlinked under the watch lock.
     SharedMemory& shared_memory = GetTextureCache().GetSharedMemory();
     auto lock = shared_memory.AcquireLock();
-    if (changed_tiles_) {
+    if (!changed_tiles_.empty()) {
       std::erase(texture_cache_.textures_loaded_in_parts_, this);
     }
     if (mips_watch_handle_) {
@@ -729,6 +775,20 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
     get_host_extent(host_width, host_height, host_depth_or_array_size);
   }
 
+  // A game that draws the mips of a picture one from another samples it with 0 mips, 1, 2 and so on. One image holds all
+  // of these versions (the widest seen), and the view shows no more levels than the version has.
+  if (key.scaled_resolve && ViewsLimitMipLevels()) {
+    Texture* widest = nullptr;
+    for (Texture* texture : textures_loaded_in_parts_) {
+      if (texture->Holds(key) && (!widest || texture->GetKey().mip_max_level > widest->GetKey().mip_max_level)) {
+        widest = texture;
+      }
+    }
+    if (widest) {
+      return widest;
+    }
+  }
+
   auto found_texture_it = textures_.find(key);
   if (found_texture_it != textures_.end()) {
     return found_texture_it->second.get();
@@ -946,10 +1006,12 @@ void TextureCache::ScaledResolveGlobalWatchCallback(u32 address_first, u32 addre
                                                     bool invalidated_by_gpu) {
   REX_ASSERT(IsDrawResolutionScaled());
   for (Texture* texture : textures_loaded_in_parts_) {
-    if (invalidated_by_gpu && resolved_tiles_) {
-      texture->changed_tiles_->MarkTiles(*resolved_tiles_);
-    } else {
-      texture->changed_tiles_->MarkPages(address_first >> 12, address_last >> 12);
+    for (ChangedTiles& level : texture->changed_tiles_) {
+      if (invalidated_by_gpu && resolved_tiles_) {
+        level.MarkTiles(*resolved_tiles_);
+      } else {
+        level.MarkPages(address_first >> 12, address_last >> 12);
+      }
     }
   }
   if (invalidated_by_gpu) {
