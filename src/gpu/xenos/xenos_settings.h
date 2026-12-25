@@ -86,6 +86,9 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, reload_changed_tiles, true,
               "Load only the tiles that changed when a big texture that the game draws itself is written "
               "again, instead of the whole (Vulkan, with draw resolution scaling)");
+  REX_SETTING(bool, load_textures_direct, true,
+              "Unpack the textures that the game draws itself straight into their images, instead of into a "
+              "buffer that is then copied (Vulkan, with draw resolution scaling)");
   REX_SETTING(bool, trace_swap, false,
               "With time_frame_parts: sample every 61st frame instead of every 60th, so that even and "
               "odd frames are both timed, and time the swap's own passes apart (Vulkan)");
