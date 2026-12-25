@@ -4815,6 +4815,9 @@ void VulkanCommandProcessor::CreateTimestampQueryPool() {
 
 void VulkanCommandProcessor::MarkSampledStep(const rex::frame_steps::Key& key, u32 vertices) {
   const bool draw = key.kind == rex::frame_steps::Kind::kDraw;
+  if (draw && rex::frame_steps::g_order.on()) {
+    rex::frame_steps::g_order.Draw();
+  }
   // One query stays for the submission's end. Without room the rest belongs to the last step.
   if ((step_marks_.empty() || step_marks_.back().key != key) &&
       step_queries_used_ + step_marks_.size() + 1 < kStepQueries) {
@@ -5432,6 +5435,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
                             frame_current_ % rex::frame_steps::SampleEvery(trace_swap_) == 0;
     sampling_steps_ = sample_due && timed_steps_.empty();
     if (sampling_steps_) {
+      rex::frame_steps::g_order.BeginSampledFrame();
       step_queries_used_ = 0;
       step_frame_started_ = false;
       step_marks_dropped_ = 0;

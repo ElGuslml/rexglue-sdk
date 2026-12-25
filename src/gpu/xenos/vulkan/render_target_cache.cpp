@@ -1194,6 +1194,18 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
               resolve_info.coordinate_info.width_div_8 * 8, resolve_info.height_div_8 * 8, false,
               draw_resolution_scaled));
           command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
+          if (command_processor_.TracesOrder()) {
+            const ResolvedTiles& tiles = resolve_info.copy_dest_tiles;
+            char text[200];
+            std::snprintf(text, sizeof text,
+                          "resolve %08X-%08X, format %u, %ux%u, tiles %u,%u-%u,%u of pitch %u from page %05X",
+                          resolve_info.copy_dest_extent_start,
+                          resolve_info.copy_dest_extent_start + resolve_info.copy_dest_extent_length,
+                          static_cast<u32>(resolve_info.copy_dest_info.copy_dest_format),
+                          resolve_info.coordinate_info.width_div_8 * 8, resolve_info.height_div_8 * 8,
+                          tiles.x0, tiles.y0, tiles.x1, tiles.y1, tiles.pitch_tiles, tiles.first_page);
+            rex::frame_steps::g_order.Add(text);
+          }
 
           texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
                                             resolve_info.copy_dest_extent_length,
