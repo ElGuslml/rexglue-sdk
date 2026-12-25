@@ -632,6 +632,7 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
   u32 copy_dest_pitch_aligned_div_32 =
       (rb_copy_dest_pitch.copy_dest_pitch + (xenos::kTextureTileWidthHeight - 1)) >>
       xenos::kTextureTileWidthHeightLog2;
+  info_out.copy_dest_tiles = {};
   info_out.copy_dest_coordinate_info.pitch_aligned_div_32 = copy_dest_pitch_aligned_div_32;
   info_out.copy_dest_coordinate_info.height_aligned_div_32 =
       (rb_copy_dest_pitch.copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
@@ -690,6 +691,16 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       copy_dest_extent_end = dest_addr_base + xenos::GetTiledAddressUpperBound2D(
                                                   dest_addr_x1, dest_addr_y1,
                                                   rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
+      if (bpp_log2 == 2 && !(dest_addr_base & 0xFFF) && x1 > x0 && y1 > y0) {
+        ResolvedTiles& tiles = info_out.copy_dest_tiles;
+        tiles.valid = true;
+        tiles.first_page = (dest_addr_base & 0x1FFFFFFF) >> 12;
+        tiles.pitch_tiles = copy_dest_pitch_aligned_div_32;
+        tiles.x0 = dest_addr_x0 / kChangedTileSize;
+        tiles.y0 = dest_addr_y0 / kChangedTileSize;
+        tiles.x1 = (dest_addr_x1 + kChangedTileSize - 1) / kChangedTileSize;
+        tiles.y1 = (dest_addr_y1 + kChangedTileSize - 1) / kChangedTileSize;
+      }
     }
   } else {
     REXGPU_ERROR("Tried to resolve to format {}, which is not a ColorFormat",

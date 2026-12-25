@@ -213,6 +213,7 @@ class VulkanTextureCache final : public TextureCache {
      *
      * @return The previous usage.
      */
+    Usage GetUsage() const { return usage_; }
     Usage SetUsage(Usage new_usage) {
       Usage old_usage = usage_;
       usage_ = new_usage;

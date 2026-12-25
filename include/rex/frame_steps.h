@@ -77,6 +77,29 @@ inline Key MemoryKey(Kind kind, std::uint32_t address, std::uint32_t format, std
           .depth_write = scaled};
 }
 
+/** The loads of the big textures that the game draws itself and that can be loaded in parts, of every frame of a song. */
+struct PartLoads {
+  std::atomic<std::uint64_t> whole{0}, part{0}, none{0}, tiles{0}, tiles_of_whole{0};
+  void Count(std::uint32_t loaded, std::uint32_t all) {
+    (loaded >= all ? whole : loaded ? part : none).fetch_add(1, std::memory_order_relaxed);
+    tiles.fetch_add(loaded, std::memory_order_relaxed);
+    tiles_of_whole.fetch_add(all, std::memory_order_relaxed);
+  }
+  void Clear() { whole = part = none = tiles = tiles_of_whole = 0; }
+  std::string Line() const {
+    const std::uint64_t all = tiles_of_whole.load();
+    if (!all) {
+      return {};
+    }
+    char text[200];
+    std::snprintf(text, sizeof text, "the big pictures the game draws: %llu loads whole, %llu in part, %llu left out, %.1f %% of their tiles loaded",
+                  static_cast<unsigned long long>(whole.load()), static_cast<unsigned long long>(part.load()),
+                  static_cast<unsigned long long>(none.load()), 100.0 * static_cast<double>(tiles.load()) / static_cast<double>(all));
+    return text;
+  }
+};
+inline PartLoads g_part_loads;
+
 /** What follows a timestamp, up to the next one. */
 struct Mark {
   Key key;
@@ -115,6 +138,7 @@ class Steps {
   void Start() {
     std::lock_guard lock(mutex_);
     sums_.clear();
+    g_part_loads.Clear();
     frames_ = 0;
     traced_ = false;
     pending_.clear();
@@ -204,6 +228,9 @@ class Steps {
       line += text;
     }
     lines.push_back(line);
+    if (std::string loads = g_part_loads.Line(); !loads.empty()) {
+      lines.push_back(std::move(loads));
+    }
     for (std::size_t i = 0; i < order.size() && i < count; ++i) {
       const auto& [key, sum] = order[i];
       std::snprintf(text, sizeof text, "%zu. %.2f ms (%.0f %%) %s", i + 1, sum.ns / frames / 1e6,
