@@ -80,21 +80,25 @@ inline Key MemoryKey(Kind kind, std::uint32_t address, std::uint32_t format, std
 /** The loads of the big textures that the game draws itself and that can be loaded in parts, of every frame of a song. */
 struct PartLoads {
   std::atomic<std::uint64_t> whole{0}, part{0}, none{0}, tiles{0}, tiles_of_whole{0};
+  // Loads of drawn textures that wrote into the image themselves, and those that needed a copy.
+  std::atomic<std::uint64_t> direct{0}, copied{0};
   void Count(std::uint32_t loaded, std::uint32_t all) {
     (loaded >= all ? whole : loaded ? part : none).fetch_add(1, std::memory_order_relaxed);
     tiles.fetch_add(loaded, std::memory_order_relaxed);
     tiles_of_whole.fetch_add(all, std::memory_order_relaxed);
   }
-  void Clear() { whole = part = none = tiles = tiles_of_whole = 0; }
+  void Clear() { whole = part = none = tiles = tiles_of_whole = direct = copied = 0; }
   std::string Line() const {
     const std::uint64_t all = tiles_of_whole.load();
-    if (!all) {
+    if (!all && !direct.load() && !copied.load()) {
       return {};
     }
-    char text[200];
-    std::snprintf(text, sizeof text, "the big pictures the game draws: %llu loads whole, %llu in part, %llu left out, %.1f %% of their tiles loaded",
+    char text[280];
+    std::snprintf(text, sizeof text, "the big pictures the game draws: %llu loads whole, %llu in part, %llu left out, %.1f %% of their tiles loaded; "
+                  "%llu loads of drawn pictures without a copy, %llu with one",
                   static_cast<unsigned long long>(whole.load()), static_cast<unsigned long long>(part.load()),
-                  static_cast<unsigned long long>(none.load()), 100.0 * static_cast<double>(tiles.load()) / static_cast<double>(all));
+                  static_cast<unsigned long long>(none.load()), 100.0 * static_cast<double>(tiles.load()) / static_cast<double>(all ? all : 1),
+                  static_cast<unsigned long long>(direct.load()), static_cast<unsigned long long>(copied.load()));
     return text;
   }
 };

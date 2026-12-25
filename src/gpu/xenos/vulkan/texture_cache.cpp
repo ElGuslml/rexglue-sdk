@@ -38,6 +38,9 @@ namespace shaders {
 #include "../shaders/vulkan_spirv/texture_load_16bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_32bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_32bpb_scaled_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_32bpb_scaled_image_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_depth_float_scaled_image_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_depth_unorm_scaled_image_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_64bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_64bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_8bpb_cs.h"
@@ -431,6 +434,21 @@ VulkanTextureCache::~VulkanTextureCache() {
 
   // Destroy all textures before VMA, which allocated their memory.
   DestroyAllTextures(true);
+  // After the textures, which give their sets back.
+  for (VkPipeline load_pipeline : load_pipelines_image_) {
+    if (load_pipeline != VK_NULL_HANDLE) {
+      dfn.vkDestroyPipeline(device, load_pipeline, nullptr);
+    }
+  }
+  if (load_image_pipeline_layout_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyPipelineLayout(device, load_image_pipeline_layout_, nullptr);
+  }
+  if (load_image_pool_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyDescriptorPool(device, load_image_pool_, nullptr);
+  }
+  if (load_image_set_layout_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyDescriptorSetLayout(device, load_image_set_layout_, nullptr);
+  }
 
   if (vma_allocator_ != VK_NULL_HANDLE) {
     vmaDestroyAllocator(vma_allocator_);
@@ -1097,19 +1115,32 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
   image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
   image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  const bool loadable_direct = CanLoadDirect(key, formats);
+  if (loadable_direct) {
+    image_create_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+  }
   image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   image_create_info.queueFamilyIndexCount = 0;
   image_create_info.pQueueFamilyIndices = nullptr;
   image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   VkImageFormatListCreateInfo image_format_list_create_info;
-  if (formats[1] != VK_FORMAT_UNDEFINED &&
+  VkFormat view_formats[3] = {formats[0]};
+  u32 view_format_count = 1;
+  if (formats[1] != VK_FORMAT_UNDEFINED) {
+    view_formats[view_format_count++] = formats[1];
+  }
+  if (loadable_direct) {
+    view_formats[view_format_count++] = VK_FORMAT_R32_UINT;
+  }
+  if (view_format_count > 1 &&
       vulkan_device->GetExtensions().ext_1_2_KHR_image_format_list) {
     image_create_info_last->pNext = &image_format_list_create_info;
     image_create_info_last = reinterpret_cast<VkImageCreateInfo*>(&image_format_list_create_info);
     image_format_list_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
     image_format_list_create_info.pNext = nullptr;
-    image_format_list_create_info.viewFormatCount = 2;
-    image_format_list_create_info.pViewFormats = formats;
+    image_format_list_create_info.viewFormatCount = view_format_count;
+    image_format_list_create_info.pViewFormats = view_formats;
   }
 
   VmaAllocationCreateInfo allocation_create_info = {};
@@ -1122,7 +1153,11 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
     return nullptr;
   }
 
-  return std::make_unique<VulkanTexture>(*this, key, image, allocation);
+  auto texture = std::make_unique<VulkanTexture>(*this, key, image, allocation);
+  if (loadable_direct) {
+    texture->SetLoadableDirect();
+  }
+  return texture;
 }
 
 bool VulkanTextureCache::CommitScaledResolveMemory(u32 start_unscaled, u32 length_unscaled,
@@ -1325,12 +1360,26 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         level_guest_z_extent_texels;
     host_buffer_size += level_host_layout.layer_size_bytes * array_size;
   }
-  VulkanCommandProcessor::ScratchBufferAcquisition scratch_buffer_acquisition(
-      command_processor_.AcquireScratchGPUBuffer(
-          host_buffer_size, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT));
-  VkBuffer scratch_buffer = scratch_buffer_acquisition.GetBuffer();
-  if (scratch_buffer == VK_NULL_HANDLE) {
-    return false;
+  // Without a packed level every level is a picture of its own, which the shader can write where it belongs.
+  bool load_direct = vulkan_texture.IsLoadableDirect() && !is_3d_tiling && level_last < level_packed &&
+                     load_pipelines_image_[load_shader] != VK_NULL_HANDLE &&
+                     pipeline_float_convert == VK_NULL_HANDLE;
+  for (u32 level = level_first; load_direct && level <= level_last; ++level) {
+    load_direct = vulkan_texture.GetLoadDestination(level) != VK_NULL_HANDLE;
+  }
+  if (texture_key.scaled_resolve) {
+    (load_direct ? rex::frame_steps::g_part_loads.direct : rex::frame_steps::g_part_loads.copied)
+        .fetch_add(1, std::memory_order_relaxed);
+  }
+  VulkanCommandProcessor::ScratchBufferAcquisition scratch_buffer_acquisition;
+  VkBuffer scratch_buffer = VK_NULL_HANDLE;
+  if (!load_direct) {
+    scratch_buffer_acquisition = command_processor_.AcquireScratchGPUBuffer(
+        host_buffer_size, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    scratch_buffer = scratch_buffer_acquisition.GetBuffer();
+    if (scratch_buffer == VK_NULL_HANDLE) {
+      return false;
+    }
   }
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -1339,13 +1388,14 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
   VulkanSharedMemory& vulkan_shared_memory = static_cast<VulkanSharedMemory&>(GetSharedMemory());
   std::array<VkWriteDescriptorSet, 3> write_descriptor_sets;
   u32 write_descriptor_set_count = 0;
-  VkDescriptorSet descriptor_set_dest = command_processor_.AllocateSingleTransientDescriptor(
-      VulkanCommandProcessor::SingleTransientDescriptorLayout ::kStorageBufferCompute);
-  if (!descriptor_set_dest) {
-    return false;
-  }
+  VkDescriptorSet descriptor_set_dest = VK_NULL_HANDLE;
   VkDescriptorBufferInfo write_descriptor_set_dest_buffer_info;
-  {
+  if (!load_direct) {
+    descriptor_set_dest = command_processor_.AllocateSingleTransientDescriptor(
+        VulkanCommandProcessor::SingleTransientDescriptorLayout ::kStorageBufferCompute);
+    if (!descriptor_set_dest) {
+      return false;
+    }
     write_descriptor_set_dest_buffer_info.buffer = scratch_buffer;
     write_descriptor_set_dest_buffer_info.offset = 0;
     write_descriptor_set_dest_buffer_info.range = host_buffer_size;
@@ -1460,11 +1510,34 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
 
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
 
-  command_processor_.BindExternalComputePipeline(pipeline);
+  const VkPipelineLayout pipeline_layout =
+      load_direct ? load_image_pipeline_layout_ : load_pipeline_layout_;
+  command_processor_.BindExternalComputePipeline(load_direct ? load_pipelines_image_[load_shader]
+                                                             : pipeline);
 
-  command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, load_pipeline_layout_,
-                                         kLoadDescriptorSetIndexDestination, 1,
-                                         &descriptor_set_dest, 0, nullptr);
+  const auto prepare_image = [&](VulkanTexture::Usage usage) {
+    const VulkanTexture::Usage old_usage = vulkan_texture.SetUsage(usage);
+    // Two loads by shaders in a row can write the same texels, so the second waits for the first.
+    if (old_usage == usage && usage != VulkanTexture::Usage::kLoadDestination) {
+      return;
+    }
+    VkPipelineStageFlags src_stage_mask, dst_stage_mask;
+    VkAccessFlags src_access_mask, dst_access_mask;
+    VkImageLayout old_layout, new_layout;
+    GetTextureUsageMasks(old_usage, src_stage_mask, src_access_mask, old_layout);
+    GetTextureUsageMasks(usage, dst_stage_mask, dst_access_mask, new_layout);
+    command_processor_.PushImageMemoryBarrier(
+        vulkan_texture.GetImage(), gpu::vulkan::objects::BuildSubresourceRange(), src_stage_mask,
+        dst_stage_mask, src_access_mask, dst_access_mask, old_layout, new_layout,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
+  };
+  if (load_direct) {
+    prepare_image(VulkanTexture::Usage::kLoadDestination);
+  } else {
+    command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                           kLoadDescriptorSetIndexDestination, 1,
+                                           &descriptor_set_dest, 0, nullptr);
+  }
 
   VkDescriptorSet descriptor_set_source_current = VK_NULL_HANDLE;
 
@@ -1486,7 +1559,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         is_base ? descriptor_set_source_base : descriptor_set_source_mips;
     if (descriptor_set_source_current != descriptor_set_source) {
       descriptor_set_source_current = descriptor_set_source;
-      command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, load_pipeline_layout_,
+      command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                                              kLoadDescriptorSetIndexSource, 1,
                                              &descriptor_set_source, 0, nullptr);
     }
@@ -1538,6 +1611,15 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     load_constants.host_offset = static_cast<u32>(level_host_layout.offset_bytes);
     load_constants.host_pitch =
         load_shader_info.bytes_per_host_block * level_host_layout.x_pitch_blocks;
+    if (load_direct) {
+      // The place in the image: the shader takes the row from the upper half of the offset (texture-load-to-image.py).
+      load_constants.host_offset = 0;
+      load_constants.host_pitch = 65536;
+      const VkDescriptorSet descriptor_set_level = vulkan_texture.GetLoadDestination(level);
+      command_buffer.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
+                                             kLoadDescriptorSetIndexDestination, 1,
+                                             &descriptor_set_level, 0, nullptr);
+    }
 
     if (load_changed_tiles) {
       // The tiled address function repeats every 32 texels, so a tile's page and its place in the image are all that
@@ -1558,7 +1640,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         part.size_blocks[0] = rect.width * tile_host_width;
         part.size_blocks[1] = rect.height * tile_host_height;
         part.height_texels = rect.height * kChangedTileSize;
-        command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+        command_buffer.CmdVkPushConstants(pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                           sizeof(part), &part);
         command_buffer.CmdVkDispatch(
             (part.size_blocks[0] + ((UINT32_C(1) << guest_x_blocks_per_group_log2) - 1)) >>
@@ -1570,7 +1652,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       continue;
     }
 
-    command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+    command_buffer.CmdVkPushConstants(pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                       sizeof(load_constants), &load_constants);
 
     u32 level_array_layer_stride_bytes_scaled =
@@ -1593,6 +1675,12 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       load_constants.guest_offset += level_array_layer_stride_bytes_scaled;
       load_constants.host_offset += static_cast<u32>(level_host_layout.layer_size_bytes);
     }
+  }
+
+  if (load_direct) {
+    vulkan_texture.MarkAsUsed();
+    forget_unless_loaded.texture = nullptr;
+    return true;
   }
 
   if (pipeline_float_convert != VK_NULL_HANDLE) {
@@ -1704,21 +1792,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       scratch_buffer_acquisition.SetAccessMask(VK_ACCESS_TRANSFER_READ_BIT),
       VK_ACCESS_TRANSFER_READ_BIT);
   vulkan_texture.MarkAsUsed();
-  VulkanTexture::Usage texture_old_usage =
-      vulkan_texture.SetUsage(VulkanTexture::Usage::kTransferDestination);
-  if (texture_old_usage != VulkanTexture::Usage::kTransferDestination) {
-    VkPipelineStageFlags texture_src_stage_mask, texture_dst_stage_mask;
-    VkAccessFlags texture_src_access_mask, texture_dst_access_mask;
-    VkImageLayout texture_old_layout, texture_new_layout;
-    GetTextureUsageMasks(texture_old_usage, texture_src_stage_mask, texture_src_access_mask,
-                         texture_old_layout);
-    GetTextureUsageMasks(VulkanTexture::Usage::kTransferDestination, texture_dst_stage_mask,
-                         texture_dst_access_mask, texture_new_layout);
-    command_processor_.PushImageMemoryBarrier(
-        vulkan_texture.GetImage(), gpu::vulkan::objects::BuildSubresourceRange(),
-        texture_src_stage_mask, texture_dst_stage_mask, texture_src_access_mask,
-        texture_dst_access_mask, texture_old_layout, texture_new_layout);
-  }
+  prepare_image(VulkanTexture::Usage::kTransferDestination);
   command_processor_.SubmitBarriers(true);
   command_processor_.MarkStep(step_key(true));
   forget_unless_loaded.texture = nullptr;
@@ -1855,6 +1929,14 @@ VulkanTextureCache::VulkanTexture::~VulkanTexture() {
   const VkDevice device = vulkan_device->GetDevice();
   for (const auto& view_pair : views_) {
     dfn.vkDestroyImageView(device, view_pair.second, nullptr);
+  }
+  for (const LoadDestination& destination : load_destinations_) {
+    if (destination.set != VK_NULL_HANDLE) {
+      dfn.vkFreeDescriptorSets(device, vulkan_texture_cache.load_image_pool_, 1, &destination.set);
+    }
+    if (destination.view != VK_NULL_HANDLE) {
+      dfn.vkDestroyImageView(device, destination.view, nullptr);
+    }
   }
   if (image_view_3d_as_2d_unsigned_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, image_view_3d_as_2d_unsigned_, nullptr);
@@ -2319,6 +2401,149 @@ void VulkanTextureCache::UseScaledResolveBufferForWrite(u64 written_start_scaled
   }
 
   scaled_resolve_last_written_range_ = std::make_pair(written_start_scaled, written_length_scaled);
+}
+
+void VulkanTextureCache::InitializeDirectLoads() {
+  if (!GetXenosSettings().load_textures_direct.Get()) {
+    REXGPU_INFO("load_textures_direct: off, loads are copied over a buffer");
+    return;
+  }
+  if (!IsDrawResolutionScaled()) {
+    return;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+
+  const VkDescriptorSetLayoutBinding binding = {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+                                                VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+  VkDescriptorSetLayoutCreateInfo set_layout_info = {};
+  set_layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+  set_layout_info.bindingCount = 1;
+  set_layout_info.pBindings = &binding;
+  bool made = dfn.vkCreateDescriptorSetLayout(device, &set_layout_info, nullptr,
+                                              &load_image_set_layout_) == VK_SUCCESS;
+  const VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kLoadDestinationSets};
+  VkDescriptorPoolCreateInfo pool_info = {};
+  pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+  pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+  pool_info.maxSets = kLoadDestinationSets;
+  pool_info.poolSizeCount = 1;
+  pool_info.pPoolSizes = &pool_size;
+  made = made &&
+         dfn.vkCreateDescriptorPool(device, &pool_info, nullptr, &load_image_pool_) == VK_SUCCESS;
+  if (made) {
+    VkDescriptorSetLayout set_layouts[kLoadDescriptorSetCount] = {};
+    set_layouts[kLoadDescriptorSetIndexDestination] = load_image_set_layout_;
+    set_layouts[kLoadDescriptorSetIndexSource] =
+        command_processor_.GetSingleTransientDescriptorLayout(
+            VulkanCommandProcessor::SingleTransientDescriptorLayout::kStorageBufferCompute);
+    const VkPushConstantRange push_constants = {VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                                sizeof(LoadConstants)};
+    VkPipelineLayoutCreateInfo layout_info = {};
+    layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layout_info.setLayoutCount = kLoadDescriptorSetCount;
+    layout_info.pSetLayouts = set_layouts;
+    layout_info.pushConstantRangeCount = 1;
+    layout_info.pPushConstantRanges = &push_constants;
+    made = dfn.vkCreatePipelineLayout(device, &layout_info, nullptr,
+                                      &load_image_pipeline_layout_) == VK_SUCCESS;
+  }
+  u32 shaders = 0;
+  const auto add = [&](LoadShaderIndex shader, const u32* code, size_t size) {
+    // A null pipeline leaves this shader's textures to the way over a buffer.
+    if (made && load_pipelines_scaled_[shader] != VK_NULL_HANDLE) {
+      load_pipelines_image_[shader] = gpu::vulkan::objects::CreateComputePipeline(
+          vulkan_device, load_image_pipeline_layout_, code, size);
+      shaders += load_pipelines_image_[shader] != VK_NULL_HANDLE;
+    }
+  };
+  add(kLoadShaderIndex32bpb, shaders::kTextureLoad32BPBScaledImageCS,
+      sizeof(shaders::kTextureLoad32BPBScaledImageCS));
+  add(kLoadShaderIndexDepthUnorm, shaders::kTextureLoadDepthUnormScaledImageCS,
+      sizeof(shaders::kTextureLoadDepthUnormScaledImageCS));
+  add(kLoadShaderIndexDepthFloat, shaders::kTextureLoadDepthFloatScaledImageCS,
+      sizeof(shaders::kTextureLoadDepthFloatScaledImageCS));
+  REXGPU_INFO("load_textures_direct: {} of 3 load shaders write into images themselves", shaders);
+}
+
+bool VulkanTextureCache::CanLoadDirect(const TextureKey& key, const VkFormat (&formats)[2]) const {
+  if (!key.scaled_resolve || !key.tiled || key.dimension != xenos::DataDimension::k2DOrStacked ||
+      key.GetDepthOrArraySize() != 1) {
+    return false;
+  }
+  // A level's size in the image is the scaled size of the level only when nothing is rounded.
+  const u32 level_mask = (UINT32_C(1) << key.mip_max_level) - 1;
+  if ((key.GetWidth() & level_mask) || (key.GetHeight() & level_mask)) {
+    return false;
+  }
+  const HostFormatPair& pair = GetHostFormatPair(key);
+  const bool is_signed = IsSignedVersionSeparateForFormat(key)
+                             ? static_cast<bool>(key.signed_separate)
+                             : pair.format_unsigned.load_shader == kLoadShaderIndexUnknown;
+  const HostFormat& host_format = is_signed ? pair.format_signed : pair.format_unsigned;
+  if (host_format.load_shader == kLoadShaderIndexUnknown || host_format.block_compressed ||
+      load_pipelines_image_[host_format.load_shader] == VK_NULL_HANDLE) {
+    return false;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+  const VkPhysicalDevice physical_device = vulkan_device->GetPhysicalDevice();
+  const auto& ifn = vulkan_device->GetVulkanInstance()->GetFunctions();
+  for (VkFormat format : {formats[0], formats[1], VK_FORMAT_R32_UINT}) {
+    if (format == VK_FORMAT_UNDEFINED) {
+      continue;
+    }
+    VkFormatProperties properties;
+    ifn.vkGetPhysicalDeviceFormatProperties(physical_device, format, &properties);
+    if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+VkDescriptorSet VulkanTextureCache::VulkanTexture::GetLoadDestination(u32 level) {
+  LoadDestination& destination = load_destinations_[level];
+  if (destination.set != VK_NULL_HANDLE) {
+    return destination.set;
+  }
+  const VulkanTextureCache& vulkan_texture_cache =
+      static_cast<const VulkanTextureCache&>(GetTextureCache());
+  const gpu::vulkan::VulkanDevice* const vulkan_device =
+      vulkan_texture_cache.command_processor_.GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  if (destination.view == VK_NULL_HANDLE) {
+    VkImageViewCreateInfo view_info = {};
+    view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_info.image = GetImage();
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_info.format = VK_FORMAT_R32_UINT;
+    view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1};
+    if (dfn.vkCreateImageView(device, &view_info, nullptr, &destination.view) != VK_SUCCESS) {
+      destination.view = VK_NULL_HANDLE;
+      return VK_NULL_HANDLE;
+    }
+  }
+  VkDescriptorSetAllocateInfo set_info = {};
+  set_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+  set_info.descriptorPool = vulkan_texture_cache.load_image_pool_;
+  set_info.descriptorSetCount = 1;
+  set_info.pSetLayouts = &vulkan_texture_cache.load_image_set_layout_;
+  if (dfn.vkAllocateDescriptorSets(device, &set_info, &destination.set) != VK_SUCCESS) {
+    destination.set = VK_NULL_HANDLE;  // the pool is full: this load is copied
+    return VK_NULL_HANDLE;
+  }
+  const VkDescriptorImageInfo image_info = {VK_NULL_HANDLE, destination.view,
+                                            VK_IMAGE_LAYOUT_GENERAL};
+  VkWriteDescriptorSet write = {};
+  write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  write.dstSet = destination.set;
+  write.descriptorCount = 1;
+  write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+  write.pImageInfo = &image_info;
+  dfn.vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+  return destination.set;
 }
 
 bool VulkanTextureCache::Initialize() {
@@ -2915,6 +3140,8 @@ bool VulkanTextureCache::Initialize() {
     }
   }
 
+  InitializeDirectLoads();
+
   if (device_properties.nullDescriptor) {
     null_images_cleared_ = true;
   } else {
@@ -3153,6 +3380,11 @@ void VulkanTextureCache::GetTextureUsageMasks(VulkanTexture::Usage usage,
       stage_mask = VK_PIPELINE_STAGE_TRANSFER_BIT;
       access_mask = VK_ACCESS_TRANSFER_WRITE_BIT;
       layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      break;
+    case VulkanTexture::Usage::kLoadDestination:
+      stage_mask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+      access_mask = VK_ACCESS_SHADER_WRITE_BIT;
+      layout = VK_IMAGE_LAYOUT_GENERAL;
       break;
     case VulkanTexture::Usage::kGuestShaderSampled:
       stage_mask = guest_shader_pipeline_stages_;

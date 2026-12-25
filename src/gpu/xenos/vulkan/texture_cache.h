@@ -191,6 +191,7 @@ class VulkanTextureCache final : public TextureCache {
     enum class Usage : u8 {
       kUndefined,
       kTransferDestination,
+      kLoadDestination, /**< Written by a load shader as a storage image. */
       kGuestShaderSampled,
       kSwapSampled,
     };
@@ -224,6 +225,12 @@ class VulkanTextureCache final : public TextureCache {
     /** `levels`: only the first ones, 0 for all. */
     VkImageView GetView(bool is_signed, u32 host_swizzle, bool is_array = true, u32 levels = 0);
     VkImageView GetOrCreate3DAs2DImageView(bool is_signed, u32 host_swizzle);
+
+    /** The image can be the destination of a load shader. Set when it was created for that. */
+    void SetLoadableDirect() { loadable_direct_ = true; }
+    bool IsLoadableDirect() const { return loadable_direct_; }
+    /** The set with a level as a storage image, made once and never changed. Null when that failed. */
+    VkDescriptorSet GetLoadDestination(u32 level);
 
    private:
     union ViewKey {
@@ -272,6 +279,13 @@ class VulkanTextureCache final : public TextureCache {
     VmaAllocation allocation_;
 
     Usage usage_ = Usage::kUndefined;
+
+    struct LoadDestination {
+      VkImageView view = VK_NULL_HANDLE;
+      VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+    bool loadable_direct_ = false;
+    std::array<LoadDestination, xenos::kTextureMaxMips> load_destinations_{};
 
     std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
     std::unique_ptr<VulkanTexture> texture_3d_as_2d_;
@@ -353,6 +367,18 @@ class VulkanTextureCache final : public TextureCache {
   VkPipelineLayout load_pipeline_layout_ = VK_NULL_HANDLE;
   std::array<VkPipeline, kLoadShaderCount> load_pipelines_{};
   std::array<VkPipeline, kLoadShaderCount> load_pipelines_scaled_{};
+
+  /**
+   * gpu.xenos.load_textures_direct: load shaders that write into the image (32 bits a texel, 2D). All null when off, or
+   * when anything they need could not be made: every load then takes the way over a buffer.
+   */
+  static constexpr u32 kLoadDestinationSets = 2048;
+  void InitializeDirectLoads();
+  bool CanLoadDirect(const TextureKey& key, const VkFormat (&formats)[2]) const;
+  VkDescriptorSetLayout load_image_set_layout_ = VK_NULL_HANDLE;
+  VkDescriptorPool load_image_pool_ = VK_NULL_HANDLE;
+  VkPipelineLayout load_image_pipeline_layout_ = VK_NULL_HANDLE;
+  std::array<VkPipeline, kLoadShaderCount> load_pipelines_image_{};
 
   std::array<VkDeviceMemory, 2> null_images_memory_{};
   VkImage null_image_2d_array_cube_ = VK_NULL_HANDLE;
