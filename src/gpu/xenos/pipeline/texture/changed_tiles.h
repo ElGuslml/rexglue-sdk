@@ -31,10 +31,16 @@ struct TileRect {
   bool operator==(const TileRect&) const = default;
 };
 
+/** A part of one mip level. */
+struct LevelRect {
+  std::uint32_t level;
+  TileRect rect;
+};
+
 /** Not synchronized: the texture cache uses it under the shared memory's lock. */
 class ChangedTiles {
  public:
-  static constexpr std::size_t kMaxRects = 16;
+  static constexpr std::size_t kMaxRects = 64;
 
   /** `columns` of the `pitch` tiles of a row are the texture's own. */
   ChangedTiles(std::uint32_t first_page, std::uint32_t pitch, std::uint32_t columns, std::uint32_t rows)
@@ -42,6 +48,7 @@ class ChangedTiles {
         bits_((std::size_t(pitch) * rows + 63) / 64) {}
 
   std::uint32_t tile_count() const { return columns_ * rows_; }
+  TileRect whole() const { return {0, 0, columns_, rows_}; }
   void MarkAll() { all_ = true; }
 
   /** The pages from `first` to `last`, the last included. */

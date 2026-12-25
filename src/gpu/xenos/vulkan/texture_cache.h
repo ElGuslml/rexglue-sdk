@@ -142,6 +142,7 @@ class VulkanTextureCache final : public TextureCache {
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
   bool IsScaledResolveSupportedForFormat(TextureKey key) const override;
+  bool ViewsLimitMipLevels() const override { return true; }
   u32 GetHostFormatSwizzle(TextureKey key) const override;
 
   u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const override;
@@ -220,7 +221,8 @@ class VulkanTextureCache final : public TextureCache {
       return old_usage;
     }
 
-    VkImageView GetView(bool is_signed, u32 host_swizzle, bool is_array = true);
+    /** `levels`: only the first ones, 0 for all. */
+    VkImageView GetView(bool is_signed, u32 host_swizzle, bool is_array = true, u32 levels = 0);
     VkImageView GetOrCreate3DAs2DImageView(bool is_signed, u32 host_swizzle);
 
    private:
@@ -230,6 +232,7 @@ class VulkanTextureCache final : public TextureCache {
         u32 is_signed_separate_view : 1;
         u32 host_swizzle : 12;
         u32 is_array : 1;
+        u32 levels : 5;
       };
 
       ViewKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
