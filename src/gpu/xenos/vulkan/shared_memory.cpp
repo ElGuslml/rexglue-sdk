@@ -260,6 +260,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   }
   REX_PS5_PROFILE(kUpload);
   const rex::translate_trace::StepScope trace_step(rex::translate_trace::kUpload);
+  rex::translate_trace::Add(rex::translate_trace::kUploads, 1);
   // The ranges are sorted, so front and back bound the barrier.
   Use(Usage::kTransferDestination,
       std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
@@ -296,7 +297,10 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
         successful = false;
         break;
       }
-      std::memcpy(upload_buffer_mapping, upload_source, upload_buffer_size);
+      {
+        const rex::translate_trace::StepScope copy_step(rex::translate_trace::kUploadCopy);
+        std::memcpy(upload_buffer_mapping, upload_source, upload_buffer_size);
+      }
       rex::translate_trace::Add(rex::translate_trace::kUploadBytes, upload_buffer_size);
       if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
         REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);

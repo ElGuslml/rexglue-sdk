@@ -32,7 +32,10 @@ enum Step : std::size_t {
   kState,       // viewport, blending, system constants
   kBindings,    // shader constants and descriptor sets
   kVertices,    // vertex memory checked
-  kUpload,      // changed guest memory copied
+  kUpload,      // changed guest memory: barriers, buffers, the copy commands
+  kUploadCopy,  // ... its bytes copied to the upload buffer
+  kUploadMark,  // ... its pages marked, hot pages' shadows taken
+  kUploadWatch,  // ... its pages protected again: a console call for each run of pages
   kResolve,     // render targets copied to textures
   kSwap,        // the frame handed to the presenter
   kRecord,      // command buffers recorded
@@ -44,11 +47,26 @@ enum Step : std::size_t {
 };
 inline constexpr std::array<const char*, kStepCount> kStepNames = {
     "packets", "draw",    "primitives", "textures", "targets", "pipeline", "state",  "bindings", "vertices",
-    "upload",  "resolve", "swap",       "record",   "submit",  "present",  "report", "wait"};
+    "upload",  "upload-copy", "upload-mark", "upload-watch", "resolve", "swap",       "record",   "submit",  "present",  "report", "wait"};
 
-enum Count : std::size_t { kDraws, kIndices, kPipelineChanges, kResolves, kSubmits, kUploadBytes, kCountCount };
+enum Count : std::size_t {
+  kDraws,
+  kIndices,
+  kPipelineChanges,
+  kResolves,
+  kSubmits,
+  kUploadBytes,
+  kUploads,        // calls, each with its barrier
+  kUploadHot,      // hot pages among them: whole pages, for a change anywhere in them
+  kUploadWatches,  // runs of pages protected again
+  kVertexRanges,   // vertex ranges asked for
+  kCompares,       // lines of hot pages compared with their shadow
+  kCountCount
+};
 inline constexpr std::array<const char*, kCountCount> kCountNames = {"draws",    "indices", "pipeline changes",
-                                                                     "resolves", "submits", "uploaded bytes"};
+                                                                     "resolves", "submits", "uploaded bytes",
+                                                                     "uploads", "hot pages uploaded", "watches",
+                                                                     "vertex ranges", "lines compared"};
 
 /** Set before the renderer's first frame. */
 inline std::atomic<bool> g_enabled{false};
