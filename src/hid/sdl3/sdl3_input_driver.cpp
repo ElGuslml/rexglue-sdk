@@ -44,6 +44,7 @@
 #include <rex/string/text.h>
 
 #include "hid/input_internal.h"
+#include "hid/sdl3/event_inbox.h"
 #include "hid/sdl3/gameinput_instruments.h"
 #include "hid/sdl3/input_timing.h"
 
@@ -977,8 +978,7 @@ struct SDL3InputDriver::State {
   std::atomic<bool> running{false};
   std::atomic<size_t> unflushed{0};
 
-  std::mutex event_mutex;
-  std::vector<SDL_Event> pending;
+  EventInbox<SDL_Event> inbox;
 
   std::mutex mutex;
   std::vector<Controller> controllers;
@@ -1066,20 +1066,12 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
     SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
     unflushed = 0;
   }
-  if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) {
-    ++revision;
-  }
-  std::lock_guard<std::mutex> guard(event_mutex);
-  pending.push_back(event);
+  inbox.Post(event, event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED, revision);
 }
 
 std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
-  std::vector<SDL_Event> events;
-  {
-    std::lock_guard<std::mutex> guard(event_mutex);
-    events.swap(pending);
-  }
   std::unique_lock<std::mutex> guard(mutex);
+  const std::vector<SDL_Event> events = inbox.Take(guard);
   if (remap_changed.exchange(false)) {
     for (Controller& controller : controllers) {
       ResolveRemapLocked(controller);
@@ -1896,7 +1888,6 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
           return;
         }
         state->events_up = true;
-        state->pending.reserve(64);
         SDL_AddEventWatch(&State::EventWatch, state.get());
 
         StartGameInput(use_gameinput);
