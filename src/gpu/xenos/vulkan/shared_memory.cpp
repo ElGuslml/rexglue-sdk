@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <rex/ps5_profile.h>
+#include <rex/translate_trace.h>
 #include <rex/assert.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
@@ -258,6 +259,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
     return true;
   }
   REX_PS5_PROFILE(kUpload);
+  const rex::translate_trace::StepScope trace_step(rex::translate_trace::kUpload);
   // The ranges are sorted, so front and back bound the barrier.
   Use(Usage::kTransferDestination,
       std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
@@ -295,6 +297,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
         break;
       }
       std::memcpy(upload_buffer_mapping, upload_source, upload_buffer_size);
+      rex::translate_trace::Add(rex::translate_trace::kUploadBytes, upload_buffer_size);
       if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
         REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
         command_processor_.MarkStep(rex::frame_steps::Kind::kUpload);

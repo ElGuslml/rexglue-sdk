@@ -29,6 +29,7 @@
 #include <glslang/build_info.h>
 #include <rex/frame_parts.h>
 #include <rex/frame_trace.h>
+#include <rex/translate_trace.h>
 #include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
@@ -2192,6 +2193,13 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
                               rex::frame_parts::g_translate_clock.EndFrame(rex::frame_parts::Now()));
   }
   rex::frame_trace::EndFrame(rex::frame_trace::kTranslate);
+  if (std::vector<std::string> trace_lines; rex::translate_trace::EndFrame(3600, trace_lines)) {
+    const rex::translate_trace::StepScope trace_report(rex::translate_trace::kReport);
+    for (const std::string& line : trace_lines) {
+      REXGPU_INFO("[translate] {}", line);
+    }
+  }
+  const rex::translate_trace::StepScope trace_step(rex::translate_trace::kSwap);
   if (shared_memory_) {
     shared_memory_->OnFrameSwapped();
   }
@@ -3480,6 +3488,7 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
 bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
   REX_PS5_PROFILE(kDraw);
+  rex::translate_trace::StepScope trace_step(rex::translate_trace::kDraw);
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -3590,6 +3599,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 
   // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
   for (u32 i = 0; i < 2; ++i) {
+    trace_step.Next(rex::translate_trace::kPrimitives);
     if (!BeginSubmission(true)) {
       return draw_fail("begin_submission");
     }
@@ -3597,6 +3607,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     if (!primitive_processor_->Process(primitive_processing_result)) {
       return draw_fail("primitive_processing");
     }
+    trace_step.Next(rex::translate_trace::kDraw);
     if (!primitive_processing_result.host_draw_vertex_count) {
       return true;
     }
@@ -3692,7 +3703,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
+  trace_step.Next(rex::translate_trace::kTextures);
   texture_cache_->RequestTextures(used_texture_mask);
+  trace_step.Next(rex::translate_trace::kTargets);
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
   bool draw_done_as_clear = false;
@@ -3706,6 +3719,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     return true;
   }
 
+  trace_step.Next(rex::translate_trace::kPipeline);
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;
@@ -3728,11 +3742,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     return draw_fail("pipeline_lookup");
   }
   if (current_guest_graphics_pipeline_ != pipeline) {
+    rex::translate_trace::Add(rex::translate_trace::kPipelineChanges, 1);
     deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     current_guest_graphics_pipeline_ = pipeline;
     current_external_graphics_pipeline_ = VK_NULL_HANDLE;
   }
 
+  trace_step.Next(rex::translate_trace::kState);
   // A layout change invalidates incompatible descriptor sets before the layout pointer updates.
   auto pipeline_layout = static_cast<const PipelineLayout*>(pipeline_layout_provider);
   if (current_guest_graphics_pipeline_layout_ != pipeline_layout) {
@@ -3808,10 +3824,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                              normalized_depth_control, normalized_color_mask);
 
   // Uniform buffers and descriptor sets update after binding the pipeline with the new layout.
+  trace_step.Next(rex::translate_trace::kBindings);
   if (!UpdateBindings(vertex_shader, pixel_shader)) {
     return draw_fail("update_bindings");
   }
 
+  trace_step.Next(rex::translate_trace::kVertices);
   const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
   for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {
     u32 vfetch_bits_remaining = constant_map_vertex.vertex_fetch_bitmap[i];
@@ -3852,6 +3870,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
 
+  trace_step.Next(rex::translate_trace::kDraw);
+  rex::translate_trace::Add(rex::translate_trace::kDraws, 1);
+  rex::translate_trace::Add(rex::translate_trace::kIndices, primitive_processing_result.host_draw_vertex_count);
   u32 memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
     u32 memexport_range_base_bytes = memexport_range.base_address_dwords << 2;
@@ -4213,6 +4234,8 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
 }
 
 bool VulkanCommandProcessor::IssueCopy() {
+  const rex::translate_trace::StepScope trace_step(rex::translate_trace::kResolve);
+  rex::translate_trace::Add(rex::translate_trace::kResolves, 1);
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -4766,6 +4789,7 @@ void VulkanCommandProcessor::CreateTimestampQueryPool() {
   trace_swap_ = enabled && GetXenosSettings().trace_swap.Get();
   rex::frame_trace::g_enabled.store(enabled && GetXenosSettings().trace_frames.Get(),
                                     std::memory_order_relaxed);
+  rex::translate_trace::g_enabled.store(GetXenosSettings().trace_translate.Get(), std::memory_order_relaxed);
   if (!enabled) {
     return;
   }
@@ -4900,6 +4924,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     constexpr size_t kFenceWaitChunkSize = 32;
     const size_t fences_to_await = static_cast<size_t>(await_submission - submission_completed_);
     REX_PS5_PROFILE(kFenceWait);
+    const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
     const rex::frame_parts::TranslateWaitScope frame_wait;
     const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kFence);
     while (fences_awaited < fences_to_await) {
@@ -5152,6 +5177,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
   REX_PS5_PROFILE(kSubmit);
+  const rex::translate_trace::StepScope trace_step(rex::translate_trace::kRecord);
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -5349,6 +5375,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     VkResult submit_result;
     {
       const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kSubmit);
+      const rex::translate_trace::StepScope trace_submit(rex::translate_trace::kSubmit);
+      rex::translate_trace::Add(rex::translate_trace::kSubmits, 1);
       gpu::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
           vulkan_device->AcquireQueue(vulkan_device->GetQueueFamilyGraphicsCompute(), 0);
       submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, fence);
