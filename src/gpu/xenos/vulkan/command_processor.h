@@ -153,6 +153,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     }
   }
   void MarkStep(rex::frame_steps::Kind kind) { MarkStep(rex::frame_steps::Key{.kind = kind}); }
+  /** Whether the resolves and the loads of this frame are listed in their order. */
+  bool TracesOrder() const { return sampling_steps_ && rex::frame_steps::g_order.on(); }
   /** The swap's own passes, only with gpu.xenos.trace_swap. */
   void MarkSwapStep(rex::frame_steps::Kind kind) {
     if (trace_swap_) {

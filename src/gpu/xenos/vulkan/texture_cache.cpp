@@ -1186,6 +1186,19 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     load_shader_info_float_convert = &GetLoadShaderInfo(load_shader_float_convert);
   }
 
+  if (command_processor_.TracesOrder() && texture_key.GetWidth() * texture_key.GetHeight() >= 512 * 512) {
+    char text[200];
+    std::snprintf(text, sizeof text,
+                  "load %s%s of %08X-%08X, mips %08X-%08X (%u), format %u, %ux%u, pitch %u, %s%s%s",
+                  load_base ? "base" : "", load_mips ? " mips" : "", texture_key.base_page << 12,
+                  (texture_key.base_page << 12) + vulkan_texture.GetGuestBaseSize(),
+                  texture_key.mip_page << 12, (texture_key.mip_page << 12) + vulkan_texture.GetGuestMipsSize(),
+                  static_cast<u32>(texture_key.mip_max_level), static_cast<u32>(texture_key.format),
+                  texture_key.GetWidth(), texture_key.GetHeight(), static_cast<u32>(texture_key.pitch) * 32,
+                  texture_key.tiled ? "tiled" : "linear", texture_key.scaled_resolve ? ", drawn" : "",
+                  texture_key.signed_separate ? ", signed" : "");
+    rex::frame_steps::g_order.Add(text);
+  }
   // The tiles that changed since the last load, or the whole. A load that fails leaves the next one whole.
   std::vector<TileRect> changed_tiles;
   bool load_changed_tiles = false;
@@ -1201,6 +1214,12 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       }
     }
     rex::frame_steps::g_part_loads.Count(tiles, vulkan_texture.GetTileCount());
+    if (command_processor_.TracesOrder()) {
+      char text[96];
+      std::snprintf(text, sizeof text, "the next load needs %u of %u tiles in %zu parts", tiles,
+                    vulkan_texture.GetTileCount(), changed_tiles.size());
+      rex::frame_steps::g_order.Add(text);
+    }
     if (!tiles) {
       vulkan_texture.MarkAsUsed();
       return true;

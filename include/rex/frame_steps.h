@@ -100,6 +100,51 @@ struct PartLoads {
 };
 inline PartLoads g_part_loads;
 
+/** The resolves and the big loads of two sampled frames of a song in their order, with the draws between them: which
+ *  write makes which load necessary. One frame of each half of the scene. */
+class OrderTrace {
+ public:
+  static constexpr int kFirstFrame = 16, kFrames = 2;
+  static constexpr std::size_t kMostEvents = 120;  // a frame
+
+  void Start() {
+    std::lock_guard lock(mutex_);
+    frame_ = 0, events_ = 0, draws_ = 0;
+    lines_.clear();
+    on_ = false;
+  }
+  void BeginSampledFrame() {
+    std::lock_guard lock(mutex_);
+    ++frame_;
+    events_ = 0, draws_ = 0;
+    on_ = frame_ >= kFirstFrame && frame_ < kFirstFrame + kFrames;
+  }
+  bool on() const { return on_.load(std::memory_order_relaxed); }
+  void Draw() { ++draws_; }
+  void Add(const char* text) {
+    std::lock_guard lock(mutex_);
+    if (++events_ > kMostEvents) {
+      return;
+    }
+    char line[256];
+    std::snprintf(line, sizeof line, "order %d.%zu, after %u draws: %s", frame_ - kFirstFrame + 1, events_, draws_.exchange(0), text);
+    lines_.push_back(line);
+  }
+  std::vector<std::string> Lines() const {
+    std::lock_guard lock(mutex_);
+    return lines_;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  std::atomic<bool> on_{false};
+  std::atomic<std::uint32_t> draws_{0};
+  int frame_ = 0;
+  std::size_t events_ = 0;
+  std::vector<std::string> lines_;
+};
+inline OrderTrace g_order;
+
 /** What follows a timestamp, up to the next one. */
 struct Mark {
   Key key;
@@ -139,6 +184,7 @@ class Steps {
     std::lock_guard lock(mutex_);
     sums_.clear();
     g_part_loads.Clear();
+    g_order.Start();
     frames_ = 0;
     traced_ = false;
     pending_.clear();
@@ -230,6 +276,9 @@ class Steps {
     lines.push_back(line);
     if (std::string loads = g_part_loads.Line(); !loads.empty()) {
       lines.push_back(std::move(loads));
+    }
+    for (std::string& event : g_order.Lines()) {
+      lines.push_back(std::move(event));
     }
     for (std::size_t i = 0; i < order.size() && i < count; ++i) {
       const auto& [key, sum] = order[i];
