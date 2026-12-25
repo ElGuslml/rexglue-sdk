@@ -24,9 +24,9 @@
 
 namespace rex::frame_steps {
 
-inline constexpr std::uint64_t kSampleEvery = 60;
-/** With gpu.xenos.trace_swap. Odd: the title can draw its scene in two halves, one a frame, and an even step
- *  would always meet the same half. */
+/** Odd: the title can draw its scene in two halves, one a frame, and an even step would always meet the same half. */
+inline constexpr std::uint64_t kSampleEvery = 61;
+/** With gpu.xenos.trace_swap. */
 inline constexpr std::uint64_t kTracedSampleEvery = 61;
 inline constexpr std::uint64_t SampleEvery(bool traced) { return traced ? kTracedSampleEvery : kSampleEvery; }
 
@@ -64,6 +64,18 @@ struct Key {
   bool depth_write = false;
   auto operator<=>(const Key&) const = default;
 };
+
+/** A texture's load or a resolve, by the memory it reads or writes: in the draws' fields, so that a key stays small.
+ *  `copy`: the load's copy into the image, not its conversion. `scaled`: drawn by the host at its own size. */
+inline Key MemoryKey(Kind kind, std::uint32_t address, std::uint32_t format, std::uint32_t width, std::uint32_t height,
+                     bool copy, bool scaled) {
+  return {.kind = kind,
+          .pixel_shader = std::uint64_t(address) << 32 | format,
+          .width = static_cast<std::uint16_t>(width),
+          .height = static_cast<std::uint16_t>(height),
+          .blended = copy,
+          .depth_write = scaled};
+}
 
 /** What follows a timestamp, up to the next one. */
 struct Mark {
@@ -202,6 +214,12 @@ class Steps {
                       static_cast<unsigned long long>(key.pixel_shader), key.textures, key.width, key.height,
                       key.samples, key.blended ? "blended" : "solid", key.depth_write ? ", writes depth" : "",
                       static_cast<double>(sum.draws) / frames, static_cast<double>(sum.vertices) / frames);
+        line += text;
+      } else if (key.pixel_shader && (key.kind == Kind::kTextureLoad || key.kind == Kind::kResolve)) {
+        std::snprintf(text, sizeof text, "%s %08X, format %u, %ux%u%s, %.1f a frame", key.blended ? " copy" : "",
+                      static_cast<unsigned>(key.pixel_shader >> 32),
+                      static_cast<unsigned>(key.pixel_shader & 0xFFFFFFFFu), key.width, key.height,
+                      key.depth_write ? ", drawn by the game" : "", static_cast<double>(sum.draws) / frames);
         line += text;
       }
       lines.push_back(line);

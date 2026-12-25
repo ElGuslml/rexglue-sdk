@@ -1206,6 +1206,13 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
   u32 level_packed = guest_layout.packed_level;
   u32 level_stored_first = std::min(level_first, level_packed);
   u32 level_stored_last = std::min(level_last, level_packed);
+  const auto step_key = [&texture_key](bool copy) {
+    return rex::frame_steps::MemoryKey(
+        rex::frame_steps::Kind::kTextureLoad,
+        (texture_key.base_page ? texture_key.base_page : texture_key.mip_page) << 12,
+        static_cast<u32>(texture_key.format), texture_key.GetWidth(), texture_key.GetHeight(), copy,
+        texture_key.scaled_resolve);
+  };
   u32 texture_resolution_scale_x = texture_key.scaled_resolve ? GetDrawResolutionScaleX() : 1;
   u32 texture_resolution_scale_y = texture_key.scaled_resolve ? GetDrawResolutionScaleY() : 1;
 
@@ -1502,7 +1509,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
                                           &load_constants.host_offset);
       }
       command_processor_.SubmitBarriers(true);
-      command_processor_.MarkStep(rex::frame_steps::Kind::kTextureLoad);
+      command_processor_.MarkStep(step_key(false));
       command_buffer.CmdVkDispatch(group_count_x, group_count_y, load_constants.size_blocks[2]);
       load_constants.guest_offset += level_array_layer_stride_bytes_scaled;
       load_constants.host_offset += static_cast<u32>(level_host_layout.layer_size_bytes);
@@ -1602,7 +1609,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
                                             &load_constants_float_convert.host_offset);
         }
         command_processor_.SubmitBarriers(true);
-        command_processor_.MarkStep(rex::frame_steps::Kind::kTextureLoad);
+        command_processor_.MarkStep(step_key(false));
         command_buffer.CmdVkDispatch(group_count_x, group_count_y,
                                      load_constants_float_convert.size_blocks[2]);
         load_constants_float_convert.guest_offset += level_array_layer_stride_bytes;
@@ -1634,7 +1641,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         texture_dst_access_mask, texture_old_layout, texture_new_layout);
   }
   command_processor_.SubmitBarriers(true);
-  command_processor_.MarkStep(rex::frame_steps::Kind::kTextureLoad);
+  command_processor_.MarkStep(step_key(true));
   VkBufferImageCopy* copy_regions = command_buffer.CmdVkCopyBufferToImageEmplace(
       scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       level_last - level_first + 1);

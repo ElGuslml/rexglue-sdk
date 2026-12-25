@@ -1188,7 +1188,11 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                 sizeof(copy_shader_constants), &copy_shader_constants);
           }
           command_processor_.SubmitBarriers(true);
-          command_processor_.MarkStep(rex::frame_steps::Kind::kResolve);
+          command_processor_.MarkStep(rex::frame_steps::MemoryKey(
+              rex::frame_steps::Kind::kResolve, resolve_info.copy_dest_extent_start,
+              static_cast<u32>(resolve_info.copy_dest_info.copy_dest_format),
+              resolve_info.coordinate_info.width_div_8 * 8, resolve_info.height_div_8 * 8, false,
+              draw_resolution_scaled));
           command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
 
           texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
