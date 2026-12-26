@@ -9,6 +9,9 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -564,6 +567,7 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
                                                IGuestInterrupts& interrupts)
     : CommandProcessor(graphics_system, info, memory, watch, interrupts),
       deferred_command_buffer_(*this),
+      deferred_upload_command_buffer_(*this),
       transient_descriptor_allocator_uniform_buffer_(
           static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
               ->GetVulkanDevice(),
@@ -1918,6 +1922,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   sparse_memory_binds_.clear();
 
   deferred_command_buffer_.Reset();
+  deferred_upload_command_buffer_.Reset();
   for (const auto& command_buffer_pair : command_buffers_submitted_) {
     dfn.vkDestroyCommandPool(device, command_buffer_pair.second.pool, nullptr);
   }
@@ -2137,6 +2142,18 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
 void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                        u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
+  // REX_FPS_CAP=30: frames at even intervals on a GPU that cannot hold the display's rate. The
+  // guest waits for the swap, so it draws no more frames than are shown.
+  static const int fps_cap = [] {
+    const char* value = std::getenv("REX_FPS_CAP");
+    return value ? std::atoi(value) : 0;
+  }();
+  if (fps_cap > 0) {
+    static std::chrono::steady_clock::time_point next;
+    std::this_thread::sleep_until(next);
+    next = std::max(next, std::chrono::steady_clock::now() - std::chrono::milliseconds(2)) +
+           std::chrono::nanoseconds(1000000000 / fps_cap);
+  }
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
 
@@ -4854,6 +4871,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
     deferred_command_buffer_.Reset();
+    deferred_upload_command_buffer_.Reset();
 
     dynamic_viewport_update_needed_ = true;
     dynamic_scissor_update_needed_ = true;
@@ -5090,6 +5108,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
       REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
     }
+    deferred_upload_command_buffer_.Execute(command_buffer.buffer);
     deferred_command_buffer_.Execute(command_buffer.buffer);
     if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
       REXGPU_FAIL(false, "Failed to end a Vulkan command buffer");

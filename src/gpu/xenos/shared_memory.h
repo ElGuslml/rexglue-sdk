@@ -101,6 +101,13 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   bool RequestRange(u32 start, u32 length);
 
   /**
+   * Whether any of the page ranges (start and count, as UploadRanges takes them) was requested since
+   * ResetUsedPages: GPU work recorded since then may read or write it. GPU thread only.
+   */
+  bool AnyPageUsed(const std::vector<std::pair<u32, u32>>& page_ranges) const;
+  void ResetUsedPages() { used_pages_.assign(used_pages_.size(), 0); }
+
+  /**
    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
    * exact_range is true, the range widens to the nearest GPU written pages, at most 256 KB. Called
    * with the memory watch lock held.
@@ -182,6 +189,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   u32 page_size_log2_;
 
   bool AllocateHostGPUMemory(u32 start, u32 length);
+  void MarkPagesUsed(u32 start, u32 length);
+  std::vector<u64> used_pages_;
 
   /**
    * Finds the pages of sorted, merged ranges that are not valid, and uploads them.
