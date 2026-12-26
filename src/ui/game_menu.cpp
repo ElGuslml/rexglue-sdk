@@ -29,10 +29,12 @@
 
 #include <rex/input_keys.h>
 #include <rex/logging/log_category.h>
+#include <rex/platform.h>
 #include <rex/ui/style.h>
 #include <rex/ui/ui_system.h>
 
 #include "ui/overlay/dialog_draw.h"
+#include "ui/overlay/pad_symbol.h"
 #include "ui/overlay/image_decode.h"
 
 namespace rex::ui {
@@ -152,6 +154,14 @@ const Texts& TextsFor(u32 language) {
   }
 }
 
+#ifdef __PROSPERO__
+constexpr const char* kShoulders[] = {"L1", "R1"};
+constexpr const char* kSticks[] = {"L3", "R3"};
+#else
+constexpr const char* kShoulders[] = {"LB", "RB"};
+constexpr const char* kSticks[] = {"LS", "RS"};
+#endif
+
 // A controller's button as the pills name it; several held together with a + between them.
 std::string ButtonName(u16 button) {
   if (std::popcount(button) > 1) {
@@ -172,9 +182,17 @@ std::string ButtonName(u16 button) {
   }
   switch (button) {
     case rex::hid::kPadBack:
+#ifdef __PROSPERO__
+      return "TOUCH PAD";
+#else
       return "BACK";
+#endif
     case rex::hid::kPadStart:
+#ifdef __PROSPERO__
+      return "OPTIONS";
+#else
       return "START";
+#endif
     case rex::hid::kPadA:
       return "A";
     case rex::hid::kPadB:
@@ -184,13 +202,13 @@ std::string ButtonName(u16 button) {
     case rex::hid::kPadY:
       return "Y";
     case rex::hid::kPadLeftShoulder:
-      return "LB";
+      return kShoulders[0];
     case rex::hid::kPadRightShoulder:
-      return "RB";
+      return kShoulders[1];
     case rex::hid::kPadLeftThumb:
-      return "LS";
+      return kSticks[0];
     case rex::hid::kPadRightThumb:
-      return "RS";
+      return kSticks[1];
     default:
       return "?";
   }
@@ -279,6 +297,11 @@ class GameMenu::HoldCard final : public DialogBase {
     }
     // Without a hold (the press opens the menu) the card is the hint alone, its pill empty.
     const std::string label = owner_.CardLabel();
+    if (const auto rows = owner_.CardRows(); !rows.empty()) {
+      PaintRows(io, std::min(1.0f, Seconds(now - shown_since_) / kCardFadeSeconds),
+                label.empty() ? std::string_view(texts_.menu) : std::string_view(label), rows);
+      return true;
+    }
     const f32 alpha = std::min(1.0f, Seconds(now - shown_since_) / kCardFadeSeconds);
     const f32 fill = hold_seconds > 0.0f ? held / hold_seconds : 0.0f;
     const std::string name = ButtonName(button);
@@ -292,6 +315,41 @@ class GameMenu::HoldCard final : public DialogBase {
   }
 
  private:
+  // The word as a title, and under it a row a device: its name, and a pill with what is pressed.
+  void PaintRows(ImGuiIO& io, f32 alpha, std::string_view word,
+                 const std::vector<std::pair<std::string, std::string>>& rows) const {
+    const Painter p(owner_.ui_, ImGui::GetForegroundDrawList(), Painter::ScaleFor(io), alpha);
+    const DialogStyle& s = p.style();
+    constexpr f32 kCardTitleEm = 22.0f, kCardNameEm = 17.0f, kCardKeyEm = 16.0f;
+    const f32 margin = p.Px(28.0f), pad = p.Px(18.0f), gap = p.Px(16.0f), space = p.Px(10.0f);
+    const f32 key_height = p.Px(30.0f);
+    f32 names = 0.0f, keys = 0.0f;
+    for (const auto& [name, key] : rows) {
+      names = std::max(names, p.Measure(Font::kSemiBold, kCardNameEm, name));
+      keys = std::max(keys, p.Measure(Font::kCondensedBold, kCardKeyEm, key.c_str(), 0.08f));
+    }
+    keys += p.Px(24.0f);
+    const f32 width =
+        pad * 2.0f + std::max(p.Measure(Font::kSemiBold, kCardTitleEm, word), names + gap + keys);
+    const f32 height =
+        pad * 2.0f + p.LineHeight(kCardTitleEm) + f32(rows.size()) * (space + key_height);
+    const ImVec2 min(
+        std::floor(io.DisplaySize.x - margin - width),
+        std::floor(io.DisplaySize.y - margin - height + (1.0f - alpha) * p.Px(12.0f)));
+    const ImVec2 max(min.x + width, min.y + height);
+    p.Shadow(min, max, s.rounding);
+    p.Rect(min, max, s.background, s.rounding);
+    p.Border(min, max, s.border, s.rounding);
+    p.Text(Font::kSemiBold, kCardTitleEm, ImVec2(min.x + pad, min.y + pad), s.text, word);
+    f32 y = min.y + pad + p.LineHeight(kCardTitleEm) + space;
+    for (const auto& [name, key] : rows) {
+      p.Text(Font::kSemiBold, kCardNameEm,
+             ImVec2(min.x + pad, y + (key_height - p.LineHeight(kCardNameEm)) * 0.5f), s.text, name);
+      DrawKeyPill(p, ImVec2(max.x - pad - keys, y), keys, key_height, kCardKeyEm, key.c_str(), 0.0f);
+      y += key_height + space;
+    }
+  }
+
   // The word and the button in one line in the window's top right corner.
   void PaintSmall(ImGuiIO& io, f32 alpha, f32 fill, const char* name, std::string_view word) const {
     const Painter p(owner_.ui_, ImGui::GetForegroundDrawList(), Painter::ScaleFor(io), alpha);
@@ -744,7 +802,11 @@ class GameMenu::Panel final : public DialogBase {
     auto found = pictures_.find(path);
     if (found == pictures_.end()) {
       std::unique_ptr<ImTextureData> texture;
+#if REX_PLATFORM_WIN32
       std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+#else
+      std::ifstream file(std::filesystem::path(path), std::ios::binary);
+#endif
       const std::vector<u8> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
       int width = 0, height = 0;
       std::vector<u8> rgba = bytes.empty() ? std::vector<u8>()
@@ -1239,8 +1301,46 @@ class GameMenu::Panel final : public DialogBase {
 
   static f32 IconWidth(const Painter& p, const Hint&) { return p.Px(kLegendHeight); }
 
+  // The guitar's control of the same use, after the controller's: the fret's color on a disc's hint, else a word.
+  static const char* GuitarWord([[maybe_unused]] const Hint& hint) {
+#ifdef __PROSPERO__
+    switch (hint.icon) {
+      case Hint::Icon::kDpad: return "STRUM";
+      case Hint::Icon::kUpDown: return "STRUM";
+      case Hint::Icon::kLeftRight: return "KNOB";
+      default: break;
+    }
+#endif
+    return nullptr;
+  }
+
+  static f32 GuitarWidth(const Painter& p, const Hint& hint) {
+    if (const char* word = GuitarWord(hint)) {
+      return p.Px(5.0f) + p.Measure(Font::kCondensedBold, kLegendEm - 1.0f, word) + p.Px(12.0f);
+    }
+#ifdef __PROSPERO__
+    return p.Px(16.0f);
+#else
+    return 0.0f;
+#endif
+  }
+
+  static void DrawGuitar(const Painter& p, const Hint& hint, ImVec2 pos, f32 height) {
+    const DialogStyle& s = p.style();
+    if (const char* word = GuitarWord(hint)) {
+      const f32 em = kLegendEm - 1.0f;
+      const ImVec2 min(pos.x + p.Px(5.0f), pos.y), max(pos.x + GuitarWidth(p, hint), pos.y + height);
+      p.Rect(min, max, s.raised, 5.0f);
+      p.Text(Font::kCondensedBold, em, ImVec2(min.x + p.Px(6.0f), pos.y + (height - p.LineHeight(em)) * 0.5f), s.text, word);
+    } else if (GuitarWidth(p, hint) > 0.0f) {
+      const ImVec2 min(pos.x + p.Px(5.0f), pos.y + p.Px(1.0f)), max(pos.x + p.Px(15.0f), pos.y + height - p.Px(1.0f));
+      p.Rect(min, max, hint.color, 4.0f);
+      p.Border(min, max, colors::kWhite.WithAlpha(0.6f), 4.0f);
+    }
+  }
+
   static f32 HintWidth(const Painter& p, const Hint& hint) {
-    return IconWidth(p, hint) + p.Px(6.0f) + p.Measure(Font::kSemiBold, kLegendEm, hint.label);
+    return IconWidth(p, hint) + GuitarWidth(p, hint) + p.Px(6.0f) + p.Measure(Font::kSemiBold, kLegendEm, hint.label);
   }
 
   static void LayLegend(const Painter& p, const std::vector<Hint>& hints, f32 room,
@@ -1274,7 +1374,8 @@ class GameMenu::Panel final : public DialogBase {
       // An outlined disc with the button's letter in its color.
       p.list()->AddCircle(center, height * 0.5f - u, p.Pack(outline), 0, std::max(1.0f, 1.2f * u));
       const f32 letter_width = p.Measure(Font::kBold, kLegendEm, hint.letter);
-      p.Text(Font::kBold, kLegendEm, ImVec2(center.x - letter_width * 0.5f, center.y - p.LineHeight(kLegendEm) * 0.5f),
+      if (!dialog::DrawPadSymbol(p, center, height * 0.24f, hint.color, hint.letter))
+        p.Text(Font::kBold, kLegendEm, ImVec2(center.x - letter_width * 0.5f, center.y - p.LineHeight(kLegendEm) * 0.5f),
              hint.color, hint.letter);
     } else {
       // A key: a rounded box with the D-pad's cross, or arrows up and down, or left and right.
@@ -1294,8 +1395,9 @@ class GameMenu::Panel final : public DialogBase {
         Chevron(p, ImVec2(center.x + 2.5f * u, center.y), 3.0f * u, true, s.text);
       }
     }
+    DrawGuitar(p, hint, ImVec2(pos.x + icon, pos.y), height);
     p.Text(Font::kSemiBold, kLegendEm,
-           ImVec2(pos.x + icon + p.Px(6.0f), pos.y + (height - p.LineHeight(kLegendEm)) * 0.5f), s.text,
+           ImVec2(pos.x + icon + GuitarWidth(p, hint) + p.Px(6.0f), pos.y + (height - p.LineHeight(kLegendEm)) * 0.5f), s.text,
            hint.label);
   }
 
@@ -1638,6 +1740,11 @@ HostFilterResult GameMenu::FilterTogether(u32 user, u16 down, u16 pressed, bool 
 std::string GameMenu::CardLabel() const {
   std::lock_guard lock(mutex_);
   return config_ ? config_->card_label : std::string();
+}
+
+std::vector<std::pair<std::string, std::string>> GameMenu::CardRows() const {
+  std::lock_guard lock(mutex_);
+  return config_ ? config_->card_rows : std::vector<std::pair<std::string, std::string>>();
 }
 
 bool GameMenu::CardSmall() const {

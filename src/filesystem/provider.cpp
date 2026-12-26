@@ -1,7 +1,6 @@
 #include "filesystem/provider.h"
 
 #include <algorithm>
-#include <array>
 #include <format>
 #include <limits>
 #include <mutex>
@@ -9,6 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/mount.h>
@@ -431,22 +431,31 @@ Node* Provider::Resolve(std::string_view path) {
 }
 
 Node* Provider::LookupMissing(Node& folder, std::string_view name) {
-  const std::array<u32, 2> candidates{write_layer_, static_cast<u32>(layers_.size() - 1)};
-  for (size_t i = 0; i < candidates.size(); ++i) {
-    const u32 index = candidates[i];
-    if (index == kNoLayer || (i == 1 && index == candidates[0])) {
-      continue;
+  // The write layer, then the others from the top. Between the top and the bottom only the layers
+  // that gain files are asked: a program's own provider laid over the game (a song added while the
+  // game runs) is neither, and its new files were never found.
+  const u32 bottom = static_cast<u32>(layers_.size() - 1);
+  std::vector<u32> candidates;
+  if (write_layer_ != kNoLayer) {
+    candidates.push_back(write_layer_);
+  }
+  for (u32 index = 0; index <= bottom; ++index) {
+    if (index != write_layer_ && (index == bottom || layers_[index]->GainsFiles())) {
+      candidates.push_back(index);
     }
+  }
+  for (const u32 index : candidates) {
     Layer& layer = *layers_[index];
     const Backing* backing = folder.FindBacking(index);
-    if (!layer.CanChange() || !backing) {
+    if (!layer.CanChange() || (!backing && !layer.GainsFiles())) {
       continue;
     }
     if (index != write_layer_ &&
         IsWhiteout(string::utf8_join_guest_paths(folder.GetPath(), name))) {
       continue;
     }
-    const auto entry = layer.Stat(string::utf8_join_guest_paths(backing->path, name));
+    const std::string base = backing ? backing->path : folder.GetPath();
+    const auto entry = layer.Stat(string::utf8_join_guest_paths(base, name));
     if (!entry) {
       continue;
     }
@@ -454,7 +463,7 @@ Node* Provider::LookupMissing(Node& folder, std::string_view name) {
         *this, &folder, string::utf8_join_guest_paths(folder.GetPath(), entry->info.name),
         entry->info,
         std::vector<Backing>{
-            {index, string::utf8_join_guest_paths(backing->path, entry->info.name)}}));
+            {index, string::utf8_join_guest_paths(base, entry->info.name)}}));
     if (child->IsDirectory()) {
       HostIDs ancestors;
       if (entry->inode) {

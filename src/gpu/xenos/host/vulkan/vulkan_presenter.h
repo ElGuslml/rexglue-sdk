@@ -245,6 +245,7 @@ class VulkanPresenter final : public Presenter {
 
   enum GuestOutputPaintPipelineLayoutIndex : u8 {
     kGuestOutputPaintPipelineLayoutIndexBilinear,
+    kGuestOutputPaintPipelineLayoutIndexSharp,
 
     kGuestOutputPaintPipelineLayoutCount,
   };
@@ -255,6 +256,8 @@ class VulkanPresenter final : public Presenter {
       case GuestOutputPaintEffect::kBilinear:
       case GuestOutputPaintEffect::kBilinearDither:
         return kGuestOutputPaintPipelineLayoutIndexBilinear;
+      case GuestOutputPaintEffect::kSharp:
+        return kGuestOutputPaintPipelineLayoutIndexSharp;
       default:
         REX_UNHANDLED_CASE(effect);
         return kGuestOutputPaintPipelineLayoutCount;

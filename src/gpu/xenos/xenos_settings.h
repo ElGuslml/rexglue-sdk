@@ -29,6 +29,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(i32, present_safe_area_x, 90, "Horizontal title safe area percent", Range{50, 100});
   REX_SETTING(i32, present_safe_area_y, 90, "Vertical title safe area percent", Range{50, 100});
   REX_SETTING(bool, present_dither, false, "Dither when presenting to an 8 bit swap chain");
+  REX_SETTING(i32, present_sharpness, 0,
+              "Contrast adaptive sharpening when presenting at another size than drawn, in percent, "
+              "instead of the bilinear filter. 0 is the bilinear filter. PS5 only",
+              Range{0, 100}, kRequiresRestart);
   REX_SETTING(bool, present_allow_overscan_cutoff, false, "Allow cutting off overscan");
   REX_SETTING(std::string, readback_resolve, "none",
               "Controls CPU readback of render to texture resolve results",
@@ -79,6 +83,23 @@ class XenosSettings : public SettingOwner {
               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
               "lowers CPU cost but may break memory coherency");
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
+  REX_SETTING(bool, reload_changed_tiles, true,
+              "Load only the tiles that changed when a big texture that the game draws itself is written "
+              "again, instead of the whole (Vulkan, with draw resolution scaling)");
+  REX_SETTING(bool, load_textures_direct, true,
+              "Unpack the textures that the game draws itself straight into their images, instead of into a "
+              "buffer that is then copied (Vulkan, with draw resolution scaling)");
+  REX_SETTING(bool, trace_swap, false,
+              "With time_frame_parts: sample every 61st frame instead of every 60th, so that even and "
+              "odd frames are both timed, and time the swap's own passes apart (Vulkan)");
+  REX_SETTING(bool, trace_translate, false,
+              "Record what the renderer's thread does in the frames that take it longer than a vertical "
+              "blank, beside the others; written to the log each 3,600 frames");
+  REX_SETTING(bool, trace_frames, false,
+              "With time_frame_parts: record each frame's work and named waits on the title's main and "
+              "render threads and on the renderer's");
+  REX_SETTING(bool, time_frame_parts, false,
+              "Time the work of each part of a frame, the graphics chip's with timestamps (Vulkan)");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");

@@ -24,6 +24,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/xenos_export.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/pipeline/texture/changed_tiles.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
@@ -460,6 +461,8 @@ struct REX_GPU_XENOS_API ResolveRequest {
    */
   u32 copy_dest_extent_start;
   u32 copy_dest_extent_length;
+  /** The part of that range that is written, when the destination is 2D and of 4 bytes a texel. */
+  ResolvedTiles copy_dest_tiles;
 
   /** The clear shaders always write to a uint4 view of EDRAM. */
   u32 rb_depth_clear;

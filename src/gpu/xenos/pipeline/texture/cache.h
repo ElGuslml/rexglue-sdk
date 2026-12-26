@@ -24,6 +24,7 @@
 #include <rex/utility.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
+#include "gpu/xenos/pipeline/texture/changed_tiles.h"
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/fetch.h>
@@ -77,7 +78,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void BeginSubmission(u64 new_submission_index);
   virtual void BeginFrame();
 
-  void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled);
+  /** `tiles`: which tiles of the range were written, when that is known. */
+  void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled, const ResolvedTiles& tiles = {});
   /** Allocates the memory backing the range in the scaled resolve address space. */
   virtual bool CommitScaledResolveMemory(u32 /*start_unscaled*/, u32 /*length_unscaled*/,
                                          u32 /*length_scaled_alignment_log2*/ = 0) {
@@ -213,6 +215,18 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     void WatchCallback(bool is_mip);
 
+    /**
+     * Takes the tiles written since the last load, for a texture that is loaded in parts: the base level's if `base`,
+     * the others' if `mips`. The other marks stay.
+     */
+    void TakeChangedTiles(bool base, bool mips, std::vector<LevelRect>& rects_out);
+    /** After a load that failed: the next one is of the whole. */
+    void ForgetLoadedTiles();
+    /** Of all levels; 0 for a texture that is not loaded in parts. */
+    u32 GetTileCount() const;
+    /** Whether `key` is this texture's memory with as many levels or fewer. */
+    bool Holds(TextureKey key) const;
+
     /** Updates the last usage and moves the texture to the end of the LRU usage queue. */
     void MarkAsUsed();
 
@@ -247,6 +261,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     bool base_outdated_ = false;
     bool mips_outdated_ = false;
     std::atomic<u32> outdated_mask_{0};
+    friend class TextureCache;
+    /** By level, only for a texture that can be loaded in parts, used under the shared memory's lock. */
+    std::vector<ChangedTiles> changed_tiles_;
+
     SharedMemory::WatchHandle base_watch_handle_ = nullptr;
     SharedMemory::WatchHandle mips_watch_handle_ = nullptr;
   };
@@ -393,6 +411,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * caller, so implementations consider only format related fields.
    */
   virtual bool IsScaledResolveSupportedForFormat(TextureKey /*key*/) const { return false; }
+  /** Whether a binding's view shows the levels of its key only, so that a texture with more of them can serve it. */
+  virtual bool ViewsLimitMipLevels() const { return false; }
   /**
    * Formats with fewer than 4 components replicate the last component into the missing ones (.xxxx,
    * .xyyy, .xyzz, .xyzw), and DXT3A and DXT5A use RRRR.
@@ -536,6 +556,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u64 scaled_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
 
   SharedMemory::GlobalWatchHandle scaled_resolve_global_watch_handle_ = nullptr;
+
+  /** The textures with changed_tiles_, under the shared memory's lock. */
+  std::vector<Texture*> textures_loaded_in_parts_;
+  /** During MarkRangeAsResolved, on the renderer's thread: what the write that it reports touched. */
+  const ResolvedTiles* resolved_tiles_ = nullptr;
 
   u64 current_submission_index_ = 0;
   u64 current_submission_time_ = 0;

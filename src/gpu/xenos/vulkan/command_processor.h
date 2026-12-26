@@ -23,6 +23,8 @@
 #include <utility>
 #include <vector>
 
+#include <rex/frame_parts.h>
+#include <rex/frame_steps.h>
 #include <rex/assert.h>
 #include <rex/types.h>
 #include "gpu/xenos/command_processor.h"
@@ -132,6 +134,8 @@ class VulkanCommandProcessor : public CommandProcessor {
                                bool blocking) override;
 
   const VulkanSettings& GetVulkanSettings() const;
+  /** Keeps the key of a pipeline of the render target cache for the next run. */
+  void StoreRenderTargetPipeline(u32 kind, u32 key_1, u32 key_2);
 
   gpu::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system_->GetProvider())
@@ -142,6 +146,23 @@ class VulkanCommandProcessor : public CommandProcessor {
                           std::vector<u32>& spirv_out, std::string& error_out) const;
 
   /** Returns the deferred drawing command list for the open submission. */
+  /** The commands recorded from here on belong to this step (gpu.xenos.time_frame_parts, sampled frames). */
+  void MarkStep(const rex::frame_steps::Key& key, u32 vertices = 0) {
+    if (sampling_steps_) {
+      MarkSampledStep(key, vertices);
+    }
+  }
+  void MarkStep(rex::frame_steps::Kind kind) { MarkStep(rex::frame_steps::Key{.kind = kind}); }
+  /** Whether the resolves and the loads of this frame are listed in their order. */
+  bool TracesOrder() const { return sampling_steps_ && rex::frame_steps::g_order.on(); }
+  /** The swap's own passes, only with gpu.xenos.trace_swap. */
+  void MarkSwapStep(rex::frame_steps::Kind kind) {
+    if (trace_swap_) {
+      MarkStep(kind);
+    }
+  }
+  void MarkSampledStep(const rex::frame_steps::Key& key, u32 vertices);
+
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
     REX_ASSERT(submission_open_);
     return deferred_command_buffer_;
@@ -280,6 +301,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnPrimaryBufferEnd() override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
+  void OnGuestSync() override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
                      u32 dword_count) override;
@@ -535,6 +557,44 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<VkPipelineStageFlags> current_submission_wait_stage_masks_;
   std::vector<VkFence> submissions_in_flight_fences_;
   std::deque<std::pair<u64, VkSemaphore>> submissions_in_flight_semaphores_;
+
+  /** gpu.xenos.time_frame_parts: two timestamps a submission. */
+  /** The steps of a sampled frame: a timestamp at each change of step and one at the submission's end. */
+  static constexpr u32 kStepQueries = 4096;
+  VkQueryPool step_query_pool_ = VK_NULL_HANDLE;
+  bool sampling_steps_ = false;
+  u32 step_queries_used_ = 0;
+  /** gpu.xenos.trace_swap. */
+  bool trace_swap_ = false;
+  bool step_frame_started_ = false;
+  u32 step_marks_dropped_ = 0;
+  u64 last_submission_end_tick_ = 0;
+  std::vector<rex::frame_steps::Mark> step_marks_;
+  struct TimedSteps {
+    u64 submission;
+    u32 first_query;
+    bool ends_frame;
+    std::vector<rex::frame_steps::Mark> marks;
+    // For the trace: the frame that was sampled, not the one that armed the sampling.
+    u64 frame;
+    bool starts_frame;
+    u32 dropped;
+    u64 begin_tick = 0;
+    u64 end_tick = 0;
+  };
+  std::deque<TimedSteps> timed_steps_;
+  void ReadSteps();
+
+  static constexpr u32 kTimedSubmissions = 256;
+  VkQueryPool timestamp_query_pool_ = VK_NULL_HANDLE;
+  struct TimedSubmission {
+    u64 submission;
+    u64 frame;
+  };
+  std::deque<TimedSubmission> timed_submissions_;
+  rex::frame_parts::GraphicsClock graphics_clock_;
+  void CreateTimestampQueryPool();
+  void ReadTimestamps();
 
   static constexpr u32 kMaxFramesInFlight = 3;
   bool frame_open_ = false;

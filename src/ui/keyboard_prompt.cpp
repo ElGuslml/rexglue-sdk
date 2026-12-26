@@ -25,6 +25,7 @@
 #include <rex/ui/style.h>
 
 #include "ui/overlay/dialog_draw.h"
+#include "ui/overlay/pad_symbol.h"
 
 namespace rex::ui {
 namespace {
@@ -184,7 +185,10 @@ class KeyboardPromptDialog::Impl {
   Result Draw(ImGuiIO& io) {
     now_ = Clock::now();
     PollController();
+#ifndef __PROSPERO__
+    // The PS5's keyboard is a guitar, read as a controller above: its keys must not type, nor its knob (Escape) cancel.
     PollKeyboard(io);
+#endif
     Paint(io);
     return result_;
   }
@@ -338,6 +342,11 @@ class KeyboardPromptDialog::Impl {
         held |= kKeyRT;
       if (buttons & rex::hid::kPadStart)
         held |= kKeyStart;
+#ifdef __PROSPERO__
+      // A guitar has no triggers: its Star Power button is the shift.
+      if (buttons & rex::hid::kPadBack)
+        held |= kKeyLT;
+#endif
     }
     has_controller_ = any;
     if (!primed_) {
@@ -423,6 +432,12 @@ class KeyboardPromptDialog::Impl {
 
   // --- The drawing.
 
+#ifdef __PROSPERO__
+  static constexpr const char *kPadL1 = "L1 / ORANGE FRET", *kPadR1 = "R1", *kPadL2 = "L2 / STAR POWER", *kPadR2 = "R2", *kPadStart = "OPTIONS / KNOB";
+#else
+  static constexpr const char *kPadL1 = "LB", *kPadR1 = "RB", *kPadL2 = "LT", *kPadR2 = "RT", *kPadStart = "START";
+#endif
+
   std::vector<Hint> Hints(const Texts& texts) const {
     static const Color kGreen = Color::FromRGBA(0.376f, 0.690f, 0.188f);
     static const Color kRed = Color::FromRGBA(0.784f, 0.188f, 0.188f);
@@ -433,9 +448,9 @@ class KeyboardPromptDialog::Impl {
       return {{{"Enter"}, false, kNone, texts.done}, {{"Esc"}, false, kNone, texts.cancel}};
     }
     return {{{"A"}, true, kGreen, texts.select},   {{"X"}, true, kBlue, texts.erase},
-            {{"Y"}, true, kYellow, texts.space},   {{"LB", "RB"}, false, kNone, texts.caret},
-            {{"LT"}, false, kNone, texts.shift},   {{"RT"}, false, kNone, texts.symbols},
-            {{"START"}, false, kNone, texts.done}, {{"B"}, true, kRed, texts.cancel}};
+            {{"Y"}, true, kYellow, texts.space},   {{kPadL1, kPadR1}, false, kNone, texts.caret},
+            {{kPadL2}, false, kNone, texts.shift},   {{kPadR2}, false, kNone, texts.symbols},
+            {{kPadStart}, false, kNone, texts.done}, {{"B"}, true, kRed, texts.cancel}};
   }
 
   static float HintWidth(const Painter& p, const Hint& hint) {
@@ -462,7 +477,9 @@ class KeyboardPromptDialog::Impl {
       } else {
         p.Rect(ImVec2(x, pos.y), ImVec2(x + width, pos.y + height), s.hover, kLegendHeight * 0.5f);
       }
-      p.Text(Font::kCondensedBold, em,
+      if (!hint.disc || !dialog::DrawPadSymbol(p, ImVec2(x + height * 0.5f, pos.y + height * 0.5f), height * 0.25f,
+                                               Color::FromRGBA(1, 1, 1), button))
+        p.Text(Font::kCondensedBold, em,
              ImVec2(x + (width - text_width) * 0.5f, pos.y + (height - p.LineHeight(em)) * 0.5f),
              hint.disc ? Color::FromRGBA(1, 1, 1) : s.text, button);
       x += width + p.Px(4.0f);

@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -78,6 +79,10 @@ class VulkanPipelineCache {
   void InitializeShaderStorage(const std::filesystem::path& cache_root, u32 title_id,
                                bool blocking);
   void ShutdownShaderStorage();
+  /** The render target cache's pipelines of earlier runs, by key, for it to create before play. */
+  std::vector<std::array<u32, 3>> TakeStoredRenderTargetPipelines();
+  /** Queues the key of a new one for the storage's writer thread. */
+  void StoreRenderTargetPipeline(u32 kind, u32 key_1, u32 key_2);
   void EndSubmission();
 
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
@@ -414,6 +419,11 @@ class VulkanPipelineCache {
   std::mutex deferred_destroy_lock_;
 
   void StorageWriteThread();
+  void OpenRenderTargetPipelineStorage(const std::filesystem::path& path);
+  /** New pipelines are compiled in the background and nothing waits for them (async_no_wait). */
+  bool IsAsyncWithoutWait() const;
+
+  std::vector<std::array<u32, 3>> stored_render_target_pipelines_;
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
 
   mutable std::mutex creation_request_lock_;

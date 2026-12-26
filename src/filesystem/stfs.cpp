@@ -33,7 +33,7 @@ constexpr u16 kRootDirectoryIndex = 0xFFFF;
 
 class STFSReader {
  public:
-  STFSReader(const XContentPackageHeader& header, std::span<const u8> file)
+  STFSReader(const XContentPackageHeader& header, const PackageBytes& file)
       : header_(header), file_(file) {
     const auto& descriptor = header_.metadata.volume_descriptor.stfs;
     blocks_per_hash_table_ = descriptor.flags.bits.read_only_format ? 1 : 2;
@@ -133,7 +133,7 @@ class STFSReader {
   }
 
   const XContentPackageHeader& header_;
-  std::span<const u8> file_;
+  PackageBytes file_;
   u32 blocks_per_hash_table_ = 1;
   std::array<u32, 2> block_step_{};
   std::unordered_map<u64, STFSHashTable> cache_;
@@ -152,7 +152,7 @@ void AppendExtent(ContainerNode& node, u64 offset, u64 length) {
 
 }  // namespace
 
-[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, std::span<const u8> file,
+[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, const PackageBytes& file,
                                      std::vector<ContainerNode>& nodes) {
   STFSReader reader(header, file);
   const auto& descriptor = header.metadata.volume_descriptor.stfs;
