@@ -518,6 +518,10 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
                            kCFPreferencesCurrentApplication);
   CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 #endif
+  // For a renderer that takes its size from the window as it starts: a Wayland compositor gives the
+  // fullscreen size only after the first frame is shown (Hyprland places it as a tile until then).
+  SDL_SetBooleanProperty(SDL_GetWindowProperties(s.window), "rex.window.opened_fullscreen",
+                         s.fullscreen);
   SDL_ShowWindow(s.window);
   s.has_focus = (SDL_GetWindowFlags(s.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
   return Ok();
