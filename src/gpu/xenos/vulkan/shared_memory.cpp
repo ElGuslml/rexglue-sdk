@@ -260,10 +260,11 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   }
   // Pages nothing in this submission has used yet are copied before all of it (the upload command
   // buffer), not in the middle of a render pass, which a tile-based GPU pays for with a store and a
-  // load of the whole render target. REX_HOIST_UPLOADS=0 turns it off.
+  // load of the whole render target. On by default on macOS only, where it was tested;
+  // REX_HOIST_UPLOADS=1 or 0 turns it on or off.
   static const bool hoist_enabled = [] {
     const char* value = std::getenv("REX_HOIST_UPLOADS");
-    return !value || value[0] != '0';
+    return value ? value[0] != '0' : bool(REX_PLATFORM_MAC);
   }();
   const bool hoist = hoist_enabled && !AnyPageUsed(upload_page_ranges);
   VkMemoryBarrier hoist_barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, 0, 0};
