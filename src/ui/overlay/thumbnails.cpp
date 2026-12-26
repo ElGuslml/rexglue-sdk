@@ -17,6 +17,8 @@
 
 #include <imgui_internal.h>
 
+#include <rex/string/text.h>
+
 #include "ui/overlay/image_decode.h"
 
 namespace rex::ui {
@@ -97,7 +99,7 @@ void Thumbnails::Work() {
 Thumbnails::Decoded Thumbnails::Read(const std::string& path) {
   Decoded out;
   out.path = path;
-  std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+  std::ifstream file(rex::string::to_path(path), std::ios::binary);
   const std::vector<u8> bytes((std::istreambuf_iterator<char>(file)),
                               std::istreambuf_iterator<char>());
   int width = 0;

@@ -618,7 +618,9 @@ class Helper {
   Options options_;
   Backend::Events events_;
   NativeSocket socket_ = kNoSocket;
+#if defined(_WIN32)
   bool wsa_started_ = false;
+#endif
   sockaddr_in game_{};
   uint8_t buffer_[2048];
 
