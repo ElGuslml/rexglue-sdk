@@ -36,6 +36,7 @@ class Surface : public rex::NonCopyable {
     kTypeIndexXCBWindow,
     kTypeIndexWin32HWND,
     kTypeIndexCAMetalLayer, /**< Presented via MoltenVK with VK_EXT_metal_surface. */
+    kTypeIndexSDLVulkan,    /**< PS5: SDL creates the display-plane surface. */
   };
   /** Bit mask of `TypeIndex` values, 1 bit per surface type. */
   using TypeFlags = u32;
@@ -44,6 +45,7 @@ class Surface : public rex::NonCopyable {
     kTypeFlagXCBWindow = static_cast<TypeFlags>(1) << kTypeIndexXCBWindow,
     kTypeFlagWin32HWND = static_cast<TypeFlags>(1) << kTypeIndexWin32HWND,
     kTypeFlagCAMetalLayer = static_cast<TypeFlags>(1) << kTypeIndexCAMetalLayer,
+    kTypeFlagSDLVulkan = static_cast<TypeFlags>(1) << kTypeIndexSDLVulkan,
   };
 
   virtual ~Surface() = default;

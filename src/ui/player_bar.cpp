@@ -27,6 +27,15 @@
 #include "ui/overlay/dialog_draw.h"
 #include "ui/overlay/thumbnails.h"
 
+// A PS5's names of the buttons, as in the game menu.
+#ifdef __PROSPERO__
+#define PAD_START "OPTIONS"
+#define PAD_BACK "TOUCH PAD"
+#else
+#define PAD_START "START"
+#define PAD_BACK "BACK"
+#endif
+
 namespace rex::ui {
 namespace {
 
@@ -100,31 +109,31 @@ struct Texts {
 // XLanguage (IUISystem::GetOverlayLanguage) -> texts; the languages the fonts do not have get
 // English.
 const Texts& TextsFor(u32 language) {
-  static const Texts kEnglish = {"PRESS START", "Player", "Controller", "Guitar", "Drums",
+  static const Texts kEnglish = {"PRESS " PAD_START "", "Player", "Controller", "Guitar", "Drums",
                                  "Keyboard", "With this player", "Another player",
                                  "The keyboard joins with", "The controller joins with", "Leave",
                                  "Close"};
-  static const Texts kJapanese = {"STARTを押す", "プレイヤー", "コントローラー", "ギター",
+  static const Texts kJapanese = {"" PAD_START "を押す", "プレイヤー", "コントローラー", "ギター",
                                   "ドラム", "キーボード", "このプレイヤー", "別のプレイヤー",
                                   "キーボードの参加キー:", "コントローラーの参加ボタン:", "抜ける",
                                   "閉じる"};
-  static const Texts kGerman = {"START DRÜCKEN", "Spieler", "Controller", "Gitarre", "Schlagzeug",
+  static const Texts kGerman = {"" PAD_START " DRÜCKEN", "Spieler", "Controller", "Gitarre", "Schlagzeug",
                                 "Tastatur", "Bei diesem Spieler", "Eigener Spieler",
                                 "Die Tastatur steigt ein mit", "Der Controller steigt ein mit",
                                 "Aussteigen", "Schließen"};
-  static const Texts kFrench = {"APPUYEZ SUR START", "Joueur", "Manette", "Guitare", "Batterie",
+  static const Texts kFrench = {"APPUYEZ SUR " PAD_START "", "Joueur", "Manette", "Guitare", "Batterie",
                                 "Clavier", "Avec ce joueur", "Un autre joueur",
                                 "Le clavier rejoint avec", "La manette rejoint avec", "Quitter",
                                 "Fermer"};
-  static const Texts kSpanish = {"PULSA START", "Jugador", "Mando", "Guitarra", "Batería",
+  static const Texts kSpanish = {"PULSA " PAD_START "", "Jugador", "Mando", "Guitarra", "Batería",
                                  "Teclado", "Con este jugador", "Otro jugador",
                                  "El teclado se une con", "El mando se une con", "Salir",
                                  "Cerrar"};
-  static const Texts kItalian = {"PREMI START", "Giocatore", "Controller", "Chitarra", "Batteria",
+  static const Texts kItalian = {"PREMI " PAD_START "", "Giocatore", "Controller", "Chitarra", "Batteria",
                                  "Tastiera", "Con questo giocatore", "Un altro giocatore",
                                  "La tastiera si unisce con", "Il controller si unisce con", "Esci",
                                  "Chiudi"};
-  static const Texts kPortuguese = {"APERTE START", "Jogador", "Controle", "Guitarra", "Bateria",
+  static const Texts kPortuguese = {"APERTE " PAD_START "", "Jogador", "Controle", "Guitarra", "Bateria",
                                     "Teclado", "Com este jogador", "Outro jogador",
                                     "O teclado entra com", "O controle entra com", "Sair",
                                     "Fechar"};
@@ -423,7 +432,7 @@ class PlayerBar::Bar final : public DialogBase {
     // The button that opens its panel, filling while it is held.
     const bool keys = place.keyboard && !place.controller && !places.keyboard_back.empty();
     const f32 pill = DrawPill(p, ImVec2(max.x - p.Px(8.0f), middle),
-                              keys ? std::string_view(places.keyboard_back) : "BACK",
+                              keys ? std::string_view(places.keyboard_back) : PAD_BACK,
                               owner_.HoldProgress(user));
     const f32 text_room = max.x - p.Px(8.0f) - pill - p.Px(8.0f) - x;
     const f32 name_height = p.LineHeight(kNameEm);
@@ -507,9 +516,9 @@ class PlayerBar::Bar final : public DialogBase {
     }
     if (!keyboard_placed) {
       row.hint = std::string(texts_.keyboard_joins) + " " +
-                 (places.keyboard_start.empty() ? "START" : places.keyboard_start);
+                 (places.keyboard_start.empty() ? PAD_START : places.keyboard_start);
     } else if (place.keyboard) {
-      row.hint = std::string(texts_.controller_joins) + " START";
+      row.hint = std::string(texts_.controller_joins) + " " PAD_START;
     }
   }
 

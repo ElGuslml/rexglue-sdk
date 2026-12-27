@@ -117,10 +117,12 @@ endfunction ()
 # Medium code model on Linux x86_64 for linking with large recompiled executables (35MB+). macOS
 # uses the small model because the ld64 linker on macOS 15+ rejects text relocations produced by
 # the large model, and macOS maps binaries in the low address space so +/-2GB is sufficient.
+# The PS5 uses the small model too: its linker layout has no place for the medium model's .lbss and
+# .ldata sections, which end up inside RELRO, and a title is far below 2GB.
 function (rexglue_cpu_flags out_var)
   set(flags "")
   rexglue_uses_lld(use_lld)
-  if (use_lld)
+  if (use_lld AND NOT PS5)
     list(APPEND flags -mcmodel=medium)
   elseif (
     UNIX

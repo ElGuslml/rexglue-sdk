@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <string>
 
+#include <rex/frame_trace.h>
 #include <rex/chrono.h>
 #include <rex/kernel/xboxkrnl.h>
 #include <rex/logging/log_category.h>
@@ -559,6 +560,7 @@ void RtlEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
   }
 
   if (AddLockCount(*cs, 1) != 0) {
+    const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kLock);
     AcquireContended(cs);
   }
 

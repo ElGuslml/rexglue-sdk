@@ -22,6 +22,7 @@
 
 #include <rex/assert.h>
 #include <rex/chrono.h>
+#include <rex/frame_trace.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/object/object_block.h>
 #include <rex/kernel/object/kernel_object.h>
@@ -250,6 +251,7 @@ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u
   const auto timeout = TimeoutOf(opt_timeout);
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
+  const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kKernel);
   auto result = WaitGuest(
       alertable, timeout,
       [&](std::chrono::milliseconds left) {
@@ -275,6 +277,7 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
   }
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
+  const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kKernel);
   bool signaled = !signal.handle;
   auto result = WaitGuest(
       alertable, TimeoutOf(opt_timeout),
@@ -318,6 +321,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
   const auto timeout = TimeoutOf(opt_timeout);
   KernelThread::CheckStop();
   KernelThread::WriteKernelTime();
+  const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kKernel);
   if (wait_type) {
     std::pair<rex::platform::WaitResult, size_t> result{rex::platform::WaitResult::kSuccess,
                                                         idle_index};

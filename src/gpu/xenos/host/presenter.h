@@ -111,10 +111,15 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
     bool GetDither() const { return dither_; }
     void SetDither(bool new_dither) { dither_ = new_dither; }
 
+    /** 0 to 1, 0 for the bilinear filter. */
+    f32 GetSharpness() const { return sharpness_; }
+    void SetSharpness(f32 new_sharpness) { sharpness_ = new_sharpness; }
+
    private:
     /** Tools must not allow overscan cutoff and must use the bilinear effect to match source. */
     bool allow_overscan_cutoff_ = false;
     bool dither_ = false;
+    f32 sharpness_ = 0.0f;
   };
 
   virtual ~Presenter();
@@ -228,6 +233,8 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
   enum class GuestOutputPaintEffect : u8 {
     kBilinear,
     kBilinearDither,
+    /** Vulkan only. */
+    kSharp,
 
     kCount,
   };
@@ -247,6 +254,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
     /** False means the guest output is not displayed. */
     bool has_effect;
     GuestOutputPaintEffect effect;
+    f32 sharpness;
     std::pair<u32, u32> effect_output_size;
 
     /** Offset of the final draw rectangle in the host window, with letterboxing. */
@@ -268,6 +276,16 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
       const std::pair<u32, u32>& output_size = flow.effect_output_size;
       output_size_inv[0] = 1.0f / static_cast<f32>(output_size.first);
       output_size_inv[1] = 1.0f / static_cast<f32>(output_size.second);
+    }
+  };
+
+  struct SharpConstants {
+    BilinearConstants bilinear;
+    f32 sharpness;
+
+    void Initialize(const GuestOutputPaintFlow& flow) {
+      bilinear.Initialize(flow);
+      sharpness = flow.sharpness;
     }
   };
 

@@ -19,7 +19,9 @@ namespace rex::gpu {
  * The vertical blanks of the monitor a window is on. On Windows a thread waits for them
  * (IDXGIOutput::WaitForVBlank, as the presenter's UI ticks do) and counts them; the vblank worker
  * waits for that count with a timeout, so a display that stops signalling (asleep, unplugged)
- * leaves the timer in charge. Elsewhere it never follows a display.
+ * leaves the timer in charge. On a PS5 the vblank worker itself waits for the TV
+ * (sceVideoOutWaitVblank), and the log says how long each frame stayed on it. Elsewhere it never
+ * follows a display.
  */
 class DisplayVblank {
  public:

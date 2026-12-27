@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include <rex/ps5_profile.h>
+
 #include <SPIRV/GLSL.std.450.h>
 
 #include <rex/assert.h>
@@ -1128,8 +1130,8 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
         copy_dest_committed = texture_cache.CommitScaledResolveRange(
             resolve_info.copy_dest_base, copy_dest_range_unscaled, copy_shader_info.dest_bpe_log2);
       } else {
-        copy_dest_committed = shared_memory.RequestRange(resolve_info.copy_dest_extent_start,
-                                                         resolve_info.copy_dest_extent_length);
+        copy_dest_committed = shared_memory.RequestRange(
+            resolve_info.copy_dest_extent_start, resolve_info.copy_dest_extent_length, true);
       }
       if (!copy_dest_committed) {
         REXGPU_ERROR(
@@ -1186,10 +1188,28 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                 sizeof(copy_shader_constants), &copy_shader_constants);
           }
           command_processor_.SubmitBarriers(true);
+          command_processor_.MarkStep(rex::frame_steps::MemoryKey(
+              rex::frame_steps::Kind::kResolve, resolve_info.copy_dest_extent_start,
+              static_cast<u32>(resolve_info.copy_dest_info.copy_dest_format),
+              resolve_info.coordinate_info.width_div_8 * 8, resolve_info.height_div_8 * 8, false,
+              draw_resolution_scaled));
           command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
+          if (command_processor_.TracesOrder()) {
+            const ResolvedTiles& tiles = resolve_info.copy_dest_tiles;
+            char text[200];
+            std::snprintf(text, sizeof text,
+                          "resolve %08X-%08X, format %u, %ux%u, tiles %u,%u-%u,%u of pitch %u from page %05X",
+                          resolve_info.copy_dest_extent_start,
+                          resolve_info.copy_dest_extent_start + resolve_info.copy_dest_extent_length,
+                          static_cast<u32>(resolve_info.copy_dest_info.copy_dest_format),
+                          resolve_info.coordinate_info.width_div_8 * 8, resolve_info.height_div_8 * 8,
+                          tiles.x0, tiles.y0, tiles.x1, tiles.y1, tiles.pitch_tiles, tiles.first_page);
+            rex::frame_steps::g_order.Add(text);
+          }
 
           texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
-                                            resolve_info.copy_dest_extent_length);
+                                            resolve_info.copy_dest_extent_length,
+                                            resolve_info.copy_dest_tiles);
           written_address_out = resolve_info.copy_dest_extent_start;
           written_length_out = resolve_info.copy_dest_extent_length;
           copied = true;
@@ -1239,6 +1259,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                                             VK_SHADER_STAGE_COMPUTE_BIT, 0,
                                             sizeof(depth_clear_constants), &depth_clear_constants);
           command_processor_.SubmitBarriers(true);
+          command_processor_.MarkStep(rex::frame_steps::Kind::kResolve);
           command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
         }
         if (clear_color) {
@@ -1259,6 +1280,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                 sizeof(color_clear_constants), &color_clear_constants);
           }
           command_processor_.SubmitBarriers(true);
+          command_processor_.MarkStep(rex::frame_steps::Kind::kResolve);
           command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
         }
         MarkEDRAMBufferModified();
@@ -3906,12 +3928,36 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   return shader_module;
 }
 
+void VulkanRenderTargetCache::CreateStoredPipelines(std::span<const std::array<u32, 3>> keys) {
+  if (GetPath() != Path::kHostRenderTargets) {
+    return;
+  }
+  creating_stored_pipelines_ = true;
+  for (const std::array<u32, 3>& key : keys) {
+    if (key[0] == kStoredTransferPipeline) {
+      RenderPassKey render_pass_key;
+      render_pass_key.key = key[1];
+      TransferShaderKey shader_key;
+      shader_key.key = key[2];
+      if (static_cast<size_t>(shader_key.mode) < static_cast<size_t>(TransferMode::kCount)) {
+        GetTransferPipelines(TransferPipelineKey(render_pass_key, shader_key));
+      }
+    } else if (key[0] == kStoredDumpPipeline) {
+      DumpPipelineKey dump_key;
+      dump_key.key = key[1];
+      GetDumpPipeline(dump_key);
+    }
+  }
+  creating_stored_pipelines_ = false;
+}
+
 VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipelineKey key) {
   auto pipeline_it = transfer_pipelines_.find(key);
   if (pipeline_it != transfer_pipelines_.end()) {
     return pipeline_it->second[0] != VK_NULL_HANDLE ? pipeline_it->second.data() : nullptr;
   }
 
+  REX_PS5_PROFILE_NEW_PIPELINE();
   const TransferModeInfo& mode = kTransferModes[static_cast<size_t>(key.shader_key.mode)];
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -4168,6 +4214,10 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipeline
       }
     }
   }
+  if (!creating_stored_pipelines_) {
+    command_processor_.StoreRenderTargetPipeline(kStoredTransferPipeline, key.render_pass_key.key,
+                                                 key.shader_key.key);
+  }
   return transfer_pipelines_.emplace(key, pipelines).first->second.data();
 }
 
@@ -4263,6 +4313,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
             static_cast<u32>(offsetof(HostDepthStoreConstants, rectangle)),
             sizeof(host_depth_store_rectangle_constant), &host_depth_store_rectangle_constant);
         command_processor_.SubmitBarriers(true);
+        command_processor_.MarkStep(rex::frame_steps::Kind::kTransfer);
         command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
         MarkEDRAMBufferModified();
       }
@@ -4829,6 +4880,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
               command_buffer.CmdVkSetStencilWriteMask(VK_STENCIL_FACE_FRONT_AND_BACK,
                                                       transfer_stencil_bit);
             }
+            command_processor_.MarkStep(rex::frame_steps::Kind::kTransfer);
             command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0);
           }
         }
@@ -4955,6 +5007,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           } break;
         }
       }
+      command_processor_.MarkStep(rex::frame_steps::Kind::kResolve);
       command_buffer.CmdVkClearAttachments(1, &resolve_clear_attachment, 1, &resolve_clear_rect);
     }
   }
@@ -4966,6 +5019,7 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
     return pipeline_it->second;
   }
 
+  REX_PS5_PROFILE_NEW_PIPELINE();
   std::vector<spv::Id> id_vector_temp;
 
   SPIRVBuilder builder(spv::Spv_1_0, (SPIRVShaderTranslator::kSPIRVMagicToolID << 16) | 1, nullptr);
@@ -5463,6 +5517,9 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
         key.is_depth ? xenos::GetDepthRenderTargetFormatName(key.GetDepthFormat())
                      : xenos::GetColorRenderTargetFormatName(key.GetColorFormat()));
   }
+  if (pipeline != VK_NULL_HANDLE && !creating_stored_pipelines_) {
+    command_processor_.StoreRenderTargetPipeline(kStoredDumpPipeline, key.key, 0);
+  }
   dump_pipelines_.emplace(key, pipeline);
   return pipeline;
 }
@@ -5639,6 +5696,7 @@ bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_leng
                                           sizeof(last_offsets), &last_offsets);
       }
       command_processor_.SubmitBarriers(true);
+      command_processor_.MarkStep(rex::frame_steps::Kind::kTransfer);
       command_buffer.CmdVkDispatch(
           (GetDrawResolutionScaleX() *
                (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(rt_key.Is64bpp())) *

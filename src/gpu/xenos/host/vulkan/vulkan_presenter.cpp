@@ -19,6 +19,10 @@
 #include <utility>
 #include <vector>
 
+#include <rex/frame_parts.h>
+#include <rex/frame_trace.h>
+#include <rex/translate_trace.h>
+#include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
@@ -27,6 +31,10 @@
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 
+#if REX_PLATFORM_PS5
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_vulkan.h>
+#endif
 #if REX_PLATFORM_GNU_LINUX
 #include <X11/Xlib-xcb.h>
 #endif
@@ -43,6 +51,7 @@ namespace vulkan {
 namespace shaders {
 #include "../shaders/vulkan_spirv/guest_output_bilinear_dither_ps.h"
 #include "../shaders/vulkan_spirv/guest_output_bilinear_ps.h"
+#include "../shaders/vulkan_spirv/guest_output_sharp_ps.h"
 #include "../shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
 }  // namespace shaders
 
@@ -160,6 +169,11 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
 #if REX_PLATFORM_MAC
   if (instance_extensions.ext_EXT_metal_surface) {
     type_flags |= gpu::Surface::kTypeFlagCAMetalLayer;
+  }
+#endif
+#if REX_PLATFORM_PS5
+  if (instance_extensions.ext_KHR_display) {
+    type_flags |= gpu::Surface::kTypeFlagSDLVulkan;
   }
 #endif
   return type_flags;
@@ -333,6 +347,17 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
         surface_create_info.pLayer = metal_surface.GetLayer();
         vulkan_surface_create_result = ifn.vkCreateMetalSurfaceEXT(
             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
+      } break;
+#endif
+#if REX_PLATFORM_PS5
+      case gpu::Surface::kTypeIndexSDLVulkan: {
+        auto& sdl_surface = static_cast<const gpu::NativeSurface&>(new_surface);
+        if (SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(sdl_surface.GetWindow().sdl), instance,
+                                     nullptr, &paint_context_.vulkan_surface)) {
+          vulkan_surface_create_result = VK_SUCCESS;
+        } else {
+          REXUI_ERROR("VulkanPresenter: SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
+        }
       } break;
 #endif
       default:
@@ -959,6 +984,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   u64 current_paint_submission_index = paint_context_.submission_tracker.GetCurrentSubmission();
   u64 paint_submission_count = static_cast<u64>(paint_context_.submissions.size());
   if (current_paint_submission_index >= paint_submission_count) {
+    const rex::frame_parts::TranslateWaitScope frame_wait;
+    const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
+    const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kFence);
     paint_context_.submission_tracker.AwaitSubmissionCompletion(current_paint_submission_index -
                                                                 paint_submission_count);
   }
@@ -990,9 +1018,16 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
 
   VkSemaphore acquire_semaphore = paint_submission.GetAcquireSemaphore();
   u32 swapchain_image_index;
-  VkResult acquire_result =
-      dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
-                                VK_NULL_HANDLE, &swapchain_image_index);
+  VkResult acquire_result;
+  {
+    REX_PS5_PROFILE(kAcquire);
+    const rex::frame_parts::TranslateWaitScope frame_wait;
+    const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
+    const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kAcquire);
+    acquire_result =
+        dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
+                                  VK_NULL_HANDLE, &swapchain_image_index);
+  }
   switch (acquire_result) {
     case VK_SUCCESS:
     case VK_SUBOPTIMAL_KHR:
@@ -1135,6 +1170,13 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
                                         swapchain_effect_pipeline.swapchain_pipeline);
         }
         if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
+          REXUI_INFO("VulkanPresenter: {}x{} shown at {}x{}, filter {}, sharpness {:.2f}",
+                     guest_output_flow.properties.frontbuffer_width,
+                     guest_output_flow.properties.frontbuffer_height,
+                     guest_output_flow.effect_output_size.first,
+                     guest_output_flow.effect_output_size.second,
+                     swapchain_effect == GuestOutputPaintEffect::kSharp ? "CAS" : "bilinear",
+                     guest_output_flow.sharpness);
           REX_ASSERT(guest_output_paint_fs_[static_cast<size_t>(swapchain_effect)] !=
                      VK_NULL_HANDLE);
           swapchain_effect_pipeline.swapchain_pipeline = CreateGuestOutputPaintPipeline(
@@ -1228,11 +1270,16 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         u32 effect_constants_size = 0;
         union {
           BilinearConstants bilinear;
+          SharpConstants sharp;
         } effect_constants;
         switch (guest_output_paint_pipeline_layout_index) {
           case kGuestOutputPaintPipelineLayoutIndexBilinear: {
             effect_constants_size = sizeof(effect_constants.bilinear);
             effect_constants.bilinear.Initialize(guest_output_flow);
+          } break;
+          case kGuestOutputPaintPipelineLayoutIndexSharp: {
+            effect_constants_size = sizeof(effect_constants.sharp);
+            effect_constants.sharp.Initialize(guest_output_flow);
           } break;
           default:
             break;
@@ -1385,6 +1432,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   present_info.pResults = nullptr;
   VkResult present_result;
   {
+    REX_PS5_PROFILE(kPresent);
+    const rex::translate_trace::StepScope trace_step(rex::translate_trace::kPresent);
+    const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kPresent);
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
     present_result = dfn.vkQueuePresentKHR(queue_acquisition.GetQueue(), &present_info);
@@ -1474,6 +1524,9 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
       case kGuestOutputPaintPipelineLayoutIndexBilinear:
         guest_output_paint_push_constant_range.size = sizeof(BilinearConstants);
         break;
+      case kGuestOutputPaintPipelineLayoutIndexSharp:
+        guest_output_paint_push_constant_range.size = sizeof(SharpConstants);
+        break;
       default:
         REX_UNHANDLED_CASE(static_cast<GuestOutputPaintPipelineLayoutIndex>(i));
         continue;
@@ -1512,6 +1565,10 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
       case GuestOutputPaintEffect::kBilinearDither:
         shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputBilinearDitherPS);
         shader_module_create_info.pCode = shaders::kGuestOutputBilinearDitherPS;
+        break;
+      case GuestOutputPaintEffect::kSharp:
+        shader_module_create_info.codeSize = sizeof(shaders::kGuestOutputSharpPS);
+        shader_module_create_info.pCode = shaders::kGuestOutputSharpPS;
         break;
       default:
         continue;

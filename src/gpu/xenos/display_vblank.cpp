@@ -280,6 +280,174 @@ u64 DisplayVblank::Wait(std::chrono::nanoseconds timeout) {
 
 }  // namespace rex::gpu
 
+#elif defined(__PROSPERO__)
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+
+#include <rex/logging/log_category.h>
+
+#include "gpu/xenos/display_refreshes.h"
+
+// The console's display, which the linked Vulkan driver opens. The title keeps the handle
+// (game/src/ps5/ps5_video_out.cpp); weak, as a program without it has the timer only.
+extern "C" {
+int rex_ps5_video_out_handle(void) __attribute__((weak));
+int sceVideoOutWaitVblank(int32_t handle);
+int sceVideoOutGetFlipStatus(int32_t handle, uint64_t status[16]);
+// The driver's: a frame stays on the display for at least rate + 1 refreshes.
+int wsi_videoout_set_flip_rate(int rate) __attribute__((weak));
+}
+
+namespace rex::gpu {
+
+namespace {
+
+constexpr size_t kFlipStatusFrame = 3;  // the word with the shown frame's number
+constexpr std::chrono::seconds kLogEvery{30};
+
+i64 Now() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+}  // namespace
+
+// Used by the vertical blank thread only: the wait for the display is made on it.
+struct DisplayVblank::Impl {
+  int handle = -1;
+  u32 divisor = 0;
+  int flip_rate = -1;
+  i64 period_ns = 0;
+  std::array<i64, 63> intervals{};
+  size_t intervals_next = 0;
+  size_t intervals_filled = 0;
+  i64 last_return = 0;
+  RefreshCounter refreshes;
+  FramesShown shown;
+  std::chrono::steady_clock::time_point log_at{};
+
+  bool WaitOnce() {
+    if (sceVideoOutWaitVblank(handle) != 0) {
+      last_return = 0;
+      return false;
+    }
+    const i64 now = Now();
+    if (last_return != 0) {
+      intervals[intervals_next] = now - last_return;
+      intervals_next = (intervals_next + 1) % intervals.size();
+      intervals_filled = std::min(intervals_filled + 1, intervals.size());
+    }
+    last_return = now;
+    return true;
+  }
+
+  i64 Median() const {
+    std::array<i64, 63> sorted = intervals;
+    const auto middle = sorted.begin() + intervals_filled / 2;
+    std::nth_element(sorted.begin(), middle, sorted.begin() + intervals_filled);
+    return *middle;
+  }
+};
+
+DisplayVblank::DisplayVblank() : impl_(std::make_unique<Impl>()) {}
+DisplayVblank::~DisplayVblank() = default;
+
+void DisplayVblank::Update(f64 guest_hz, void*) {
+  Impl& d = *impl_;
+  if (d.handle < 0) {
+    d.handle = rex_ps5_video_out_handle ? rex_ps5_video_out_handle() : -1;
+    if (d.handle < 0) {
+      return;  // the driver has not opened the display yet
+    }
+    for (int i = 0; i < 10; ++i) {
+      if (!d.WaitOnce()) {
+        break;
+      }
+    }
+  }
+  if (d.intervals_filled < 9) {
+    d.handle = -1;  // the waits failed: tried again by the next update
+    d.intervals_filled = d.intervals_next = 0;
+    d.divisor = 0;
+    return;
+  }
+  d.period_ns = d.Median();
+  const u32 divisor = RefreshDivisor(d.period_ns, guest_hz);
+  if (divisor != d.divisor || d.flip_rate < 0) {
+    d.divisor = divisor;
+    // One refresh less than a frame's share would show a frame that is ready early too soon, and
+    // the next one too long. One late frame then moves those after it by a refresh, all evenly.
+    d.flip_rate = divisor > 1 ? static_cast<int>(divisor) - 1 : 0;
+    const int result = wsi_videoout_set_flip_rate ? wsi_videoout_set_flip_rate(d.flip_rate) : -1;
+    d.refreshes.Restart();
+    if (divisor) {
+      REXGPU_INFO(
+          "vblank_follows_display: following the TV, a refresh every {:.3f} ms ({:.3f} Hz), {} for "
+          "each of the game's at {:.2f} Hz; flip rate {} ({})",
+          d.period_ns / 1e6, 1e9 / d.period_ns, divisor, guest_hz, d.flip_rate, result);
+    } else {
+      REXGPU_INFO(
+          "vblank_follows_display: the timer at {:.2f} Hz, the TV's {:.3f} Hz is not a whole "
+          "multiple of it",
+          guest_hz, 1e9 / d.period_ns);
+    }
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= d.log_at) {
+    if (d.log_at != std::chrono::steady_clock::time_point{} && d.shown.total() != 0) {
+      const FramesShown::Counts& c = d.shown.counts();
+      REXGPU_INFO(
+          "[display] 30 s: {} frames on the TV, each for {} refreshes at best: {} for 1, {} for 2, "
+          "{} for 3, {} for 4 or more; {} not seen",
+          d.shown.total(), std::max(d.divisor, 1u), c[1], c[2], c[3], c[4], d.shown.unseen());
+    }
+    d.shown.ClearCounts();
+    d.log_at = now + kLogEvery;
+  }
+}
+
+u32 DisplayVblank::GetDivisor() const {
+  return impl_->divisor;
+}
+
+std::chrono::nanoseconds DisplayVblank::GetPeriod() const {
+  return std::chrono::nanoseconds(impl_->period_ns);
+}
+
+f64 DisplayVblank::GetTimerHz() const {
+  return 0.0;
+}
+
+u64 DisplayVblank::Wait(std::chrono::nanoseconds timeout) {
+  Impl& d = *impl_;
+  if (timeout.count() <= 0) {
+    d.refreshes.Restart();  // the timer ran until now: the refreshes since are not owed
+    d.last_return = 0;
+    return 0;
+  }
+  // The display's own wait has no timeout. It ends at the next refresh, or fails.
+  for (int tries = 0; tries < 3; ++tries) {
+    if (!d.WaitOnce()) {
+      return 0;
+    }
+    const u64 count = d.refreshes.Count(d.last_return, d.period_ns);
+    if (count == 0) {
+      continue;
+    }
+    uint64_t status[16] = {};
+    if (sceVideoOutGetFlipStatus(d.handle, status) == 0) {
+      d.shown.Add(static_cast<i64>(status[kFlipStatusFrame]), count);
+    }
+    return count;
+  }
+  return 0;
+}
+
+}  // namespace rex::gpu
+
 #else  // REX_PLATFORM_WIN32
 
 namespace rex::gpu {

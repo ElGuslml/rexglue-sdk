@@ -34,6 +34,7 @@ class ProviderLayer final : public Layer {
   explicit ProviderLayer(std::shared_ptr<IFileSystemProvider> provider);
 
   [[nodiscard]] bool CanChange() const override { return true; }
+  [[nodiscard]] bool GainsFiles() const override { return true; }
   [[nodiscard]] VolumeStat GetVolume() const override;
   [[nodiscard]] Result<LayerEntry> Stat(std::string_view path) override;
   [[nodiscard]] Result<std::vector<LayerEntry>> List(std::string_view path) override;

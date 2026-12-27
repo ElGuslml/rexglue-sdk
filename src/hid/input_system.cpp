@@ -1264,7 +1264,14 @@ Result<rex::hid::PadState> InputSystem::GetStateForUI(u32 user) {
       for (const detail::DeviceKey& key : state.users[user]) {
         // Not the keyboard and mouse source's pad (the dialog types its keys) nor the idle pad.
         const detail::Device* device = state.FindDeviceLocked(key);
-        if (!device || device->synthetic) {
+#ifdef __PROSPERO__
+        // On the PS5 the keyboard is a guitar (src/ps5/ps5_keyboard.cpp of the title): it moves over the
+        // on-screen keyboard's keys as a controller does.
+        const bool left_out = device && device->synthetic && key.source != state.keyboard_mouse_source;
+#else
+        const bool left_out = device && device->synthetic;
+#endif
+        if (!device || left_out) {
           continue;
         }
         auto read = state.sources[key.source]->GetDeviceState(key.id);

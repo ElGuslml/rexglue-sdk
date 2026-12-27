@@ -21,6 +21,10 @@
 #define REX_PLATFORM_MAC 1
 #elif defined(WIN32) || defined(_WIN32)
 #define REX_PLATFORM_WIN32 1
+#elif defined(__PROSPERO__)
+// PlayStation 5 homebrew through the PS5 payload SDK: a FreeBSD-derived libc, one static title
+// (no shared libraries of our own), 16 KiB pages and direct memory. POSIX where its libc has it.
+#define REX_PLATFORM_PS5 1
 #elif defined(__ANDROID__)
 #define REX_PLATFORM_ANDROID 1
 #define REX_PLATFORM_LINUX 1
@@ -50,6 +54,20 @@
 #ifndef REX_PLATFORM_LINUX
 #define REX_PLATFORM_LINUX 0
 #endif
+#ifndef REX_PLATFORM_PS5
+#define REX_PLATFORM_PS5 0
+#endif
+
+/**
+ * The POSIX sources (*_posix.cpp) serve Linux, macOS and the PS5.
+ */
+#define REX_PLATFORM_POSIX (REX_PLATFORM_LINUX || REX_PLATFORM_MAC || REX_PLATFORM_PS5)
+
+/**
+ * libc++ without floating-point std::from_chars or std::chrono::clock_cast, and with std::jthread
+ * behind -fexperimental-library: Apple's, and the PS5 payload SDK's (LLVM 18).
+ */
+#define REX_LIBCXX_LIMITED (REX_PLATFORM_MAC || REX_PLATFORM_PS5)
 
 #if defined(__GNUC__) && !defined(__clang__)
 #define REX_COMPILER_GNUC 1
@@ -322,7 +340,13 @@
  * extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(__imp__NtClose) {}
  * @endcode
  */
-#if defined(REX_BUILDING_KERNEL)
+#if defined(REX_STATIC_MODULES) && REX_STATIC_MODULES
+// A statically linked title (the PS5) links the SDK's entry points (hooks, export stubs and
+// forwards) into the same image as the title's own code. On the desktop a title definition of the
+// same name wins because the SDK's sit in a shared library; here the SDK's are weak, so it still
+// does (re:Blue's D3D hooks, and recompiled game functions that share a kernel export's name).
+#define REX_DETAIL_ENTRY_EXPORT __attribute__((weak))
+#elif defined(REX_BUILDING_KERNEL)
 #define REX_DETAIL_ENTRY_EXPORT REX_KERNEL_API
 #else
 #define REX_DETAIL_ENTRY_EXPORT

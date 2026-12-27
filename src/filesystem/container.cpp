@@ -1,6 +1,8 @@
 #include "filesystem/container.h"
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <cstring>
 #include <deque>
 #include <format>
@@ -16,6 +18,12 @@
 #include <rex/string/text.h>
 
 #include "container_parse.h"
+#include <rex/platform.h>
+#if !REX_PLATFORM_WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "filesystem/node.h"
 
 namespace rex::filesystem {
@@ -63,7 +71,79 @@ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path& 
 
 }  // namespace
 
+namespace detail {
+
+PackageFile::PackageFile(const std::filesystem::path& path) {
+#if !REX_PLATFORM_WIN32
+  file_ = ::open(path.c_str(), O_RDONLY);
+  struct stat info {};
+  if (file_ >= 0 && ::fstat(file_, &info) == 0) {
+    size_ = static_cast<u64>(info.st_size);
+  }
+#endif
+}
+
+PackageFile::~PackageFile() {
+#if !REX_PLATFORM_WIN32
+  if (file_ >= 0) {
+    ::close(file_);
+  }
+#endif
+}
+
+bool PackageBytes::Copy(u64 offset, void* out, u64 length) const {
+  if (offset > size_ || size_ - offset < length) {
+    return false;
+  }
+  if (file_ < 0) {
+    std::memcpy(out, mapped_.data() + offset, length);
+    return true;
+  }
+#if REX_PLATFORM_WIN32
+  return false;
+#else
+  auto* bytes = static_cast<u8*>(out);
+  while (length) {
+    const ssize_t read = ::pread(file_, bytes, length, static_cast<off_t>(offset));
+    if (read < 0 && errno == EINTR) {
+      continue;
+    }
+    if (read <= 0) {
+      return false;
+    }
+    bytes += read;
+    offset += static_cast<u64>(read);
+    length -= static_cast<u64>(read);
+  }
+  return true;
+#endif
+}
+
+}  // namespace detail
+
+namespace {
+
+/** The package of a file, open to be read: empty when it is none (or where files are mapped). */
+std::shared_ptr<detail::PackageFile> OpenPackageFile(const std::filesystem::path& path) {
+#if REX_PLATFORM_PS5 || defined(REX_READ_PACKAGES)
+  auto file = std::make_shared<detail::PackageFile>(path);
+  std::array<u8, 4> magic;
+  if (file->IsOpen() && file->Bytes().Copy(0, magic.data(), magic.size()) &&
+      IsPackageMagic(magic)) {
+    return file;
+  }
+#else
+  (void)path;
+#endif
+  return nullptr;
+}
+
+}  // namespace
+
 Result<ProviderType> DetectProviderType(const std::filesystem::path& path) {
+  if (OpenPackageFile(path)) {
+    return ProviderType::kSTFS;
+  }
   auto map = memory::MappedMemory::Open(path, memory::MappedMemory::Mode::kRead);
   if (!map) {
     return Err<ProviderType>(BuildError(FileSystemError::kNotFound,
@@ -97,6 +177,23 @@ Result<Container> Container::Open(const std::filesystem::path& path) {
                      std::format("no package found under '{}'", string::PathToUTF8(path))));
     }
     file = *found;
+  }
+  if (auto package = OpenPackageFile(file)) {
+    const detail::PackageBytes bytes = package->Bytes();
+    auto header = std::make_unique<XContentPackageHeader>();
+    if (bytes.Copy(0, header.get(), sizeof(XContentPackageHeader)) &&
+        memory::load<BE<XContentVolumeType>>(&header->metadata.volume_type) ==
+            XContentVolumeType::kSTFS) {
+      Container container;
+      container.path_ = file;
+      container.nodes_.emplace_back().info.attributes = FileAttributes::kDirectory;
+      container.header_ = std::move(header);
+      container.total_size_ = bytes.size();
+      container.type_ = ContainerType::kSTFS;
+      container.package_file_ = std::move(package);
+      REX_TRY_VOID(detail::ParseSTFS(*container.header_, bytes, container.nodes_));
+      return container;
+    }
   }
   auto map = memory::MappedMemory::Open(file, memory::MappedMemory::Mode::kRead);
   if (!map) {
@@ -244,13 +341,13 @@ Result<size_t> Container::Read(const ContainerNode& node, u64 offset, std::span<
     }
     const u64 skip = offset > source ? offset - source : 0;
     const u64 length = std::min(extent.length - skip, remaining);
-    const std::span<const u8> file = BytesOf(*files_[extent.file]);
     const u64 start = extent.offset + skip;
-    if (!detail::IsInBounds(file, start, length)) {
+    const detail::PackageBytes file =
+        package_file_ ? package_file_->Bytes() : detail::PackageBytes(BytesOf(*files_[extent.file]));
+    if (!file.Copy(start, buffer.data() + copied, length)) {
       REXFS_WARN("container read of '{}' stops at the end of the data file", node.info.name);
       break;
     }
-    std::memcpy(buffer.data() + copied, file.data() + start, length);
     copied += length;
     remaining -= length;
     source += extent.length;
@@ -259,7 +356,8 @@ Result<size_t> Container::Read(const ContainerNode& node, u64 offset, std::span<
 }
 
 std::span<const u8> Container::View(const ContainerNode& node) const {
-  if (node.extents.size() != 1 || node.extents.front().length < node.info.size) {
+  if (package_file_ || node.extents.size() != 1 ||
+      node.extents.front().length < node.info.size) {
     return {};
   }
   const ContainerExtent& extent = node.extents.front();
@@ -357,6 +455,12 @@ Result<XContentPackageHeader> ReadSTFSHeader(std::span<const u8> bytes) {
 }
 
 Result<XContentPackageHeader> ReadSTFSHeader(const std::filesystem::path& path) {
+  if (const auto package = OpenPackageFile(path)) {
+    auto header = std::make_unique<XContentPackageHeader>();
+    if (package->Bytes().Copy(0, header.get(), sizeof(XContentPackageHeader))) {
+      return *header;
+    }
+  }
   auto map = memory::MappedMemory::Open(path, memory::MappedMemory::Mode::kRead);
   if (!map) {
     return Err<XContentPackageHeader>(BuildError(

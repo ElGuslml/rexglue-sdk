@@ -38,6 +38,11 @@ constexpr bool kChecks = true;
 #endif
 
 constexpr size_t kHeaderSize = 16;
+// The compiler takes every plain operator new for aligned this much: 16 on most systems, 32 on the
+// PS5, where it then clears new objects with aligned 32-byte stores.
+constexpr size_t kMinAlign = __STDCPP_DEFAULT_NEW_ALIGNMENT__ > kHeaderSize
+                                 ? size_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__}
+                                 : kHeaderSize;
 constexpr size_t kTagCount = kMaxTags;
 constexpr u32 kLiveMagic = 0xA110C8ED;
 constexpr u32 kFreedMagic = 0xDEADF00D;
@@ -264,7 +269,7 @@ void* AllocBlock(size_t size, size_t align, detail::AllocType type) noexcept {
   if (align != 0 && !std::has_single_bit(align)) {
     return nullptr;
   }
-  const size_t effective = align > kHeaderSize ? align : kHeaderSize;
+  const size_t effective = align > kMinAlign ? align : kMinAlign;
   if (size > kSizeMask || size > SIZE_MAX - effective - kHeaderSize) {
     return nullptr;
   }

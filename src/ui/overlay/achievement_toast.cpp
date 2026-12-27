@@ -95,7 +95,12 @@ bool AchievementToastDialog::Draw(ImGuiIO& io) {
   const f32 text_width = width - text_x - p.Px(kPad);
 
   // The gamerscore pill, on the header's line.
+#ifdef __PROSPERO__
+  // A PS5 has no gamerscore: a trophy's grade, from the score.
+  const std::string score = info.gamerscore >= 50 ? "GOLD" : info.gamerscore >= 25 ? "SILVER" : "BRONZE";
+#else
   const std::string score = std::to_string(info.gamerscore) + "G";
+#endif
   const f32 pill_height = p.Px(18.0f);
   const f32 pill_width = p.Measure(DialogFont::kCondensedBold, kPillEm, score) + p.Px(16.0f);
   const f32 header_width = text_width - pill_width - p.Px(8.0f);

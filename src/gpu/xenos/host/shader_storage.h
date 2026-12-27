@@ -11,6 +11,7 @@
 #pragma once
 
 #include <condition_variable>
+#include <array>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -42,10 +43,15 @@ struct ShaderStorage {
   std::filesystem::path pipeline_file_path;
   bool pipeline_file_flush_needed = false;
 
+  /** Vulkan only: the render target cache's own pipelines, by key (kind, key, key, checksum). */
+  using RenderTargetPipeline = std::array<u32, 4>;
+  std::fstream render_target_pipeline_file;
+
   std::mutex write_request_lock;              /**< Guards the queues and flags below. */
   std::condition_variable write_request_cond; /**< Signaled when the queues or flags change. */
   std::deque<const ShaderType*> write_shader_queue;
   std::deque<PipelineType> write_pipeline_queue;
+  std::deque<RenderTargetPipeline> write_render_target_pipeline_queue;
   bool write_flush_shaders = false;
   bool write_flush_pipelines = false;
   bool write_thread_shutdown = false;
@@ -64,6 +70,10 @@ struct ShaderStorage {
     }
     write_shader_queue.clear();
     write_pipeline_queue.clear();
+    write_render_target_pipeline_queue.clear();
+    if (render_target_pipeline_file.is_open()) {
+      render_target_pipeline_file.close();
+    }
 
     if (pipeline_file.is_open()) {
       pipeline_file.close();

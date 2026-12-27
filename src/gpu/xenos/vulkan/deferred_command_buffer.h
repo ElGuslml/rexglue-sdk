@@ -268,6 +268,14 @@ class DeferredCommandBuffer {
   void CmdVkBeginRendering(const VkRenderingInfo* rendering_info);
   void CmdVkEndRendering() { WriteCommand(Command::kVkEndRendering, 0); }
 
+  void CmdVkWriteTimestamp(VkPipelineStageFlagBits stage, VkQueryPool query_pool, u32 query) {
+    auto& args = *reinterpret_cast<ArgsVkWriteTimestamp*>(
+        WriteCommand(Command::kVkWriteTimestamp, sizeof(ArgsVkWriteTimestamp)));
+    args.stage = stage;
+    args.query_pool = query_pool;
+    args.query = query;
+  }
+
   void CmdVkResetQueryPool(VkQueryPool query_pool, u32 first_query, u32 query_count) {
     auto& args = *reinterpret_cast<ArgsVkResetQueryPool*>(
         WriteCommand(Command::kVkResetQueryPool, sizeof(ArgsVkResetQueryPool)));
@@ -376,6 +384,7 @@ class DeferredCommandBuffer {
     kVkPipelineBarrier,
     kVkPushConstants,
     kVkResetQueryPool,
+    kVkWriteTimestamp,
     kVkSetBlendConstants,
     kVkSetDepthBias,
     kVkSetScissor,
@@ -512,6 +521,12 @@ class DeferredCommandBuffer {
   };
 
   struct ArgsVkEndQuery {
+    VkQueryPool query_pool;
+    u32 query;
+  };
+
+  struct ArgsVkWriteTimestamp {
+    VkPipelineStageFlagBits stage;
     VkQueryPool query_pool;
     u32 query;
   };

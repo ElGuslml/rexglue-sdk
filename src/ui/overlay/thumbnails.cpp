@@ -97,7 +97,11 @@ void Thumbnails::Work() {
 Thumbnails::Decoded Thumbnails::Read(const std::string& path) {
   Decoded out;
   out.path = path;
+#ifdef _WIN32
   std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+#else
+  std::ifstream file(std::filesystem::path(path), std::ios::binary);  // UTF-8 already
+#endif
   const std::vector<u8> bytes((std::istreambuf_iterator<char>(file)),
                               std::istreambuf_iterator<char>());
   int width = 0;

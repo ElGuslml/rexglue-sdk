@@ -44,6 +44,7 @@
 #include <rex/string/text.h>
 
 #include "hid/input_internal.h"
+#include "hid/sdl3/event_inbox.h"
 #include "hid/sdl3/gameinput_instruments.h"
 #include "hid/sdl3/input_timing.h"
 
@@ -977,8 +978,7 @@ struct SDL3InputDriver::State {
   std::atomic<bool> running{false};
   std::atomic<size_t> unflushed{0};
 
-  std::mutex event_mutex;
-  std::vector<SDL_Event> pending;
+  EventInbox<SDL_Event> inbox;
 
   std::mutex mutex;
   std::vector<Controller> controllers;
@@ -1066,20 +1066,12 @@ void SDL3InputDriver::State::HandleEvent(const SDL_Event& event) {
     SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1);
     unflushed = 0;
   }
-  if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) {
-    ++revision;
-  }
-  std::lock_guard<std::mutex> guard(event_mutex);
-  pending.push_back(event);
+  inbox.Post(event, event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED, revision);
 }
 
 std::unique_lock<std::mutex> SDL3InputDriver::State::DrainAndLock() {
-  std::vector<SDL_Event> events;
-  {
-    std::lock_guard<std::mutex> guard(event_mutex);
-    events.swap(pending);
-  }
   std::unique_lock<std::mutex> guard(mutex);
+  const std::vector<SDL_Event> events = inbox.Take(guard);
   if (remap_changed.exchange(false)) {
     for (Controller& controller : controllers) {
       ResolveRemapLocked(controller);
@@ -1754,6 +1746,12 @@ void SDL3InputDriver::State::Pump() const {
   if (!running || !events_up) {
     return;
   }
+  // The poll thread reads the controllers a thousand times a second and the UI thread's own loop pumps the rest: nothing
+  // to ask for. The question made the title's main thread wait for the UI thread several times a frame: on the PS5 about
+  // 11 of 16 ms in a song at 120 Hz, so the game updated 62 times a second (2026-12-25).
+  if (poll_running.load(std::memory_order_relaxed)) {
+    return;
+  }
   std::ignore = context->RunOnUIThread([] { SDL_PumpEvents(); });
 }
 
@@ -1890,7 +1888,6 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
           return;
         }
         state->events_up = true;
-        state->pending.reserve(64);
         SDL_AddEventWatch(&State::EventWatch, state.get());
 
         StartGameInput(use_gameinput);
@@ -1909,8 +1906,13 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
           const std::string file_name = rex::string::PathToUTF8(path);
           std::error_code exists_ec;
           if (!std::filesystem::exists(path, exists_ec)) {
+#if REX_PLATFORM_PS5
+            // The DualSense is built into SDL's mappings; an extra file is optional on the console.
+            REXHID_DEBUG("SDL GameControllerDB: no file '{}'.", path.string());
+#else
             REXHID_WARN("SDL GameControllerDB: file '{}' does not exist{}.", file_name,
                         exists_ec ? ", " + exists_ec.message() : std::string());
+#endif
           } else {
             const int count = SDL_AddGamepadMappingsFromFile(file_name.c_str());
             if (count < 0) {

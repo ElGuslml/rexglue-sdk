@@ -30,6 +30,10 @@ class MappedMemory;
 
 namespace rex::filesystem {
 
+namespace detail {
+class PackageFile;
+}
+
 /**
  * Reads the package header from the first bytes of a package.
  *
@@ -92,6 +96,8 @@ class Container final : public IContainerImage, public MoveOnly {
   std::filesystem::path path_;
   std::unique_ptr<XContentPackageHeader> header_;
   std::vector<std::unique_ptr<memory::MappedMemory>> files_;
+  /** The package read in place of a mapped files_ (detail::PackageBytes): no View then. */
+  std::shared_ptr<detail::PackageFile> package_file_;
   std::vector<ContainerNode> nodes_;
   u64 total_size_ = 0;
 };

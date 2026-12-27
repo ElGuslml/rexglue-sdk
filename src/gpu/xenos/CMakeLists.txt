@@ -197,6 +197,9 @@ target_link_libraries(
           rex-vma
           rex-vulkan-headers
 )
+if (PS5)
+  target_link_libraries(rexgpu-xenos-vulkan PRIVATE SDL3::SDL3)
+endif ()
 
 if (REXGLUE_GPU_D3D12)
   rexgpu_xenos_library(

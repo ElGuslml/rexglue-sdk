@@ -249,7 +249,11 @@ class InvitePrompt::Card final : public DialogBase {
       // "Hold [START] to join": the key's pill fills as it is held.
       p.Text(DialogFont::kRegular, kHintEm, ImVec2(tx, text_y), style.muted, texts_.hold);
       const f32 key_x = tx + p.Measure(DialogFont::kRegular, kHintEm, texts_.hold) + p.Px(6.0f);
+#ifdef __PROSPERO__
+      constexpr const char* kKey = "OPTIONS";
+#else
       constexpr const char* kKey = "START";
+#endif
       const f32 key_width =
           p.Measure(DialogFont::kCondensedBold, kKeyEm, kKey, 0.08f) + p.Px(18.0f);
       const ImVec2 key_min(key_x, ty + (hint_height - key_height) * 0.5f);

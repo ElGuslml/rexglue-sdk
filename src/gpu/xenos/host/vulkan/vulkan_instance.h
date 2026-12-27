@@ -110,6 +110,9 @@ class VulkanInstance : public rex::NonCopyable {
    */
   struct Extensions {
     bool ext_KHR_surface = false;
+#if REX_PLATFORM_PS5
+    bool ext_KHR_display = false; /**< SDL's display-plane surface. */
+#endif
 #ifdef VK_USE_PLATFORM_XCB_KHR
     bool ext_KHR_xcb_surface = false;
 #endif

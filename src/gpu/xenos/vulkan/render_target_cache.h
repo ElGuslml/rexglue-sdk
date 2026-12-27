@@ -17,6 +17,7 @@
 #include <xxhash.h>
 
 #include <array>
+#include <span>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -86,6 +87,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    */
   bool Initialize(u32 shared_memory_binding_count);
   void Shutdown(bool from_destructor = false);
+  /**
+   * Creates the transfer and dump pipelines whose keys were stored in earlier runs, so that none is
+   * compiled in the middle of a frame.
+   */
+  void CreateStoredPipelines(std::span<const std::array<u32, 3>> keys);
   void ClearCache() override;
 
   void CompletedSubmissionUpdated();
@@ -770,6 +776,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @param key Selects the render pass and the transfer shader.
    * @return Pointer to the pipelines, or null if failed to create a pipeline.
    */
+  enum StoredPipelineKind : u32 { kStoredTransferPipeline, kStoredDumpPipeline };
+  bool creating_stored_pipelines_ = false;
+
   VkPipeline const* GetTransferPipelines(TransferPipelineKey key);
 
   /**

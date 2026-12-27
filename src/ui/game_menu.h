@@ -153,6 +153,8 @@ class GameMenu {
   f32 HoldProgress(f32& hold_seconds, u16& button, bool& hint) const;
   /** The card's word (GameMenuConfig::card_label), empty for the default. */
   std::string CardLabel() const;
+  /** The card's rows (GameMenuConfig::card_rows). */
+  std::vector<std::pair<std::string, std::string>> CardRows() const;
   /** Whether it is the small one (GameMenuConfig::card_small). */
   bool CardSmall() const;
 

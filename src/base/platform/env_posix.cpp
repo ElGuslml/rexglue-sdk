@@ -1,7 +1,7 @@
 #include <rex/platform.h>
 #include <rex/platform/process.h>
 
-static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
+static_assert(REX_PLATFORM_POSIX, "This file is POSIX-only");
 
 #include <cstdlib>
 #include <string>
@@ -34,6 +34,11 @@ bool UnsetEnvironmentValue(std::string_view name) {
   std::string c_name(name);
   return ::unsetenv(c_name.c_str()) == 0;
 }
+
+#if REX_PLATFORM_PS5
+// FreeBSD's libc defines environ but its unistd.h declares it only for some feature levels.
+extern "C" char** environ;
+#endif
 
 std::vector<std::pair<std::string, std::string>> EnumerateEnvironment() {
   std::vector<std::pair<std::string, std::string>> out;

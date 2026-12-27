@@ -44,6 +44,13 @@ class Layer : public NonCopyable {
   /** True when files may appear or vanish while mounted. */
   [[nodiscard]] virtual bool CanChange() const { return false; }
 
+  /**
+   * True when a file that appears while mounted is looked for in this layer wherever it lies among
+   * the others, also in a folder it did not have before. For a layer that answers Stat from memory:
+   * every open of a file that is nowhere asks it.
+   */
+  [[nodiscard]] virtual bool GainsFiles() const { return false; }
+
   [[nodiscard]] virtual VolumeStat GetVolume() const = 0;
 
   /** Matches the last component ignoring case. kNotFound when missing. */

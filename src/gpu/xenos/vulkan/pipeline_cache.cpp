@@ -16,6 +16,7 @@
 #endif
 #include <xxhash.h>
 #include <array>
+#include <chrono>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +30,7 @@
 
 #include <format>
 
+#include <rex/ps5_profile.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
@@ -194,6 +196,7 @@ bool VulkanPipelineCache::Initialize() {
 void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root,
                                                   u32 title_id, bool blocking) {
   ShutdownShaderStorage();
+  const auto load_start = std::chrono::steady_clock::now();
   {
     std::lock_guard<std::mutex> lock(creation_request_lock_);
     startup_loading_ = false;
@@ -497,6 +500,16 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                 sizeof(pipeline_storage_file_header));
   }
 
+  OpenRenderTargetPipelineStorage(
+      shader_storage_shareable_root /
+      std::format("{:08X}.{}.vk.rtp", title_id, edram_fragment_shader_interlock ? "fsi" : "fbo"));
+
+  REXGPU_INFO("[shader storage] {} stored pipelines, {} compiled in {} ms, before the title draws",
+              pipeline_stored_descriptions.size(), pipelines_.size(),
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - load_start)
+                  .count());
+
   storage_.cache_root = cache_root;
   storage_.title_id = title_id;
 
@@ -510,6 +523,66 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
 
 void VulkanPipelineCache::ShutdownShaderStorage() {
   storage_.Shutdown();
+}
+
+namespace {
+constexpr std::array<u32, 3> kRenderTargetPipelineHeader = {0x50545258 /* 'XRTP' */, 1, 0};
+
+std::array<u32, 4> WithChecksum(const std::array<u32, 3>& record) {
+  return {record[0], record[1], record[2],
+          static_cast<u32>(XXH3_64bits(record.data(), sizeof(record)))};
+}
+}  // namespace
+
+void VulkanPipelineCache::OpenRenderTargetPipelineStorage(const std::filesystem::path& path) {
+  stored_render_target_pipelines_.clear();
+  if (!platform::OpenStorageFile(storage_.render_target_pipeline_file, path)) {
+    REXGPU_WARN("[shader storage] {} cannot be opened: render target pipelines are not kept",
+                rex::string::PathToUTF8(path));
+    return;
+  }
+  std::fstream& file = storage_.render_target_pipeline_file;
+  std::array<u32, 4> record;
+  u64 valid_bytes = 0;
+  if (platform::ReadStorageFile(file, record.data(), sizeof(record)) == sizeof(record) &&
+      record == WithChecksum(kRenderTargetPipelineHeader)) {
+    valid_bytes = sizeof(record);
+    while (platform::ReadStorageFile(file, record.data(), sizeof(record)) == sizeof(record)) {
+      const std::array<u32, 3> key = {record[0], record[1], record[2]};
+      if (record != WithChecksum(key)) {
+        break;
+      }
+      stored_render_target_pipelines_.push_back(key);
+      valid_bytes += sizeof(record);
+    }
+  }
+  platform::ResetStorageFile(file, path, valid_bytes);
+  if (!valid_bytes) {
+    record = WithChecksum(kRenderTargetPipelineHeader);
+    platform::AppendStorageFile(file, record.data(), sizeof(record));
+    file.flush();
+  }
+}
+
+std::vector<std::array<u32, 3>> VulkanPipelineCache::TakeStoredRenderTargetPipelines() {
+  return std::exchange(stored_render_target_pipelines_, {});
+}
+
+void VulkanPipelineCache::StoreRenderTargetPipeline(u32 kind, u32 key_1, u32 key_2) {
+  if (!storage_.write_thread || !storage_.render_target_pipeline_file.is_open()) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(storage_.write_request_lock);
+    storage_.write_render_target_pipeline_queue.push_back(WithChecksum({kind, key_1, key_2}));
+  }
+  storage_.write_request_cond.notify_all();
+}
+
+bool VulkanPipelineCache::IsAsyncWithoutWait() const {
+  return !creation_threads_.empty() &&
+         command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
+         command_processor_.GetVulkanSettings().async_no_wait.Get();
 }
 
 void VulkanPipelineCache::EndSubmission() {
@@ -534,7 +607,7 @@ void VulkanPipelineCache::EndSubmission() {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       startup_loading = startup_loading_;
     }
-    if (startup_loading) {
+    if (startup_loading || IsAsyncWithoutWait()) {
       creation_request_cond_.notify_one();
     } else {
       CreateQueuedPipelinesOnProcessorThread();
@@ -867,6 +940,12 @@ bool VulkanPipelineCache::ConfigurePipeline(
   bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
                    !creation_threads_.empty() && pixel_shader &&
                    placeholder_pixel_shader_ != VK_NULL_HANDLE;
+  const bool no_wait = use_async && IsAsyncWithoutWait();
+  if (no_wait) {
+    // Without a depth test it is likely a full screen or a texture's pass, drawn once or seen by the
+    // whole picture when missing.
+    use_async = normalized_depth_control.z_enable != 0;
+  }
   u8 async_priority = pipeline_priority::kPriorityLowest;
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
@@ -880,7 +959,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
 
   auto it = pipelines_.find(description);
   if (it != pipelines_.end()) {
+    // Before the pipeline: once it is cleared, the pipeline is there.
+    const bool pending = it->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+    if (found_pipeline == VK_NULL_HANDLE && pending && pipeline_handle_out) {
+      // Compiled in the background: the caller leaves the draw out.
+      pipeline_out = VK_NULL_HANDLE;
+      pipeline_layout_out = nullptr;
+      *pipeline_handle_out = &it->second;
+      return true;
+    }
     if (found_pipeline == VK_NULL_HANDLE) {
       PipelineCreationArguments creation_arguments;
       if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) ||
@@ -909,7 +997,16 @@ bool VulkanPipelineCache::ConfigurePipeline(
   }
 
   bool queued_async_creation = false;
-  if (use_async) {
+  if (use_async && no_wait && pipeline_handle_out) {
+    creation_arguments_real.priority = async_priority;
+    pipeline.second.is_placeholder.store(true, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(creation_request_lock_);
+      creation_queue_.push(creation_arguments_real);
+    }
+    creation_request_cond_.notify_one();
+    queued_async_creation = true;
+  } else if (use_async) {
     creation_arguments_real.priority = async_priority;
     PipelineCreationArguments creation_arguments_placeholder;
     if (TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
@@ -954,12 +1051,15 @@ bool VulkanPipelineCache::ConfigurePipeline(
   if (pipeline_handle_out) {
     *pipeline_handle_out = &pipeline.second;
   }
+  if (queued_async_creation && no_wait) {
+    return true;
+  }
   return pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr;
 }
 
 bool VulkanPipelineCache::IsCreatingPipelines() const {
   std::lock_guard<std::mutex> lock(creation_request_lock_);
-  if (creation_threads_.empty()) {
+  if (creation_threads_.empty() || IsAsyncWithoutWait()) {
     return startup_loading_;
   }
   return startup_loading_ || !creation_queue_.empty() || creation_threads_busy_ != 0;
@@ -977,10 +1077,12 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
     return;
   }
   const auto* pipeline = reinterpret_cast<const Pipeline*>(handle);
+  // First: a creation thread clears it after it stored the pipeline and the layout.
+  const bool is_placeholder = pipeline->is_placeholder.load(std::memory_order_acquire);
   pipeline_out = pipeline->pipeline.load(std::memory_order_acquire);
   pipeline_layout_out = pipeline->pipeline_layout.load(std::memory_order_acquire);
   if (is_placeholder_out) {
-    *is_placeholder_out = pipeline->is_placeholder.load(std::memory_order_acquire);
+    *is_placeholder_out = is_placeholder;
   }
 }
 
@@ -3091,6 +3193,8 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
   VkPipeline pipeline;
+  REX_PS5_PROFILE(kPipeline);
+  REX_PS5_PROFILE_NEW_PIPELINE();
   VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
                                                          &pipeline_create_info, nullptr, &pipeline);
   if (create_result != VK_SUCCESS) {
@@ -3260,6 +3364,7 @@ void VulkanPipelineCache::StorageWriteThread() {
     const Shader* shader = nullptr;
     PipelineStoredDescription pipeline_description;
     bool write_pipeline = false;
+    std::deque<std::array<u32, 4>> render_target_pipelines;
     {
       std::unique_lock<std::mutex> lock(storage_.write_request_lock);
       if (storage_.write_thread_shutdown) {
@@ -3280,7 +3385,9 @@ void VulkanPipelineCache::StorageWriteThread() {
         storage_.write_flush_pipelines = false;
         flush_pipelines = true;
       }
-      if (!shader && !write_pipeline && !flush_shaders && !flush_pipelines) {
+      render_target_pipelines.swap(storage_.write_render_target_pipeline_queue);
+      if (!shader && !write_pipeline && !flush_shaders && !flush_pipelines &&
+          render_target_pipelines.empty()) {
         storage_.write_request_cond.wait(lock);
         continue;
       }
@@ -3306,6 +3413,14 @@ void VulkanPipelineCache::StorageWriteThread() {
       REX_ASSERT(storage_.pipeline_file.is_open());
       platform::AppendStorageFile(storage_.pipeline_file, &pipeline_description,
                                   sizeof(pipeline_description));
+    }
+
+    if (!render_target_pipelines.empty()) {
+      for (const std::array<u32, 4>& record : render_target_pipelines) {
+        platform::AppendStorageFile(storage_.render_target_pipeline_file, record.data(),
+                                    sizeof(record));
+      }
+      storage_.render_target_pipeline_file.flush();
     }
   }
 }

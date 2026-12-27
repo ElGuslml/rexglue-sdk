@@ -22,6 +22,10 @@
 
 #include <format>
 
+#include <rex/frame_parts.h>
+#include <rex/frame_trace.h>
+#include <rex/translate_trace.h>
+#include <rex/ps5_profile.h>
 #include <rex/bit.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
@@ -303,6 +307,10 @@ void CommandProcessor::WorkerThreadMain() {
     u32 write_ptr_index = write_ptr_index_.load();
     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
       REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
+      REX_PS5_PROFILE(kIdle);
+      const rex::frame_parts::TranslateWaitScope frame_wait;
+      const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
+      const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kIdle);
       PrepareForWait();
       do {
         const int wait_time_ms = 5;
@@ -674,6 +682,7 @@ void CommandProcessor::ReturnFromWait(bool /*is_memory*/, u32 /*address*/, u32 /
 
 u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
   REX_PROFILE_SCOPE("gpu");
+  OnGuestSync();
 
   u8* primary_buffer =
       GetPhysicalForWrite(physical_memory_, primary_buffer_ptr_, primary_buffer_size_);
@@ -1018,6 +1027,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
                                                     [[maybe_unused]] u32 packet,
                                                     [[maybe_unused]] u32 count) {
   REX_PROFILE_SCOPE("gpu");
+  OnGuestSync();
 
   u32 cpu_mask = reader->ReadAndSwap<u32>();
   for (int n = 0; n < 6; n++) {
@@ -1033,6 +1043,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
                                                   [[maybe_unused]] u32 packet, u32 count) {
   REX_PROFILE_SCOPE("gpu");
+  OnGuestSync();
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   {
@@ -1080,6 +1091,7 @@ bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* re
 bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reader,
                                                        [[maybe_unused]] u32 packet,
                                                        [[maybe_unused]] u32 count) {
+  REX_PS5_PROFILE(kRegWait);
   REX_PROFILE_SCOPE("gpu");
 
   u32 wait_info = reader->ReadAndSwap<u32>();
@@ -1153,7 +1165,12 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     }
     if (!matched) {
       PrepareForWait(is_memory, poll_reg_addr, attempts);
-      back_off();
+      {
+        const rex::frame_parts::TranslateWaitScope frame_wait;
+        const rex::translate_trace::StepScope trace_step(rex::translate_trace::kWait);
+        const rex::frame_trace::WaitScope trace_wait(rex::frame_trace::kRegister);
+        back_off();
+      }
       if (wait >= 0x100) {
         rex::platform::SyncMemory();
       }
@@ -1163,6 +1180,11 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
       }
     }
   } while (!matched);
+
+  // The coherency status is the renderer's own: it says nothing about the guest.
+  if (is_memory || poll_reg_addr != std::to_underlying(xenos::Register::COHER_STATUS_HOST)) {
+    OnGuestSync();
+  }
 
   return true;
 }
