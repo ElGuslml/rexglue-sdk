@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -184,6 +185,7 @@ void VulkanSharedMemory::CompletedSubmissionUpdated() {
 
 void VulkanSharedMemory::EndSubmission() {
   upload_buffer_pool_->FlushWrites();
+  ResetUsedPages();
 }
 
 void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
@@ -256,6 +258,17 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   if (upload_page_ranges.empty()) {
     return true;
   }
+  // Pages nothing in this submission has used yet are copied before all of it (the upload command
+  // buffer), not in the middle of a render pass, which a tile-based GPU pays for with a store and a
+  // load of the whole render target. On by default on macOS only, where it was tested;
+  // REX_HOIST_UPLOADS=1 or 0 turns it on or off.
+  static const bool hoist_enabled = [] {
+    const char* value = std::getenv("REX_HOIST_UPLOADS");
+    return value ? value[0] != '0' : bool(REX_PLATFORM_MAC);
+  }();
+  const bool hoist = hoist_enabled && !AnyPageUsed(upload_page_ranges);
+  VkMemoryBarrier hoist_barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, 0, 0};
+  if (!hoist) {
   // The ranges are sorted, so front and back bound the barrier.
   Use(Usage::kTransferDestination,
       std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
@@ -263,7 +276,17 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
                       upload_page_ranges.front().first)
                          << GetPageSizeLog2()));
   command_processor_.SubmitBarriers(true);
-  DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+  }
+  DeferredCommandBuffer& command_buffer = hoist ? command_processor_.GetUploadCommandBuffer()
+                                                : command_processor_.GetDeferredCommandBuffer();
+  if (hoist) {
+    // After what earlier submissions did with these pages.
+    hoist_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    hoist_barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    command_buffer.CmdVkPipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &hoist_barrier, 0, nullptr,
+                                        0, nullptr);
+  }
   u64 submission_current = command_processor_.GetCurrentSubmission();
   bool successful = true;
   upload_regions_.clear();
@@ -319,6 +342,13 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
                                    static_cast<u32>(upload_regions_.size()),
                                    upload_regions_.data());
     upload_regions_.clear();
+  }
+  if (hoist) {
+    hoist_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    hoist_barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    command_buffer.CmdVkPipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &hoist_barrier, 0,
+                                        nullptr, 0, nullptr);
   }
   return successful;
 }
