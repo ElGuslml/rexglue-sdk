@@ -9,6 +9,8 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
+#include <bit>
 #include <climits>
 #include <cmath>
 #include <memory>
@@ -24,6 +26,30 @@
 #include <rex/bit.h>
 
 namespace rex::gpu {
+
+std::optional<u32> SPIRVShaderTranslator::GetLastVertexWord(
+    const ParsedVertexFetchInstruction& instr) const {
+  std::optional<u32> last_word;
+  for (const Shader::VertexBinding& binding : GetCurrentShader().GetVertexBindings()) {
+    if (binding.fetch_constant != instr.operands[1].storage_index) {
+      continue;
+    }
+    for (const Shader::VertexBinding::Attribute& attribute : binding.attributes) {
+      const ParsedVertexFetchInstruction& fetch = attribute.fetch_instr;
+      const u32 needed_words = xenos::GetVertexFormatNeededWords(
+          fetch.attributes.data_format, fetch.result.GetUsedResultComponents());
+      if (!needed_words) {
+        continue;
+      }
+      const i32 word = fetch.attributes.offset + static_cast<i32>(std::bit_width(needed_words)) - 1;
+      if (fetch.attributes.offset < 0 || word >= static_cast<i32>(binding.stride_words)) {
+        return std::nullopt;
+      }
+      last_word = std::max(last_word.value_or(0), static_cast<u32>(word));
+    }
+  }
+  return last_word;
+}
 
 void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
@@ -60,6 +86,29 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
       builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[0],
                             builder_->makeUintConstant(2)));
 
+  spv::Id buffer_size = builder_->createBinOp(
+      spv::OpBitwiseAnd, type_uint,
+      builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[1],
+                            builder_->makeUintConstant(2)),
+      builder_->makeUintConstant((UINT32_C(1) << 24) - 1));
+  const auto is_in_buffer = [&](spv::Id word_address) {
+    return builder_->createBinOp(
+        spv::OpULessThan, type_bool,
+        builder_->createUnaryOp(
+            spv::OpBitcast, type_uint,
+            builder_->createBinOp(spv::OpISub, type_int, word_address, buffer_base)),
+        buffer_size);
+  };
+  const auto word_of = [&](spv::Id vertex_address, u32 word) {
+    return word ? builder_->createBinOp(spv::OpIAdd, type_int, vertex_address,
+                                        builder_->makeIntConstant(static_cast<int>(word)))
+                : vertex_address;
+  };
+  const std::optional<u32> last_vertex_word =
+      is_fast_vertex_shader_ ? GetLastVertexWord(instr) : std::nullopt;
+  // The address of a vertex outside the buffer is replaced once, by its vfetch_full.
+  const bool is_address_checked = last_vertex_word && shared_memory_zeros_;
+
   spv::Id address;
   if (instr.is_mini_fetch) {
     address = builder_->createLoad(var_main_vfetch_address_, spv::NoPrecision);
@@ -82,6 +131,11 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
       }
       address = builder_->createBinOp(spv::OpIAdd, type_int, address, index);
     }
+    if (is_address_checked) {
+      address = builder_->createTriOp(
+          spv::OpSelect, type_int, is_in_buffer(word_of(address, *last_vertex_word)), address,
+          builder_->makeIntConstant(static_cast<int>(shared_memory_zeros_)));
+    }
     builder_->createStore(address, var_main_vfetch_address_);
   }
 
@@ -90,13 +144,9 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     return;
   }
 
-  spv::Id buffer_size = builder_->createBinOp(
-      spv::OpBitwiseAnd, type_uint,
-      builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[1],
-                            builder_->makeUintConstant(2)),
-      builder_->makeUintConstant((UINT32_C(1) << 24) - 1));
   unsigned int word_composite_indices[4] = {};
   spv::Id word_composite_constituents[4];
+  spv::Id last_word_address = spv::NoResult;
   u32 word_count = 0;
   u32 words_remaining = needed_words;
   u32 word_index;
@@ -110,14 +160,12 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     }
     word_composite_indices[word_index] = word_count;
     spv::Id word = LoadUint32FromSharedMemory(word_address);
-    spv::Id word_in_buffer = builder_->createBinOp(
-        spv::OpULessThan, type_bool,
-        builder_->createUnaryOp(
-            spv::OpBitcast, type_uint,
-            builder_->createBinOp(spv::OpISub, type_int, word_address, buffer_base)),
-        buffer_size);
-    word_composite_constituents[word_count++] =
-        builder_->createTriOp(spv::OpSelect, type_uint, word_in_buffer, word, const_uint_0_);
+    if (!is_fast_vertex_shader_) {
+      word = builder_->createTriOp(spv::OpSelect, type_uint, is_in_buffer(word_address), word,
+                                   const_uint_0_);
+    }
+    word_composite_constituents[word_count++] = word;
+    last_word_address = word_address;
   }
   spv::Id words;
   if (word_count > 1) {
@@ -130,9 +178,41 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     words = word_composite_constituents[0];
   }
 
-  words = EndianSwap32Uint(
-      words, builder_->createBinOp(spv::OpBitwiseAnd, type_uint, fetch_constant_words[1],
-                                   builder_->makeUintConstant(0b11)));
+  spv::Id endian;
+  if (is_fast_vertex_shader_) {
+    if (!is_address_checked) {
+      // The whole vertex, or fetch, is outside the buffer if its last word is.
+      const spv::Id words_type = type_uint_vectors[word_count - 1];
+      spv::Id condition =
+          is_in_buffer(last_vertex_word ? word_of(address, *last_vertex_word) : last_word_address);
+      spv::Id zero = const_uint_0_;
+      if (word_count > 1) {
+        condition =
+            builder_->smearScalar(spv::NoPrecision, condition, type_bool_vectors[word_count - 1]);
+        id_vector_temp_.assign(word_count, const_uint_0_);
+        zero = builder_->makeCompositeConstant(words_type, id_vector_temp_);
+      }
+      words = builder_->createTriOp(spv::OpSelect, words_type, condition, words, zero);
+    }
+    const u32 fetch_constant_index = instr.operands[1].storage_index;
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantVertexFetchEndians));
+    id_vector_temp_.push_back(
+        builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 6)));
+    id_vector_temp_.push_back(
+        builder_->makeIntConstant(static_cast<int>((fetch_constant_index >> 4) & 3)));
+    spv::Id endians = builder_->createLoad(
+        builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                    id_vector_temp_),
+        spv::NoPrecision);
+    endian = builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, endians,
+                                   builder_->makeUintConstant((fetch_constant_index & 15) * 2),
+                                   builder_->makeUintConstant(2));
+  } else {
+    endian = builder_->createBinOp(spv::OpBitwiseAnd, type_uint, fetch_constant_words[1],
+                                   builder_->makeUintConstant(0b11));
+  }
+  words = EndianSwap32Uint(words, endian);
 
   spv::Id result = spv::NoResult;
 
@@ -641,9 +721,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                       id_vector_temp_),
           spv::NoPrecision);
     };
-    // The reciprocal of the size is all that the offsets of normalized 2D coordinates take from it.
+    // The reciprocal of the width and the height is all that the offsets of normalized coordinates
+    // take from them.
     const bool use_size_reciprocal = use_fetch_values &&
-                                     instr.dimension == xenos::FetchOpDimension::k2D &&
+                                     (instr.dimension == xenos::FetchOpDimension::k2D ||
+                                      instr.dimension == xenos::FetchOpDimension::k3DOrStacked) &&
                                      !instr.attributes.unnormalized_coordinates;
 
     u32 size_needed_components = 0b000;
@@ -664,9 +746,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         }
       }
     } else {
-      if (!use_size_reciprocal) {
-        size_needed_components |= offsets_not_zero;
-      }
+      size_needed_components |= use_size_reciprocal ? 0b000 : offsets_not_zero;
       switch (instr.dimension) {
         case xenos::FetchOpDimension::k1D:
           if (instr.attributes.unnormalized_coordinates) {
@@ -703,7 +783,20 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       data_is_3d_needed = true;
     }
     spv::Id data_is_3d = spv::NoResult;
-    if (data_is_3d_needed) {
+    if (data_is_3d_needed && use_fetch_values) {
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextures3D));
+      data_is_3d = builder_->createBinOp(
+          spv::OpINotEqual, type_bool,
+          builder_->createBinOp(
+              spv::OpBitwiseAnd, type_uint,
+              builder_->createLoad(
+                  builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                              id_vector_temp_),
+                  spv::NoPrecision),
+              builder_->makeUintConstant(u32{1} << fetch_constant_index)),
+          const_uint_0_);
+    } else if (data_is_3d_needed) {
       id_vector_temp_.clear();
       id_vector_temp_.push_back(const_int_0_);
       id_vector_temp_.push_back(
@@ -1305,13 +1398,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         // gradients times 2^lod. Not with a register LOD: games set it far past the host's limit of
         // the bias (maxSamplerLodBias, about 16), and the constant's and the instruction's biases
         // reach that limit at most.
-        const bool use_implicit_lod = is_fast_straight_pixel_shader_ && use_computed_lod &&
-                                      instr.dimension == xenos::FetchOpDimension::k2D &&
-                                      !instr.attributes.use_register_lod &&
-                                      !instr.attributes.use_register_gradients;
+        const bool use_implicit_lod =
+            is_fast_pixel_shader_ && is_fast_straight_shader_ && use_computed_lod &&
+            (instr.dimension == xenos::FetchOpDimension::k2D ||
+             instr.dimension == xenos::FetchOpDimension::k3DOrStacked) &&
+            !instr.attributes.use_register_lod && !instr.attributes.use_register_gradients;
 
         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
-        if (use_computed_lod && !use_implicit_lod) {
+        // Stacked textures take their minification in Z from the gradients in any case.
+        if (use_computed_lod &&
+            (!use_implicit_lod || instr.dimension == xenos::FetchOpDimension::k3DOrStacked)) {
           // The LOD is applied as a scale of the gradients, 2^lod, so it is clamped first: a
           // register LOD far outside the mip range (555307D5 sets 150 to read a cube map's smallest
           // mip) makes the scale infinite, and an infinite scale times a zero derivative makes NaN
@@ -1469,6 +1565,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         spv::Id sample_result_unsigned, sample_result_signed;
         if (!use_computed_lod) {
           texture_parameters.lod = lod;
+        } else if (use_implicit_lod) {
+          texture_parameters.bias = lod;
+          // createTextureCall adds the bias to the mask itself.
+          image_operands_mask = spv::ImageOperandsMaskNone;
         }
         if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
           REX_ASSERT(data_is_3d != spv::NoResult);
@@ -1476,7 +1576,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                 *builder_);
           spv::Id sample_result_unsigned_3d, sample_result_signed_3d;
           {
-            if (use_computed_lod) {
+            if (use_computed_lod && !use_implicit_lod) {
               texture_parameters.gradX = gradients_h;
               texture_parameters.gradY = gradients_v;
             }
@@ -1493,7 +1593,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           if_data_is_3d.MakeBeginElse();
           spv::Id sample_result_unsigned_stacked, sample_result_signed_stacked;
           {
-            if (use_computed_lod) {
+            if (use_computed_lod && !use_implicit_lod) {
               uint_vector_temp_.clear();
               uint_vector_temp_.push_back(0);
               uint_vector_temp_.push_back(1);
@@ -1760,11 +1860,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, gradient_length,
                                                    texels_per_unit));
             sample_operands_mask = spv::ImageOperandsLodMask;
-          } else if (use_implicit_lod) {
-            texture_parameters.bias = lod;
-            // createTextureCall adds the bias to the mask itself.
-            sample_operands_mask = spv::ImageOperandsMaskNone;
-          } else if (use_computed_lod) {
+          } else if (use_computed_lod && !use_implicit_lod) {
             texture_parameters.gradX = gradients_h;
             texture_parameters.gradY = gradients_v;
           }

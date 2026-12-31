@@ -172,9 +172,12 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
 
 bool SPIRVShaderTranslator::SystemConstants::SetTextureFetchValues(
     u32 fetch_constant_index, const xenos::TextureFetch& fetch_constant) {
+  const bool is_3d = fetch_constant.dimension == xenos::DataDimension::k3D;
   const f32 values[] = {
-      1.0f / static_cast<f32>(fetch_constant.size_2d.width + 1),
-      1.0f / static_cast<f32>(fetch_constant.size_2d.height + 1),
+      1.0f / static_cast<f32>(
+                 (is_3d ? fetch_constant.size_3d.width : fetch_constant.size_2d.width) + 1),
+      1.0f / static_cast<f32>(
+                 (is_3d ? fetch_constant.size_3d.height : fetch_constant.size_2d.height) + 1),
       static_cast<f32>(fetch_constant.lod_bias) * (1.0f / 32.0f),
       std::ldexp(1.0f, fetch_constant.exp_adjust),
   };
@@ -182,13 +185,26 @@ bool SPIRVShaderTranslator::SystemConstants::SetTextureFetchValues(
   const bool scaled =
       fetch_constant.exp_adjust || texture_integer_scale_bits[fetch_constant_index];
   const u32 results_scaled = scaled ? texture_results_scaled | bit : texture_results_scaled & ~bit;
+  const u32 are_3d = is_3d ? textures_3d | bit : textures_3d & ~bit;
   f32(&current)[4] = texture_fetch_values[fetch_constant_index];
-  if (texture_results_scaled == results_scaled && !std::memcmp(current, values, sizeof(values))) {
+  if (texture_results_scaled == results_scaled && textures_3d == are_3d &&
+      !std::memcmp(current, values, sizeof(values))) {
     return false;
   }
   texture_results_scaled = results_scaled;
+  textures_3d = are_3d;
   std::memcpy(current, values, sizeof(values));
   return true;
+}
+
+bool SPIRVShaderTranslator::SystemConstants::SetVertexFetchEndian(u32 fetch_constant_index,
+                                                                  xenos::Endian endian) {
+  u32& word = vertex_fetch_endians[fetch_constant_index >> 4];
+  const u32 shift = (fetch_constant_index & 15) * 2;
+  const u32 new_word = (word & ~(u32{0b11} << shift)) | (std::to_underlying(endian) << shift);
+  const bool changed = word != new_word;
+  word = new_word;
+  return changed;
 }
 
 void SPIRVShaderTranslator::StartTranslation() {
@@ -198,11 +214,21 @@ void SPIRVShaderTranslator::StartTranslation() {
   is_fast_pixel_shader_ = fast_pixel_shaders_ && !is_depth_only_fragment_shader_ &&
                           IsPixelShader() && !GetCurrentShader().IsDepthWritten() &&
                           !GetCurrentShader().GetMemExportEMWritten();
-  is_fast_straight_pixel_shader_ =
-      is_fast_pixel_shader_ && GetCurrentShader().GetLabelAddresses().empty();
-  if (is_fast_straight_pixel_shader_) {
-    finite_values_.Reset();
+  is_fast_vertex_shader_ =
+      fast_vertex_shaders_ && IsVertexShader() && !GetCurrentShader().GetMemExportEMWritten();
+  is_fast_straight_shader_ = (is_fast_pixel_shader_ || is_fast_vertex_shader_) &&
+                             GetCurrentShader().GetLabelAddresses().empty();
+  if (is_fast_straight_shader_) {
+    finite_values_.Reset(is_fast_pixel_shader_);
+    if (is_fast_pixel_shader_) {
+      exact_results_.Find(GetCurrentShader());
+    }
   }
+  alu_instruction_count_ = 0;
+  // In the whole shader: with a single operation that has to stay apart, Intel's driver fuses none.
+  // The fragment shader interlock path is left out: the depth it computes has to match from one
+  // shader to another.
+  builder_->SetContractionAllowed(is_fast_pixel_shader_ && !edram_fragment_shader_interlock_);
 
   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::CapabilityTessellation
                                                   : spv::CapabilityShader);
@@ -290,7 +316,7 @@ void SPIRVShaderTranslator::StartTranslation() {
   static_assert(offsetof(SystemConstants, texture_integer_scale_bits) % 16 == 0,
                 "std140 requires 16-byte alignment for uint4 arrays");
   spv::Id type_float4_array_32 = spv::NoResult;
-  if (is_fast_pixel_shader_) {
+  if (is_fast_pixel_shader_ || is_fast_vertex_shader_) {
     type_float4_array_32 =
         builder_->makeArrayType(type_float4, builder_->makeUintConstant(32), sizeof(f32) * 4);
     builder_->addDecoration(type_float4_array_32, spv::DecorationArrayStride, sizeof(f32) * 4);
@@ -349,16 +375,19 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_integer_scale_bits", offsetof(SystemConstants, texture_integer_scale_bits),
        type_uint4_array_8},
-      // Declared only with SetDynamicResolutionScale or in fast pixel shaders, so the other shaders
-      // stay as they were.
+      // Declared only with SetDynamicResolutionScale or in fast shaders, so the other shaders stay
+      // as they were.
       {"texture_resolution_scale", offsetof(SystemConstants, texture_resolution_scale),
        type_float4},
       {"pixel_position_scale_reciprocal",
        offsetof(SystemConstants, pixel_position_scale_reciprocal), type_float2},
-      // Declared only in fast pixel shaders.
+      // Declared only in fast shaders.
       {"texture_results_scaled", offsetof(SystemConstants, texture_results_scaled), type_uint},
+      {"textures_3d", offsetof(SystemConstants, textures_3d), type_uint},
       {"texture_fetch_values", offsetof(SystemConstants, texture_fetch_values),
        type_float4_array_32},
+      // Declared only in fast vertex shaders.
+      {"vertex_fetch_endians", offsetof(SystemConstants, vertex_fetch_endians), type_uint4_array_2},
   };
   static_assert(offsetof(SystemConstants, texture_resolution_scale) % (sizeof(f32) * 4) == 0,
                 "std140: a vec4 member is aligned to 16 bytes");
@@ -366,15 +395,21 @@ void SPIRVShaderTranslator::StartTranslation() {
                 "std140: a vec2 member is aligned to 8 bytes");
   static_assert(offsetof(SystemConstants, texture_fetch_values) % (sizeof(f32) * 4) == 0,
                 "std140: a vec4 array is aligned to 16 bytes");
-  static_assert(kSystemConstantTextureFetchValues + 1 ==
+  static_assert(offsetof(SystemConstants, vertex_fetch_endians) % (sizeof(u32) * 4) == 0,
+                "std140: a uvec4 array is aligned to 16 bytes");
+  static_assert(kSystemConstantVertexFetchEndians + 1 ==
                     sizeof(system_constants) / sizeof(system_constants[0]),
-                "the fast pixel shaders' members are the last two");
+                "the fast vertex shaders' member is the last");
+  static_assert(kSystemConstantTextureResultsScaled + 3 == kSystemConstantVertexFetchEndians,
+                "the fast pixel shaders' members are the three before it");
   static_assert(
       kSystemConstantPixelPositionScaleReciprocal + 1 == kSystemConstantTextureResultsScaled,
       "the dynamic resolution scale's members are the two before them");
   const size_t system_constant_count =
-      rex::CountOf(system_constants) -
-      (is_fast_pixel_shader_ ? 0 : (dynamic_resolution_scale_ ? 2 : 4));
+      is_fast_vertex_shader_      ? rex::CountOf(system_constants)
+      : is_fast_pixel_shader_     ? size_t{kSystemConstantVertexFetchEndians}
+      : dynamic_resolution_scale_ ? size_t{kSystemConstantTextureResultsScaled}
+                                  : size_t{kSystemConstantTextureResolutionScale};
   id_vector_temp_.clear();
   id_vector_temp_.reserve(system_constant_count);
   for (size_t i = 0; i < system_constant_count; ++i) {
@@ -3717,6 +3752,33 @@ spv::Id SPIRVShaderTranslator::EndianSwap32Uint(spv::Id value, spv::Id endian) {
   spv::Id is_8in32 = builder_->createBinOp(
       spv::OpIEqual, type_bool, endian,
       builder_->makeUintConstant(static_cast<unsigned int>(xenos::Endian::k8in32)));
+
+  // 8-in-32 by two rotations, which take an Intel UHD Graphics 630 5 operations in place of 8.
+  std::optional<SPIRVBuilder::IfBuilder> if_8in32;
+  spv::Id swapped_8in32 = spv::NoResult;
+  if (is_fast_vertex_shader_) {
+    const auto constant = [&](u32 constant_value) {
+      const spv::Id scalar = builder_->makeUintConstant(constant_value);
+      if (num_components <= 1) {
+        return scalar;
+      }
+      id_vector_temp_.assign(static_cast<size_t>(num_components), scalar);
+      return builder_->makeCompositeConstant(type, id_vector_temp_);
+    };
+    const auto rotate_left = [&](u32 bits) {
+      return builder_->createBinOp(
+          spv::OpBitwiseOr, type,
+          builder_->createBinOp(spv::OpShiftLeftLogical, type, value, constant(bits)),
+          builder_->createBinOp(spv::OpShiftRightLogical, type, value, constant(32 - bits)));
+    };
+    if_8in32.emplace(is_8in32, spv::SelectionControlMaskNone, *builder_);
+    swapped_8in32 = builder_->createBinOp(
+        spv::OpBitwiseOr, type,
+        builder_->createBinOp(spv::OpBitwiseAnd, type, rotate_left(8), const_uint_00ff00ff_typed),
+        builder_->createBinOp(spv::OpBitwiseAnd, type, rotate_left(24), constant(0xFF00FF00)));
+    if_8in32->MakeBeginElse();
+  }
+
   spv::Id is_8in16_or_8in32 =
       builder_->createBinOp(spv::OpLogicalOr, type_bool, is_8in16, is_8in32);
   SPIRVBuilder::IfBuilder if_8in16(is_8in16_or_8in32, spv::SelectionControlMaskNone, *builder_);
@@ -3751,6 +3813,11 @@ spv::Id SPIRVShaderTranslator::EndianSwap32Uint(spv::Id value, spv::Id endian) {
   }
   if_16in32.MakeEndIf();
   value = if_16in32.CreateMergePhi(swapped_16in32, value);
+
+  if (if_8in32) {
+    if_8in32->MakeEndIf();
+    value = if_8in32->CreateMergePhi(swapped_8in32, value);
+  }
 
   return value;
 }

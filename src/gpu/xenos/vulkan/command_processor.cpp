@@ -3739,12 +3739,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                              shader_32bit_index_dma, 0, viewport_info, used_texture_mask,
                              normalized_depth_control, normalized_color_mask);
 
+  const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
+  UpdateVertexFetchEndians(constant_map_vertex);
+
   // Uniform buffers and descriptor sets update after binding the pipeline with the new layout.
   if (!UpdateBindings(vertex_shader, pixel_shader)) {
     return draw_fail("update_bindings");
   }
 
-  const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
   for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {
     u32 vfetch_bits_remaining = constant_map_vertex.vertex_fetch_bitmap[i];
     u32 j;
@@ -5532,6 +5534,25 @@ void VulkanCommandProcessor::UpdateDynamicState(
       dynamic_stencil_reference_front_update_needed_ = false;
       dynamic_stencil_reference_back_update_needed_ = false;
     }
+  }
+}
+
+void VulkanCommandProcessor::UpdateVertexFetchEndians(
+    const Shader::ConstantRegisterMap& vertex_constants) {
+  const xenos::RegisterFile& regs = *register_file_;
+  bool dirty = false;
+  for (u32 i = 0; i < rex::CountOf(vertex_constants.vertex_fetch_bitmap); ++i) {
+    u32 bits_remaining = vertex_constants.vertex_fetch_bitmap[i];
+    u32 bit;
+    while (rex::bit_scan_forward(bits_remaining, &bit)) {
+      bits_remaining &= ~(u32{1} << bit);
+      const u32 index = i * 32 + bit;
+      dirty |= system_constants_.SetVertexFetchEndian(index, regs.GetVertexFetch(index).endian);
+    }
+  }
+  if (dirty) {
+    current_constant_buffers_up_to_date_ &=
+        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferSystem);
   }
 }
 

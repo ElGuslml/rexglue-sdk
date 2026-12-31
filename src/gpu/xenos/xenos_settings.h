@@ -124,6 +124,13 @@ class XenosSettings : public SettingOwner {
               "gradients, and what each texture's fetch constant decides computed once a draw "
               "instead of at every pixel. False: every pixel shader exact, as before",
               kRequiresRestart);
+  REX_SETTING(
+      bool, fast_vertex_shaders, true,
+      "Cheaper SPIR-V vertex shaders with the same results, for the same GPUs: the Xenos rule "
+      "0 * infinity = 0 emulated only where a value may be infinite or NaN, each vertex fetch "
+      "checked once against the end of its buffer, and each buffer's byte order decided once "
+      "a draw. False: every vertex shader as before",
+      kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

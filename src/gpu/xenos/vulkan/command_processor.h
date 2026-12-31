@@ -504,6 +504,8 @@ class VulkanCommandProcessor : public CommandProcessor {
       bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
       const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask);
+  /** The byte orders of the draw's vertex buffers in the system constants, for fast shaders. */
+  void UpdateVertexFetchEndians(const Shader::ConstantRegisterMap& vertex_constants);
   bool UpdateBindings(const VulkanShader* vertex_shader, const VulkanShader* pixel_shader);
   /**
    * Allocates a descriptor set and fills one or two VkWriteDescriptorSet entries for images and

@@ -21,20 +21,35 @@ namespace rex::gpu {
  * or NaN, so a translator needs the check for a zero operand only where an operand may be one.
  *
  * Follows a shader's instructions in order and keeps, for each register component, whether it may
- * be non finite: the results of rcp, rsq, log and exp, square roots of what may be negative, and
- * what is computed from them. A saturated result is finite, and so is a vector divided by its own
- * length (dp3, rsq, mul).
+ * be non finite: roots and logarithms of what may be negative, reciprocals and exponentials of what
+ * may be non finite, the clamped forms of those operations, and what is computed from them. A
+ * saturated result is finite.
  *
- * Taken as finite without proof: the interpolators, the float constants, the texels, and sums and
- * products of finite values (no overflow). An infinity that comes from one of those is not seen.
+ * The results of rcp, rsq, log and exp that can be infinite but never NaN count as finite: the
+ * translator holds them to +-kHeldMaximum where they are computed (MayScalarResultBeNonFinite
+ * false), one operation in place of a check in each multiplication that reads them. 0 times the
+ * held value is 0 as on the Xenos; any other product is as good as infinite, and two of them still
+ * fit in a float.
+ *
+ * Taken as finite without proof: the interpolators, the float constants, the texels, the vertex
+ * data, and sums and products of finite values (no overflow). An infinity that comes from one of
+ * those is not seen.
  *
  * Only for shaders without labels (no loop, jump or call), where the order of the instructions is
  * the order they run in.
  */
 class REX_GPU_XENOS_API FiniteValueTracker {
  public:
-  /** Forgets everything: all registers finite, as at the start of a pixel shader. */
-  void Reset();
+  /** 2^63. */
+  static constexpr f32 kHeldMaximum = 9223372036854775808.0f;
+
+  /**
+   * Forgets everything: all registers finite, as at the start of a shader.
+   *
+   * @param are_reciprocals_held Whether rcp is among what the translator holds. Not in a vertex
+   *                             shader, where an infinite coordinate discards the primitive.
+   */
+  void Reset(bool are_reciprocals_held = true);
 
   /** Whether a component of an operand may be infinite or NaN. */
   bool MayBeNonFinite(const InstructionOperand& operand, u32 component_index) const {
@@ -42,6 +57,13 @@ class REX_GPU_XENOS_API FiniteValueTracker {
   }
   /** Whether the previous scalar result (ps) may be infinite or NaN. */
   bool MayPreviousScalarBeNonFinite() const { return previous_scalar_.may_be_non_finite; }
+  /**
+   * Whether the scalar operation's result may be infinite or NaN, asked before Process. An
+   * infinity that has to be held to kHeldMaximum is not counted.
+   */
+  bool MayScalarResultBeNonFinite(const ParsedALUInstruction& instr) const {
+    return ScalarResult(instr).may_be_non_finite;
+  }
 
   /**
    * Takes an instruction's results into account, after its operands were asked about.
@@ -56,39 +78,30 @@ class REX_GPU_XENOS_API FiniteValueTracker {
  private:
   static constexpr u32 kRegisterCount = 64;
 
-  enum class Kind : u8 {
-    kOther,
-    /** x * x + y * y + ... of the values in `of`. */
-    kSquaredLength,
-    /** The reciprocal square root of that. */
-    kInverseLength,
-  };
-
   struct Value {
-    /** The same for two components with the same magnitude because one is a copy of the other. */
-    u32 id = 0;
     bool may_be_non_finite = false;
-    Kind kind = Kind::kOther;
-    std::array<u32, 4> of{};
+    /** Zero of either sign, or positive (or NaN, where it may be non finite). */
+    bool is_non_negative = false;
   };
   using Vector = std::array<Value, 4>;
 
-  Value NewValue(bool may_be_non_finite) { return Value{++last_id_, may_be_non_finite}; }
+  /** What is known of a value that is one of two. */
+  static Value EitherOf(const Value& a, const Value& b) {
+    return {a.may_be_non_finite || b.may_be_non_finite, a.is_non_negative && b.is_non_negative};
+  }
+
   Value GetValue(const InstructionOperand& operand, u32 component_index) const;
   bool AnyRegisterMayBeNonFinite() const;
 
-  /** The product of two values, with 0 * x = 0. */
-  Value Multiply(const Value& a, const Value& b);
-  Value ReciprocalSquareRoot(const Value& value);
-  Value VectorResult(const ParsedALUInstruction& instr, u32 component_index);
-  Value DotProduct(const ParsedALUInstruction& instr, u32 component_count);
-  Value ScalarResult(const ParsedALUInstruction& instr);
+  Value VectorResult(const ParsedALUInstruction& instr, u32 component_index) const;
+  Value DotProduct(const ParsedALUInstruction& instr, u32 component_count) const;
+  Value ScalarResult(const ParsedALUInstruction& instr) const;
 
   void Store(const InstructionResult& result, const Vector& values, bool is_conditional);
 
   std::array<Vector, kRegisterCount> registers_{};
   Value previous_scalar_;
-  u32 last_id_ = 0;
+  bool are_reciprocals_held_ = true;
 };
 
 }  // namespace rex::gpu

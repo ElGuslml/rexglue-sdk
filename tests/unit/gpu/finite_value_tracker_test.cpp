@@ -97,7 +97,6 @@ FiniteValueTracker NewTracker() {
   return tracker;
 }
 
-constexpr u32 kXYZ = 0b0111;
 constexpr u32 kW = 0b1000;
 
 }  // namespace
@@ -112,12 +111,10 @@ REX_TEST_CASE("Interpolators, constants and what is computed from them are finit
   CHECK_FALSE(tracker.MayPreviousScalarBeNonFinite());
 }
 
-REX_TEST_CASE("Reciprocals, logarithms and exponentials may be non finite and pass it on",
-              "[gpu]") {
+REX_TEST_CASE("The clamped functions may be non finite and pass it on", "[gpu]") {
   for (AluScalarOpcode opcode :
-       {AluScalarOpcode::kRcp, AluScalarOpcode::kRcpc, AluScalarOpcode::kRcpf,
-        AluScalarOpcode::kRsq, AluScalarOpcode::kRsqc, AluScalarOpcode::kRsqf,
-        AluScalarOpcode::kLog, AluScalarOpcode::kLogc, AluScalarOpcode::kExp}) {
+       {AluScalarOpcode::kRcpc, AluScalarOpcode::kRcpf, AluScalarOpcode::kRsqc,
+        AluScalarOpcode::kRsqf, AluScalarOpcode::kLogc}) {
     FiniteValueTracker tracker = NewTracker();
     tracker.Process(Scalar(opcode, To(1, kW), {Component(0, SwizzleSource::kX)}), false);
     CHECK(NonFinite(tracker, 1) == kW);
@@ -133,83 +130,99 @@ REX_TEST_CASE("Reciprocals, logarithms and exponentials may be non finite and pa
   }
 }
 
-REX_TEST_CASE("A square root is finite only of what cannot be negative", "[gpu]") {
+REX_TEST_CASE("Reciprocals and exponentials of finite values are held", "[gpu]") {
+  for (AluScalarOpcode opcode : {AluScalarOpcode::kRcp, AluScalarOpcode::kExp}) {
+    FiniteValueTracker tracker = NewTracker();
+    ParsedALUInstruction instr = Scalar(opcode, To(1, kW), {Component(0, SwizzleSource::kX)});
+    CHECK_FALSE(tracker.MayScalarResultBeNonFinite(instr));
+    tracker.Process(instr, false);
+    CHECK(NonFinite(tracker, 1) == 0);
+    CHECK_FALSE(tracker.MayPreviousScalarBeNonFinite());
+    // Of what may be NaN, not.
+    tracker.Process(
+        Scalar(AluScalarOpcode::kRcpc, To(0, 0b0001), {Component(0, SwizzleSource::kX)}), false);
+    CHECK(tracker.MayScalarResultBeNonFinite(instr));
+  }
+}
+
+REX_TEST_CASE("Roots and logarithms are held only of what cannot be negative", "[gpu]") {
+  for (AluScalarOpcode opcode :
+       {AluScalarOpcode::kSqrt, AluScalarOpcode::kRsq, AluScalarOpcode::kLog}) {
+    FiniteValueTracker tracker = NewTracker();
+    InstructionOperand operand = Component(0, SwizzleSource::kX);
+    tracker.Process(Scalar(opcode, To(1, 0b0001), {operand}), false);
+    operand.is_absolute_value = true;
+    tracker.Process(Scalar(opcode, To(1, 0b0010), {operand}), false);
+    operand.is_negated = true;
+    tracker.Process(Scalar(opcode, To(1, 0b0100), {operand}), false);
+    CHECK(NonFinite(tracker, 1) == 0b0101);
+  }
+}
+
+REX_TEST_CASE("Values that cannot be negative are followed", "[gpu]") {
   FiniteValueTracker tracker = NewTracker();
-  InstructionOperand operand = Component(0, SwizzleSource::kX);
-  tracker.Process(Scalar(AluScalarOpcode::kSqrt, To(1, 0b0001), {operand}), false);
-  operand.is_absolute_value = true;
-  tracker.Process(Scalar(AluScalarOpcode::kSqrt, To(1, 0b0010), {operand}), false);
-  operand.is_negated = true;
-  tracker.Process(Scalar(AluScalarOpcode::kSqrt, To(1, 0b0100), {operand}), false);
-  CHECK(NonFinite(tracker, 1) == 0b0101);
+  const auto is_non_negative = [&tracker](u32 index) {
+    return !tracker.MayScalarResultBeNonFinite(
+        Scalar(AluScalarOpcode::kRsq, {}, {Component(index, SwizzleSource::kX)}));
+  };
+  constexpr u32 kX = 0b0001;
+  InstructionOperand negated = Register(0);
+  negated.is_negated = true;
+  // Squares and squared lengths, whatever the sign the vector was read with.
+  for (AluVectorOpcode opcode :
+       {AluVectorOpcode::kMul, AluVectorOpcode::kDp3, AluVectorOpcode::kDp4}) {
+    tracker.Process(Vector(opcode, To(1, kX), {Register(0), Register(0)}), false);
+    CHECK(is_non_negative(1));
+    tracker.Process(Vector(opcode, To(1, kX), {negated, negated}), false);
+    CHECK(is_non_negative(1));
+    tracker.Process(Vector(opcode, To(1, kX), {Register(0), negated}), false);
+    CHECK_FALSE(is_non_negative(1));
+    tracker.Process(Vector(opcode, To(1, kX), {Register(0), Register(3)}), false);
+    CHECK_FALSE(is_non_negative(1));
+  }
+  // A saturated value, its products, sums and maxima, until something else is added.
+  InstructionResult saturated = To(1, kX);
+  saturated.is_clamped = true;
+  tracker.Process(Vector(AluVectorOpcode::kAdd, saturated, {Register(0), Register(3)}), false);
+  for (AluVectorOpcode opcode : {AluVectorOpcode::kMul, AluVectorOpcode::kAdd,
+                                 AluVectorOpcode::kMin, AluVectorOpcode::kMax}) {
+    tracker.Process(Vector(opcode, To(2, kX), {Register(1), Register(1)}), false);
+    CHECK(is_non_negative(2));
+    tracker.Process(Vector(opcode, To(2, kX), {Register(1), Register(3)}), false);
+    CHECK(is_non_negative(2) == (opcode == AluVectorOpcode::kMax));
+  }
+  tracker.Process(Vector(AluVectorOpcode::kMad, To(2, kX), {Register(1), Register(1), Register(1)}),
+                  false);
+  CHECK(is_non_negative(2));
+  tracker.Process(Vector(AluVectorOpcode::kMad, To(2, kX), {Register(1), Register(1), Constant(3)}),
+                  false);
+  CHECK_FALSE(is_non_negative(2));
+  // A difference may be negative.
+  InstructionOperand both = Register(1);
+  both.component_count = 2;
+  both.components[1] = SwizzleSource::kX;
+  tracker.Process(Scalar(AluScalarOpcode::kAdds, To(2, kX), {both}), false);
+  CHECK(is_non_negative(2));
+  tracker.Process(Scalar(AluScalarOpcode::kSubs, To(2, kX), {both}), false);
+  CHECK_FALSE(is_non_negative(2));
+  // A write that may not happen leaves what was there, which may be negative.
+  tracker.Process(Vector(AluVectorOpcode::kMul, To(2, kX), {Register(0), Register(0)}), true);
+  CHECK_FALSE(is_non_negative(2));
 }
 
 REX_TEST_CASE("A saturated result is finite", "[gpu]") {
   FiniteValueTracker tracker = NewTracker();
   InstructionResult result = To(1, 0b0001);
   result.is_clamped = true;
-  tracker.Process(Scalar(AluScalarOpcode::kRcp, result, {Component(0, SwizzleSource::kX)}), false);
+  tracker.Process(Scalar(AluScalarOpcode::kRcpc, result, {Component(0, SwizzleSource::kX)}), false);
   CHECK(NonFinite(tracker, 1) == 0);
   // ps is the result before the clamp.
   CHECK(tracker.MayPreviousScalarBeNonFinite());
 }
 
-REX_TEST_CASE("A vector times the reciprocal of its own length is finite", "[gpu]") {
-  FiniteValueTracker tracker = NewTracker();
-  tracker.Process(Vector(AluVectorOpcode::kDp3, To(1, kW), {Register(0), Register(0)}), false);
-  tracker.Process(Scalar(AluScalarOpcode::kRsq, To(1, kW), {Component(1, SwizzleSource::kW)}),
-                  false);
-  CHECK(NonFinite(tracker, 1) == kW);
-  const auto normalize = [&](u32 from) {
-    tracker.Process(Vector(AluVectorOpcode::kMul, To(2, 0b1111),
-                           {Register(from), Component(1, SwizzleSource::kW)}),
-                    false);
-    return NonFinite(tracker, 2);
-  };
-  // w was not in the dot product.
-  CHECK(normalize(0) == kW);
-  // Another vector.
-  CHECK(normalize(3) == 0b1111);
-  // A copy of the vector is the vector, until it changes.
-  tracker.Process(Vector(AluVectorOpcode::kMax, To(4, kXYZ), {Register(0), Register(0)}), false);
-  CHECK(normalize(4) == kW);
-  tracker.Process(Vector(AluVectorOpcode::kAdd, To(4, 0b0001), {Register(4), Register(3)}), false);
-  CHECK(normalize(4) == (kW | 0b0001));
-}
-
-REX_TEST_CASE("The reciprocal length carried by ps normalizes as well", "[gpu]") {
-  FiniteValueTracker tracker = NewTracker();
-  tracker.Process(Vector(AluVectorOpcode::kDp3, To(1, 0b0001), {Register(0), Register(0)}), false);
-  tracker.Process(Scalar(AluScalarOpcode::kRsq, {}, {Component(1, SwizzleSource::kX)}), false);
-  ParsedALUInstruction muls_prev =
-      Scalar(AluScalarOpcode::kMulsPrev, To(2, 0b0001), {Component(0, SwizzleSource::kY)});
-  tracker.Process(muls_prev, false);
-  CHECK(NonFinite(tracker, 2) == 0);
-  // ps is now that product, no longer the reciprocal length.
-  tracker.Process(Scalar(AluScalarOpcode::kRsq, {}, {Component(1, SwizzleSource::kX)}), false);
-  muls_prev.scalar_operands[0] = Component(3, SwizzleSource::kY);
-  tracker.Process(muls_prev, false);
-  CHECK(NonFinite(tracker, 2) == 0b0001);
-}
-
-REX_TEST_CASE("The dot product of two different vectors is no squared length", "[gpu]") {
-  FiniteValueTracker tracker = NewTracker();
-  InstructionOperand negated = Register(0);
-  negated.is_negated = true;
-  for (const InstructionOperand& other : {Register(3), negated}) {
-    tracker.Process(Vector(AluVectorOpcode::kDp3, To(1, kW), {Register(0), other}), false);
-    tracker.Process(Scalar(AluScalarOpcode::kRsq, To(1, kW), {Component(1, SwizzleSource::kW)}),
-                    false);
-    tracker.Process(
-        Vector(AluVectorOpcode::kMul, To(2, kXYZ), {Register(0), Component(1, SwizzleSource::kW)}),
-        false);
-    CHECK(NonFinite(tracker, 2) == kXYZ);
-  }
-}
-
 REX_TEST_CASE("A result that may not be written keeps what was there", "[gpu]") {
   FiniteValueTracker tracker = NewTracker();
-  tracker.Process(Scalar(AluScalarOpcode::kRcp, To(1, 0b0001), {Component(0, SwizzleSource::kX)}),
+  tracker.Process(Scalar(AluScalarOpcode::kRcpc, To(1, 0b0001), {Component(0, SwizzleSource::kX)}),
                   true);
   CHECK(NonFinite(tracker, 1) == 0b0001);
   CHECK(tracker.MayPreviousScalarBeNonFinite());
@@ -220,11 +233,11 @@ REX_TEST_CASE("A result that may not be written keeps what was there", "[gpu]") 
 }
 
 REX_TEST_CASE("Both operations of an instruction read before either writes", "[gpu]") {
-  // mul r1.x, r0, r0 + rcp r0.x, r0.x: the product is of the old r0.
+  // mul r1.x, r0, r0 + rcpc r0.x, r0.x: the product is of the old r0.
   FiniteValueTracker tracker = NewTracker();
   ParsedALUInstruction instr =
       Vector(AluVectorOpcode::kMul, To(1, 0b0001), {Register(0), Register(0)});
-  instr.scalar_opcode = AluScalarOpcode::kRcp;
+  instr.scalar_opcode = AluScalarOpcode::kRcpc;
   instr.scalar_result = To(0, 0b0001);
   instr.scalar_operands[instr.scalar_operand_count++] = Component(0, SwizzleSource::kX);
   tracker.Process(instr, false);
@@ -239,7 +252,7 @@ REX_TEST_CASE("Loop relative registers may be any register", "[gpu]") {
   CHECK_FALSE(tracker.MayBeNonFinite(relative, 0));
   InstructionResult result = To(5, 0b0001);
   result.storage_addressing_mode = InstructionStorageAddressingMode::kLoopRelative;
-  tracker.Process(Scalar(AluScalarOpcode::kRcp, result, {Component(0, SwizzleSource::kX)}), false);
+  tracker.Process(Scalar(AluScalarOpcode::kRcpc, result, {Component(0, SwizzleSource::kX)}), false);
   CHECK(NonFinite(tracker, 0) == 0b0001);
   CHECK(NonFinite(tracker, 63) == 0b0001);
   CHECK(tracker.MayBeNonFinite(relative, 1));
@@ -247,7 +260,7 @@ REX_TEST_CASE("Loop relative registers may be any register", "[gpu]") {
 
 REX_TEST_CASE("Texels are finite, a computed LOD may not be", "[gpu]") {
   FiniteValueTracker tracker = NewTracker();
-  tracker.Process(Scalar(AluScalarOpcode::kRcp, To(1, 0b1111), {Component(0, SwizzleSource::kX)}),
+  tracker.Process(Scalar(AluScalarOpcode::kRcpc, To(1, 0b1111), {Component(0, SwizzleSource::kX)}),
                   false);
   ParsedTextureFetchInstruction fetch;
   fetch.opcode = FetchOpcode::kTextureFetch;

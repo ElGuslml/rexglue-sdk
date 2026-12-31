@@ -17,6 +17,7 @@ set(REXGPU_XENOS_BASE_SOURCES
     host/surface.cpp
     host/xenos_presentation.cpp
     pipeline/shader/interpreter.cpp
+    pipeline/shader/exact_result_finder.cpp
     pipeline/shader/finite_value_tracker.cpp
     pipeline/shader/translator.cpp
     pipeline/shader/translator_disasm.cpp

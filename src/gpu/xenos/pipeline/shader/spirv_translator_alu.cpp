@@ -55,12 +55,16 @@ void SPIRVShaderTranslator::KillPixel(spv::Id condition,
 
 void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& instr,
                                                   u8 memexport_em_potentially_written_before) {
+  const size_t alu_index = alu_instruction_count_++;
   if (instr.IsNop()) {
     return;
   }
+  is_scalar_result_unrounded_ = is_fast_pixel_shader_ && is_fast_straight_shader_ &&
+                                !exact_results_.IsScalarResultExact(alu_index);
 
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
 
+  const bool was_contraction_allowed = builder_->IsContractionAllowed();
   builder_->SetContractionAllowed(is_fast_pixel_shader_);
 
   bool predicate_written_vector = false;
@@ -84,7 +88,7 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
               instr.GetMemExportStreamConstant() != UINT32_MAX);
   StoreResult(instr.scalar_result, scalar_result);
 
-  builder_->SetContractionAllowed(false);
+  builder_->SetContractionAllowed(was_contraction_allowed);
   TrackFiniteValues(instr);
 
   if (predicate_written_vector || predicate_written_scalar) {
@@ -707,7 +711,8 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
   return spv::NoResult;
 }
 
-spv::Id SPIRVShaderTranslator::ReduceFloatPrecision(spv::Id value, u32 mantissa_bits) {
+spv::Id SPIRVShaderTranslator::ReduceFloatPrecision(spv::Id value, u32 mantissa_bits,
+                                                    bool is_finite) {
   // Round to nearest, halfway values away from zero, as Xenia canary 3a44f20 does. The exact
   // precision and midpoint rounding of Xenos are not known. Signed zero stays signed, and denormals
   // follow the host float controls.
@@ -718,20 +723,23 @@ spv::Id SPIRVShaderTranslator::ReduceFloatPrecision(spv::Id value, u32 mantissa_
   // The sign, the exponent and the mantissa bits that are kept.
   const u32 truncate_mask = ~((u32{1} << truncate_bits) - 1);
   const u32 round_bit = u32{1} << (truncate_bits - 1);
-  if (is_fast_pixel_shader_) {
+  if (is_fast_pixel_shader_ || is_fast_vertex_shader_) {
     // Half a step added, then truncated: a carry goes into the exponent as it should, and infinity
     // keeps its bits. Only the last half step before infinity differs from what is below: it becomes
     // infinite. The largest NaNs of each sign are held where the carry can't leave the mantissa:
     // NVIDIA's rsq and log give 0x7FFFFFFF, which would become -0.
-    spv::Id held_bits = builder_->createUnaryOp(
-        spv::OpBitcast, type_uint,
-        builder_->CreateBinBuiltinCall(
-            type_int, ext_inst_glsl_std_450_, GLSLstd450SMin,
-            builder_->createUnaryOp(spv::OpBitcast, type_int, value),
-            builder_->makeIntConstant(static_cast<int>(truncate_mask & 0x7FFFFFFFu))));
-    held_bits =
-        builder_->CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450_, GLSLstd450UMin, held_bits,
-                                       builder_->makeUintConstant(truncate_mask));
+    spv::Id held_bits = value_bits;
+    if (!is_finite) {
+      held_bits = builder_->createUnaryOp(
+          spv::OpBitcast, type_uint,
+          builder_->CreateBinBuiltinCall(
+              type_int, ext_inst_glsl_std_450_, GLSLstd450SMin,
+              builder_->createUnaryOp(spv::OpBitcast, type_int, value),
+              builder_->makeIntConstant(static_cast<int>(truncate_mask & 0x7FFFFFFFu))));
+      held_bits =
+          builder_->CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450_, GLSLstd450UMin,
+                                         held_bits, builder_->makeUintConstant(truncate_mask));
+    }
     return builder_->createUnaryOp(
         spv::OpBitcast, type_float,
         builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
@@ -767,6 +775,42 @@ spv::Id SPIRVShaderTranslator::ReduceFloatPrecision(spv::Id value, u32 mantissa_
   result_bits =
       builder_->createTriOp(spv::OpSelect, type_uint, original_finite, result_bits, value_bits);
   return builder_->createUnaryOp(spv::OpBitcast, type_float, result_bits);
+}
+
+spv::Id SPIRVShaderTranslator::FinishScalarFunction(const ParsedALUInstruction& instr,
+                                                    spv::Id value) {
+  const bool is_finite =
+      is_fast_straight_shader_ && !finite_values_.MayScalarResultBeNonFinite(instr);
+  if (is_finite) {
+    // Not NaN: either operand of the plain minimum and maximum would do for one.
+    spv::Id maximum = builder_->makeFloatConstant(FiniteValueTracker::kHeldMaximum);
+    spv::Id minimum = builder_->makeFloatConstant(-FiniteValueTracker::kHeldMaximum);
+    // The reciprocal and the reciprocal square root of -0 are -infinity.
+    const bool is_operand_absolute =
+        instr.scalar_operands[0].is_absolute_value && !instr.scalar_operands[0].is_negated;
+    switch (instr.scalar_opcode) {
+      case xenos::ucode::AluScalarOpcode::kRcp:
+      case xenos::ucode::AluScalarOpcode::kRsq:
+        value = is_operand_absolute
+                    ? builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                     GLSLstd450FMin, value, maximum)
+                    : builder_->CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                     GLSLstd450FClamp, value, minimum, maximum);
+        break;
+      case xenos::ucode::AluScalarOpcode::kExp:
+        value = builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FMin,
+                                               value, maximum);
+        break;
+      case xenos::ucode::AluScalarOpcode::kLog:
+        value = builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FMax,
+                                               value, minimum);
+        break;
+      default:
+        // The square root of a finite value is finite.
+        break;
+    }
+  }
+  return RoundScalarFunction(value, is_finite);
 }
 
 spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruction& instr,
@@ -977,17 +1021,16 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluScalarOpcode::kLog:
     case xenos::ucode::AluScalarOpcode::kRsq:
     case xenos::ucode::AluScalarOpcode::kSqrt:
-      return ReduceFloatPrecision(
-          builder_->CreateUnaryBuiltinCall(
-              type_float, ext_inst_glsl_std_450_,
-              static_cast<GLSLstd450>(kOps[static_cast<size_t>(instr.scalar_opcode)]),
-              GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001)),
-          kTranscendentalMantissaBits);
+      return FinishScalarFunction(
+          instr, builder_->CreateUnaryBuiltinCall(
+                     type_float, ext_inst_glsl_std_450_,
+                     static_cast<GLSLstd450>(kOps[static_cast<size_t>(instr.scalar_opcode)]),
+                     GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001)));
     case xenos::ucode::AluScalarOpcode::kLogc: {
       spv::Id result = builder_->CreateUnaryBuiltinCall(
           type_float, ext_inst_glsl_std_450_, GLSLstd450Log2,
           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
-      result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
+      result = RoundScalarFunction(result);
       return builder_->createTriOp(spv::OpSelect, type_float,
                                    builder_->createBinOp(spv::OpFOrdEqual, type_bool, result,
                                                          builder_->makeFloatConstant(-INFINITY)),
@@ -997,7 +1040,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
       spv::Id result = builder_->CreateNoContractionBinOp(
           spv::OpFDiv, type_float, const_float_1,
           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
-      result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
+      result = RoundScalarFunction(result);
       result = builder_->createTriOp(spv::OpSelect, type_float,
                                      builder_->createBinOp(spv::OpFOrdEqual, type_bool, result,
                                                            builder_->makeFloatConstant(-INFINITY)),
@@ -1011,7 +1054,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
       spv::Id result = builder_->CreateNoContractionBinOp(
           spv::OpFDiv, type_float, const_float_1,
           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
-      result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
+      result = RoundScalarFunction(result);
       result = builder_->createTriOp(spv::OpSelect, type_float,
                                      builder_->createBinOp(spv::OpFOrdEqual, type_bool, result,
                                                            builder_->makeFloatConstant(INFINITY)),
@@ -1025,17 +1068,16 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
       return builder_->createUnaryOp(spv::OpBitcast, type_float, result);
     }
     case xenos::ucode::AluScalarOpcode::kRcp: {
-      return ReduceFloatPrecision(
-          builder_->CreateNoContractionBinOp(
-              spv::OpFDiv, type_float, const_float_1,
-              GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001)),
-          kTranscendentalMantissaBits);
+      return FinishScalarFunction(
+          instr, builder_->CreateNoContractionBinOp(
+                     spv::OpFDiv, type_float, const_float_1,
+                     GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001)));
     }
     case xenos::ucode::AluScalarOpcode::kRsqc: {
       spv::Id result = builder_->CreateUnaryBuiltinCall(
           type_float, ext_inst_glsl_std_450_, GLSLstd450InverseSqrt,
           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
-      result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
+      result = RoundScalarFunction(result);
       result = builder_->createTriOp(spv::OpSelect, type_float,
                                      builder_->createBinOp(spv::OpFOrdEqual, type_bool, result,
                                                            builder_->makeFloatConstant(-INFINITY)),
@@ -1049,7 +1091,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
       spv::Id result = builder_->CreateUnaryBuiltinCall(
           type_float, ext_inst_glsl_std_450_, GLSLstd450InverseSqrt,
           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
-      result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
+      result = RoundScalarFunction(result);
       result = builder_->createTriOp(spv::OpSelect, type_float,
                                      builder_->createBinOp(spv::OpFOrdEqual, type_bool, result,
                                                            builder_->makeFloatConstant(INFINITY)),

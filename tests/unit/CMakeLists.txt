@@ -47,6 +47,7 @@ add_executable(
   gpu/vblank_pacing_test.cpp
   gpu/shader_interpreter_test.cpp
   gpu/shader_translation_test.cpp
+  gpu/exact_result_finder_test.cpp
   gpu/finite_value_tracker_test.cpp
   gpu/spirv_translator_test.cpp
   gpu/draw_path_benchmark_test.cpp

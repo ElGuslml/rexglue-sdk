@@ -14,10 +14,12 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "gpu/xenos/pipeline/shader/exact_result_finder.h"
 #include "gpu/xenos/pipeline/shader/finite_value_tracker.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/translator.h"
@@ -311,18 +313,29 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * integer num_format or an exponent.
      */
     u32 texture_results_scaled;
+    /** Set with it: a bit per texture fetch constant of a 3D texture, for tfetch3D. */
+    u32 textures_3d;
     /**
      * What a pixel shader otherwise computes from each texture fetch constant at every pixel.
-     * xy: the reciprocal of its size as a 2D texture, z: its LOD bias, w: the scale of its exponent.
+     * xy: the reciprocal of its width and height, z: its LOD bias, w: the scale of its exponent.
      */
     alignas(16) f32 texture_fetch_values[32][4];
 
     /**
-     * Fills the two above for a texture the draw samples, after its texture_integer_scale_bits.
+     * Fills the three above for a texture the draw samples, after its texture_integer_scale_bits.
      * Returns whether they changed.
      */
     bool SetTextureFetchValues(u32 fetch_constant_index,
                                const xenos::TextureFetch& fetch_constant);
+
+    /**
+     * Only with SetFastVertexShaders (declared in the shaders only then): the xenos::Endian of each
+     * vertex fetch constant, 2 bits each, 16 in each word.
+     */
+    alignas(16) u32 vertex_fetch_endians[8];
+
+    /** Sets that of a vertex buffer the draw reads. Returns whether it changed. */
+    bool SetVertexFetchEndian(u32 fetch_constant_index, xenos::Endian endian);
   };
 
   enum ConstantBuffer : u8 {
@@ -429,18 +442,46 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * Cheaper pixel shaders, for GPUs that the emulation of the Xenos arithmetic holds back
    * (gpu.xenos.fast_pixel_shaders):
    * - the check that gives 0 for 0 * infinity or 0 * NaN only where FiniteValueTracker finds that
-   *   an operand may be one, in shaders without labels;
+   *   an operand may be one, in shaders without labels; there the infinite results of rcp, rsq, log
+   *   and exp are replaced by 2^63 with their sign, which needs no check;
    * - multiplications and additions that the driver may fuse;
-   * - 2D textures with a computed LOD sampled with an implicit LOD and a bias rather than with
-   *   explicit gradients, in shaders without labels;
+   * - 2D, stacked and 3D textures with a computed LOD sampled with an implicit LOD and a bias
+   *   rather than with explicit gradients, in shaders without labels;
    * - what depends on a texture's fetch constant alone read from the system constants, which the
    *   host renderer then has to fill for each draw (SystemConstants::SetTextureFetchValues);
    * - the results of rcp, rsq, sqrt, log and exp rounded with fewer operations: the same bits but
-   *   for a result within half a step of the largest float, which becomes infinite.
+   *   for a result within half a step of the largest float, which becomes infinite. In shaders
+   *   without labels only where ExactResultFinder finds that a decision hangs on them: those that
+   *   only go into a color keep the bits the host gives.
    * Vertex shaders, and pixel shaders that write depth or export to memory, stay as they are: their
    * results have to match from one pass to another. Off by default; call before translating.
    */
   void SetFastPixelShaders(bool enabled) { fast_pixel_shaders_ = enabled; }
+
+  /**
+   * Cheaper vertex shaders, for the same GPUs (gpu.xenos.fast_vertex_shaders). Their arithmetic
+   * stays the same to the bit, so that the depth of one pass matches another's:
+   * - the check of 0 * infinity as in the fast pixel shaders, but with rcp left infinite;
+   * - the results of rcp, rsq, sqrt, log and exp rounded with fewer operations, also as there;
+   * - each vertex checked against the end of its buffer as a whole, not each word of it: one that
+   *   runs past the end reads 0 whole (each fetch, in a buffer some fetch of which reaches out of
+   *   its vertex). Once a vertex with SetSharedMemoryZeros, once a fetch without;
+   * - the byte order of each vertex buffer read from the system constants, where the host renderer
+   *   can fix it for a draw and has to set it (SystemConstants::SetVertexFetchEndian).
+   * Vertex shaders that export to memory stay as they are. Off by default; call before translating.
+   */
+  void SetFastVertexShaders(bool enabled) { fast_vertex_shaders_ = enabled; }
+  bool are_vertex_shaders_fast() const { return fast_vertex_shaders_; }
+
+  /** Dwords of zeros that SetSharedMemoryZeros asks for: more than the longest vertex. */
+  static constexpr u32 kSharedMemoryZeroDwords = 256;
+  /**
+   * Where the shared memory's buffer holds kSharedMemoryZeroDwords zeros past the guest's memory,
+   * in dwords. The fast vertex shaders then read a vertex that is outside its buffer there: one
+   * choice of an address in place of one for each word. 0, the default: nowhere. Needs the whole of
+   * the shared memory in one binding. Call before translating.
+   */
+  void SetSharedMemoryZeros(u32 address_dwords) { shared_memory_zeros_ = address_dwords; }
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
@@ -563,6 +604,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * and -(2^(n-1)-1) to -1.
    */
   void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
+  /**
+   * The last word that the shader reads of a vertex of the instruction's buffer, from the vertex's
+   * first. Nothing if a fetch from that buffer reaches out of its vertex.
+   */
+  std::optional<u32> GetLastVertexWord(const ParsedVertexFetchInstruction& instr) const;
   void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
   /**
    * Floating point arithmetic carries the NoContraction decoration (glslang does not apply it to
@@ -724,18 +770,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id LoadOperandStorage(const InstructionOperand& operand);
   /**
    * Whether the product of two operand components needs ZeroIfAnyOperandIsZero: always, unless the
-   * shader is a fast one and neither may be infinite or NaN.
+   * shader is a fast one without labels and neither may be infinite or NaN.
    */
   bool IsZeroCheckNeeded(const InstructionOperand& operand_0, u32 component_0,
                          const InstructionOperand& operand_1, u32 component_1) const {
-    return !is_fast_straight_pixel_shader_ ||
-           finite_values_.MayBeNonFinite(operand_0, component_0) ||
+    return !is_fast_straight_shader_ || finite_values_.MayBeNonFinite(operand_0, component_0) ||
            finite_values_.MayBeNonFinite(operand_1, component_1);
   }
   /** Passes an instruction's results to finite_values_, once its operands are no longer needed. */
   template <typename Instruction>
   void TrackFiniteValues(const Instruction& instr) {
-    if (is_fast_straight_pixel_shader_) {
+    if (is_fast_straight_shader_) {
       finite_values_.Process(instr, instr.is_predicated || cf_exec_conditional_merge_ != nullptr);
     }
   }
@@ -835,9 +880,21 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    *
    * @param value The float result.
    * @param mantissa_bits The mantissa bits to keep, 1 to 22.
+   * @param is_finite Whether the value is known to be neither infinite nor NaN.
    * @return The rounded result. Infinity, NaN and signed zero are unchanged.
    */
-  spv::Id ReduceFloatPrecision(spv::Id value, u32 mantissa_bits);
+  spv::Id ReduceFloatPrecision(spv::Id value, u32 mantissa_bits, bool is_finite = false);
+  /** ReduceFloatPrecision for rcp, rsq, sqrt, log and exp, where the result has to be exact. */
+  spv::Id RoundScalarFunction(spv::Id value, bool is_finite = false) {
+    return is_scalar_result_unrounded_
+               ? value
+               : ReduceFloatPrecision(value, kTranscendentalMantissaBits, is_finite);
+  }
+  /**
+   * The result of rcp, rsq, sqrt, log or exp as the host computed it, rounded, and in a fast shader
+   * held to +-FiniteValueTracker::kHeldMaximum where the tracker counts on it.
+   */
+  spv::Id FinishScalarFunction(const ParsedALUInstruction& instr, spv::Id value);
   /**
    * Returns the float to write to the previous scalar register and the destination, or
    * spv::NoResult when it is ps itself in the retain_prev case. The result is a SPIR-V ID.
@@ -1078,11 +1135,20 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool dynamic_resolution_scale_ = false;
   /** SetFastPixelShaders. */
   bool fast_pixel_shaders_ = false;
+  bool fast_vertex_shaders_ = false;
+  u32 shared_memory_zeros_ = 0;
   /** SetFastPixelShaders applies to the shader being translated. */
   bool is_fast_pixel_shader_ = false;
-  /** And the shader has no labels: finite_values_ follows it. */
-  bool is_fast_straight_pixel_shader_ = false;
+  bool is_fast_vertex_shader_ = false;
+  /** Either, and the shader has no labels: finite_values_ follows it. */
+  bool is_fast_straight_shader_ = false;
   FiniteValueTracker finite_values_;
+  /** In a fast pixel shader without labels, which results are rounded as the Xenos rounds them. */
+  ExactResultFinder exact_results_;
+  /** ALU instructions translated so far, as exact_results_ counts them. */
+  size_t alu_instruction_count_ = 0;
+  /** The scalar result of the instruction being translated is left as the host computed it. */
+  bool is_scalar_result_unrounded_ = false;
 
   bool is_depth_only_fragment_shader_ = false;
 
@@ -1200,9 +1266,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     // Declared only with SetDynamicResolutionScale or SetFastPixelShaders.
     kSystemConstantTextureResolutionScale,
     kSystemConstantPixelPositionScaleReciprocal,
-    // Declared only with SetFastPixelShaders: keep these two last.
+    // Declared only with SetFastPixelShaders or SetFastVertexShaders.
     kSystemConstantTextureResultsScaled,
+    kSystemConstantTextures3D,
     kSystemConstantTextureFetchValues,
+    // Declared only with SetFastVertexShaders: keep it last.
+    kSystemConstantVertexFetchEndians,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

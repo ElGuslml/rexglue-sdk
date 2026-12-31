@@ -40,6 +40,7 @@ class SPIRVBuilder : public spv::Builder {
    * driver may fuse a multiplication and an addition. False at first.
    */
   void SetContractionAllowed(bool allowed) { is_contraction_allowed_ = allowed; }
+  bool IsContractionAllowed() const { return is_contraction_allowed_; }
 
   spv::Id CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id, spv::Id operand);
   spv::Id CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
