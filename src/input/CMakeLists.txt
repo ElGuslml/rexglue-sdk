@@ -11,6 +11,9 @@ add_library(rexinput OBJECT
     device_assignment.cpp
     state_merge.cpp
     tap_strum.cpp
+    midi/midi_drums_driver.cpp
+    midi/midi_drums_state.cpp
+    sdl/midi_input.cpp
     mnk/mnk_input_driver.cpp
     mnk/system_shortcuts.cpp
     nop/nop_input_driver.cpp
@@ -37,6 +40,7 @@ target_include_directories(rexinput PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 if(WIN32)
+    target_link_libraries(rexinput PUBLIC winmm)
     target_sources(rexinput PRIVATE sdl/sdl_input_driver.cpp sdl/gameinput_instruments.cpp
                                    xinput/xinput_input_driver.cpp)
     # GameInput's API 3 header, for Xbox One guitars' tilt (as SDL's own GameInput driver is built with it).

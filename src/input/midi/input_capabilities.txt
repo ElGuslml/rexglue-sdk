@@ -1,0 +1,3 @@
+rex-input-capabilities
+midi_drums=1
+layouts=guitar_hero,rock_band

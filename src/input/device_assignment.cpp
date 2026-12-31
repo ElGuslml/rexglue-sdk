@@ -18,13 +18,26 @@ void SlotAssignment::OnDevicesChanged(const std::vector<DeviceInfo>& devices) {
     user.clear();
   }
 
+  uint32_t keyboard_kit = kMaxGuestUsers;
+  for (const auto& device : devices) {
+    if (device.with_keyboard && !device.synthetic && device.ordinal < kMaxGuestUsers) {
+      keyboard_kit = device.ordinal;
+      break;
+    }
+  }
+
   // Key off the ordinal rather than list position, so unplugging pad one does
   // not promote pad two to player one.
   for (const auto& device : devices) {
     if (device.synthetic) {
       users_[0].push_back(device.id);
     } else if (device.ordinal < kMaxGuestUsers) {
-      users_[device.ordinal].push_back(device.id);
+      uint32_t user = device.ordinal;
+      if (keyboard_kit < kMaxGuestUsers) {
+        if (user == keyboard_kit) user = 0;
+        else if (user < keyboard_kit) ++user;
+      }
+      users_[user].push_back(device.id);
     }
   }
 }
