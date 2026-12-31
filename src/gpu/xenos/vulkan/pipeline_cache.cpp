@@ -102,6 +102,8 @@ bool VulkanPipelineCache::Initialize() {
       render_target_cache_.IsMSAA2xNoAttachmentsSupported(), edram_fragment_shader_interlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
+  shader_translator_->SetFastPixelShaders(
+      command_processor_.GetXenosSettings().fast_pixel_shaders.Get());
 
   if (edram_fragment_shader_interlock) {
     std::vector<u8> depth_only_fragment_shader_code =

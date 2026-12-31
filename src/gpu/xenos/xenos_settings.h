@@ -117,6 +117,13 @@ class XenosSettings : public SettingOwner {
               "range instead. Xenos appears to behave this way: Ghost Recon Advanced Warfighter "
               "(555307D5) draws its sky dome 1.5x beyond its own far plane with "
               "PA_CL_CLIP_CNTL.clip_disable = 0 and expects it to be visible");
+  REX_SETTING(bool, fast_pixel_shaders, true,
+              "Cheaper SPIR-V pixel shaders, for GPUs they hold back (an Intel UHD 630): the Xenos "
+              "rule 0 * infinity = 0 emulated only where a value may be infinite or NaN, "
+              "multiplications and additions fused, 2D textures sampled with the host's own "
+              "gradients, and what each texture's fetch constant decides computed once a draw "
+              "instead of at every pixel. False: every pixel shader exact, as before",
+              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

@@ -61,6 +61,8 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
 
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
 
+  builder_->SetContractionAllowed(is_fast_pixel_shader_);
+
   bool predicate_written_vector = false;
   spv::Id vector_result = ProcessVectorALUOperation(instr, memexport_em_potentially_written_before,
                                                     predicate_written_vector);
@@ -81,6 +83,9 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
   StoreResult(instr.vector_and_constant_result, vector_result,
               instr.GetMemExportStreamConstant() != UINT32_MAX);
   StoreResult(instr.scalar_result, scalar_result);
+
+  builder_->SetContractionAllowed(false);
+  TrackFiniteValues(instr);
 
   if (predicate_written_vector || predicate_written_scalar) {
     cf_exec_predicate_written_ = true;
@@ -170,6 +175,11 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
       u32 multiplicands_different =
           used_result_components &
           ~instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]);
+      for (u32 i = 0; i < 4; ++i) {
+        if (!IsZeroCheckNeeded(instr.vector_operands[0], i, instr.vector_operands[1], i)) {
+          multiplicands_different &= ~(u32{1} << i);
+        }
+      }
       if (multiplicands_different) {
         spv::Id different_operands[2] = {multiplicands[0], multiplicands[1]};
         spv::Id different_result = result;
@@ -410,7 +420,8 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
         }
         spv::Id product = builder_->CreateNoContractionBinOp(
             spv::OpFMul, type_float, operand_components[0], operand_components[1]);
-        if (different & (1 << i)) {
+        if ((different & (1 << i)) &&
+            IsZeroCheckNeeded(instr.vector_operands[0], i, instr.vector_operands[1], i)) {
           product = ZeroIfAnyOperandIsZero(
               product, GetAbsoluteOperand(operand_components[0], instr.vector_operands[0]),
               GetAbsoluteOperand(operand_components[1], instr.vector_operands[1]));
@@ -658,7 +669,8 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
                             : operands[1];
         result_y = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, operands_y[0],
                                                       operands_y[1]);
-        if (!(instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]) & 0b0010)) {
+        if (!(instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]) & 0b0010) &&
+            IsZeroCheckNeeded(instr.vector_operands[0], 1, instr.vector_operands[1], 1)) {
           result_y = ZeroIfAnyOperandIsZero(
               result_y, GetAbsoluteOperand(operands_y[0], instr.vector_operands[0]),
               GetAbsoluteOperand(operands_y[1], instr.vector_operands[1]));
@@ -706,6 +718,27 @@ spv::Id SPIRVShaderTranslator::ReduceFloatPrecision(spv::Id value, u32 mantissa_
   // The sign, the exponent and the mantissa bits that are kept.
   const u32 truncate_mask = ~((u32{1} << truncate_bits) - 1);
   const u32 round_bit = u32{1} << (truncate_bits - 1);
+  if (is_fast_pixel_shader_) {
+    // Half a step added, then truncated: a carry goes into the exponent as it should, and infinity
+    // keeps its bits. Only the last half step before infinity differs from what is below: it becomes
+    // infinite. The largest NaNs of each sign are held where the carry can't leave the mantissa:
+    // NVIDIA's rsq and log give 0x7FFFFFFF, which would become -0.
+    spv::Id held_bits = builder_->createUnaryOp(
+        spv::OpBitcast, type_uint,
+        builder_->CreateBinBuiltinCall(
+            type_int, ext_inst_glsl_std_450_, GLSLstd450SMin,
+            builder_->createUnaryOp(spv::OpBitcast, type_int, value),
+            builder_->makeIntConstant(static_cast<int>(truncate_mask & 0x7FFFFFFFu))));
+    held_bits =
+        builder_->CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450_, GLSLstd450UMin, held_bits,
+                                       builder_->makeUintConstant(truncate_mask));
+    return builder_->createUnaryOp(
+        spv::OpBitcast, type_float,
+        builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
+                              builder_->createBinOp(spv::OpIAdd, type_uint, held_bits,
+                                                    builder_->makeUintConstant(round_bit)),
+                              builder_->makeUintConstant(truncate_mask)));
+  }
   spv::Id truncated_bits = builder_->createBinOp(spv::OpBitwiseAnd, type_uint, value_bits,
                                                  builder_->makeUintConstant(truncate_mask));
   spv::Id discarded_bits = builder_->createBinOp(spv::OpBitwiseAnd, type_uint, value_bits,
@@ -821,7 +854,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
       spv::Id a, b;
       GetOperandScalarXY(operand_storage[0], instr.scalar_operands[0], a, b);
       spv::Id result = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, a, b);
-      if (a != b) {
+      if (a != b && IsZeroCheckNeeded(instr.scalar_operands[0], 0, instr.scalar_operands[0], 1)) {
         result = ZeroIfAnyOperandIsZero(result, GetAbsoluteOperand(a, instr.scalar_operands[0]),
                                         GetAbsoluteOperand(b, instr.scalar_operands[0]));
       }
@@ -831,6 +864,10 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
       spv::Id a = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
       spv::Id ps = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
       spv::Id result = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, a, ps);
+      if (!finite_values_.MayPreviousScalarBeNonFinite() &&
+          !IsZeroCheckNeeded(instr.scalar_operands[0], 0, instr.scalar_operands[0], 0)) {
+        return result;
+      }
       return ZeroIfAnyOperandIsZero(
           result, GetAbsoluteOperand(a, instr.scalar_operands[0]),
           builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs, ps));
@@ -1096,7 +1133,8 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
           GetOperandComponents(operand_storage[1], instr.scalar_operands[1], 0b0001);
       spv::Id result =
           builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, operand_0, operand_1);
-      if (!(instr.scalar_operands[0].GetIdenticalComponents(instr.scalar_operands[1]) & 0b0001)) {
+      if (!(instr.scalar_operands[0].GetIdenticalComponents(instr.scalar_operands[1]) & 0b0001) &&
+          IsZeroCheckNeeded(instr.scalar_operands[0], 0, instr.scalar_operands[1], 0)) {
         result =
             ZeroIfAnyOperandIsZero(result, GetAbsoluteOperand(operand_0, instr.scalar_operands[0]),
                                    GetAbsoluteOperand(operand_1, instr.scalar_operands[1]));

@@ -5827,6 +5827,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
       dirty |=
           system_constants_.texture_integer_scale_bits[texture_index] != texture_integer_scale_bits;
       system_constants_.texture_integer_scale_bits[texture_index] = texture_integer_scale_bits;
+      dirty |= system_constants_.SetTextureFetchValues(texture_index,
+                                                       regs.GetTextureFetch(texture_index));
       textures_resolution_scaled |=
           static_cast<u32>(texture_cache_->IsActiveTextureResolutionScaled(texture_index))
           << texture_index;

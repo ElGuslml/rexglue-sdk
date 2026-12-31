@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "gpu/xenos/pipeline/shader/finite_value_tracker.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/translator.h"
 #include <rex/xenos/fetch.h>
@@ -303,6 +304,25 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     alignas(16) f32 texture_resolution_scale[4];
     /** The reciprocal of the scale of the draw's own target, which parameter generation reverts. */
     f32 pixel_position_scale_reciprocal[2];
+
+    /**
+     * Only with SetFastPixelShaders (declared in the shaders only then), set by
+     * SetTextureFetchValues: a bit per texture fetch constant whose results are scaled, by an
+     * integer num_format or an exponent.
+     */
+    u32 texture_results_scaled;
+    /**
+     * What a pixel shader otherwise computes from each texture fetch constant at every pixel.
+     * xy: the reciprocal of its size as a 2D texture, z: its LOD bias, w: the scale of its exponent.
+     */
+    alignas(16) f32 texture_fetch_values[32][4];
+
+    /**
+     * Fills the two above for a texture the draw samples, after its texture_integer_scale_bits.
+     * Returns whether they changed.
+     */
+    bool SetTextureFetchValues(u32 fetch_constant_index,
+                               const xenos::TextureFetch& fetch_constant);
   };
 
   enum ConstantBuffer : u8 {
@@ -404,6 +424,23 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * Call before translating.
    */
   void SetDynamicResolutionScale(bool enabled) { dynamic_resolution_scale_ = enabled; }
+
+  /**
+   * Cheaper pixel shaders, for GPUs that the emulation of the Xenos arithmetic holds back
+   * (gpu.xenos.fast_pixel_shaders):
+   * - the check that gives 0 for 0 * infinity or 0 * NaN only where FiniteValueTracker finds that
+   *   an operand may be one, in shaders without labels;
+   * - multiplications and additions that the driver may fuse;
+   * - 2D textures with a computed LOD sampled with an implicit LOD and a bias rather than with
+   *   explicit gradients, in shaders without labels;
+   * - what depends on a texture's fetch constant alone read from the system constants, which the
+   *   host renderer then has to fill for each draw (SystemConstants::SetTextureFetchValues);
+   * - the results of rcp, rsq, sqrt, log and exp rounded with fewer operations: the same bits but
+   *   for a result within half a step of the largest float, which becomes infinite.
+   * Vertex shaders, and pixel shaders that write depth or export to memory, stay as they are: their
+   * results have to match from one pass to another. Off by default; call before translating.
+   */
+  void SetFastPixelShaders(bool enabled) { fast_pixel_shaders_ = enabled; }
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
@@ -685,6 +722,23 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                     u32 storage_index, bool is_float_constant = false);
   /** Loads the unswizzled operand without sign modifiers as float4. */
   spv::Id LoadOperandStorage(const InstructionOperand& operand);
+  /**
+   * Whether the product of two operand components needs ZeroIfAnyOperandIsZero: always, unless the
+   * shader is a fast one and neither may be infinite or NaN.
+   */
+  bool IsZeroCheckNeeded(const InstructionOperand& operand_0, u32 component_0,
+                         const InstructionOperand& operand_1, u32 component_1) const {
+    return !is_fast_straight_pixel_shader_ ||
+           finite_values_.MayBeNonFinite(operand_0, component_0) ||
+           finite_values_.MayBeNonFinite(operand_1, component_1);
+  }
+  /** Passes an instruction's results to finite_values_, once its operands are no longer needed. */
+  template <typename Instruction>
+  void TrackFiniteValues(const Instruction& instr) {
+    if (is_fast_straight_pixel_shader_) {
+      finite_values_.Process(instr, instr.is_predicated || cf_exec_conditional_merge_ != nullptr);
+    }
+  }
   spv::Id ApplyOperandModifiers(spv::Id operand_value, const InstructionOperand& original_operand,
                                 bool invert_negate = false, bool force_absolute = false);
   /**
@@ -1022,6 +1076,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   f32 shader_resolution_scale_y_;
   /** SetDynamicResolutionScale: the scale read from the system constants instead. */
   bool dynamic_resolution_scale_ = false;
+  /** SetFastPixelShaders. */
+  bool fast_pixel_shaders_ = false;
+  /** SetFastPixelShaders applies to the shader being translated. */
+  bool is_fast_pixel_shader_ = false;
+  /** And the shader has no labels: finite_values_ follows it. */
+  bool is_fast_straight_pixel_shader_ = false;
+  FiniteValueTracker finite_values_;
 
   bool is_depth_only_fragment_shader_ = false;
 
@@ -1136,9 +1197,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
-    // Declared only with SetDynamicResolutionScale: keep these two last.
+    // Declared only with SetDynamicResolutionScale or SetFastPixelShaders.
     kSystemConstantTextureResolutionScale,
     kSystemConstantPixelPositionScaleReciprocal,
+    // Declared only with SetFastPixelShaders: keep these two last.
+    kSystemConstantTextureResultsScaled,
+    kSystemConstantTextureFetchValues,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

@@ -45,11 +45,12 @@ std::vector<u32> Translate(const rex::gpu::SPIRVShaderTranslator::Features& feat
                            bool edram_fragment_shader_interlock = false,
                            rex::gpu::Shader::HostVertexShaderType host_vertex_shader_type =
                                rex::gpu::Shader::HostVertexShaderType::kVertex,
-                           u32 interpolator_mask = 0) {
+                           u32 interpolator_mask = 0, bool fast_pixel_shaders = false) {
   // With the fragment shader interlock, 2x MSAA is emulated as 4x.
   const bool native_2x = !edram_fragment_shader_interlock;
   rex::gpu::SPIRVShaderTranslator translator(features, native_2x, native_2x,
                                              edram_fragment_shader_interlock);
+  translator.SetFastPixelShaders(fast_pixel_shaders);
   rex::gpu::SPIRVShader shader(type, 1, ucode.data(), ucode.size(), std::endian::native);
   rex::string::StringBuffer disassembly;
   shader.AnalyzeUcode(disassembly, "");
@@ -761,7 +762,186 @@ bool SelectsKillCondition(const std::vector<u32>& words) {
   return false;
 }
 
+/** How a translation multiplies and samples. */
+struct ArithmeticCounts {
+  /** Smaller absolute values compared with 0: the checks of 0 * infinity. */
+  u32 zero_checks = 0;
+  u32 no_contraction = 0;
+  u32 implicit_lod_samples = 0;
+  u32 explicit_lod_samples = 0;
+  u32 divisions = 0;
+};
+
+ArithmeticCounts CountArithmetic(const std::vector<u32>& words) {
+  constexpr u32 kOpExtInst = 12;
+  constexpr u32 kOpDecorate = 71;
+  constexpr u32 kOpImageSampleImplicitLod = 87;
+  constexpr u32 kOpImageSampleExplicitLod = 88;
+  constexpr u32 kOpFDiv = 136;
+  constexpr u32 kDecorationNoContraction = 42;
+  constexpr u32 kNMin = 79;
+  ArithmeticCounts counts;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    counts.zero_checks += opcode == kOpExtInst && words[i + 4] == kNMin;
+    counts.no_contraction += opcode == kOpDecorate && words[i + 2] == kDecorationNoContraction;
+    counts.implicit_lod_samples += opcode == kOpImageSampleImplicitLod;
+    counts.explicit_lod_samples += opcode == kOpImageSampleExplicitLod;
+    counts.divisions += opcode == kOpFDiv;
+    i += count;
+  }
+  return counts;
+}
+
+ArithmeticCounts CountPixelArithmetic(std::span<const u32> ucode, bool fast_pixel_shaders) {
+  return CountArithmetic(Translate(
+      rex::gpu::SPIRVShaderTranslator::Features(true), ucode, rex::xenos::ShaderType::kPixel, false,
+      rex::gpu::Shader::HostVertexShaderType::kVertex, 0, fast_pixel_shaders));
+}
+
+/**
+ * A pixel shader of one exec_end: rcp r1.x, r0.x or max r1, r0, r0, then mul with a destination
+ * and the export bit, r0, r1.
+ */
+std::array<u32, 9> MultiplyUcode(bool by_reciprocal, u32 destination = 2, u32 export_data = 0) {
+  constexpr u32 kMul = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMul);
+  constexpr u32 kRcp = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kRcp);
+  constexpr u32 kRetainPrev = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kRetainPrev);
+  std::array<u32, 9> ucode{};
+  ucode[0] = 1 | (2 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = by_reciprocal ? (1 << 8) | (0b1111 << 20) | (kRcp << 26)
+                           : 1 | (0b1111 << 16) | (kRetainPrev << 26);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  ucode[6] = destination | (export_data << 15) | (0b0001 << 16) | (kRetainPrev << 26);
+  ucode[8] = (1 << 8) | (kMul << 24) | (u32{0b111} << 29);
+  return ucode;
+}
+
+/** Whether a module names a structure member so. */
+bool DeclaresMember(const std::vector<u32>& words, std::string_view name) {
+  constexpr u32 kOpMemberName = 6;
+  for (size_t i = 5; i < words.size();) {
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if ((words[i] & 0xFFFF) == kOpMemberName &&
+        name == reinterpret_cast<const char*>(&words[i + 3])) {
+      return true;
+    }
+    i += count;
+  }
+  return false;
+}
+
+/** A pixel shader of one tfetch2D r1, r0.xy, tf0 with a computed LOD and an X offset. */
+std::array<u32, 6> TextureFetchUcode(u32 offset_x = 0) {
+  constexpr u32 kTextureFetch = std::to_underlying(rex::xenos::ucode::FetchOpcode::kTextureFetch);
+  constexpr u32 k2D = std::to_underlying(rex::xenos::FetchOpDimension::k2D);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = kTextureFetch | (1 << 12) | (1 << 19) | (0b0100 << 26);
+  // Filters and anisotropy of the fetch constant, use_comp_lod.
+  ucode[4] = 0b011'010'001'000 | (0b11 << 12) | (0b11 << 14) | (0b11 << 16) | (0b111 << 18) |
+             (0b11 << 24) | (0b11 << 26) | (1 << 28);
+  ucode[5] = (k2D << 14) | (offset_x << 16);
+  return ucode;
+}
+
 }  // namespace
+
+REX_TEST_CASE(
+    "Fast pixel shaders check for a zero operand only beside a value that may be infinite",
+    "[gpu]") {
+  for (bool by_reciprocal : {false, true}) {
+    const auto ucode = MultiplyUcode(by_reciprocal);
+    const ArithmeticCounts exact = CountPixelArithmetic(ucode, false);
+    const ArithmeticCounts fast = CountPixelArithmetic(ucode, true);
+    CHECK(exact.zero_checks == 1);
+    CHECK(fast.zero_checks == u32{by_reciprocal});
+    CHECK(fast.no_contraction < exact.no_contraction);
+  }
+}
+
+REX_TEST_CASE("Pixel shaders that write depth are not made fast", "[gpu]") {
+  constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
+  const auto ucode = MultiplyUcode(false, kDepth, 1);
+  const rex::gpu::SPIRVShaderTranslator::Features features(true);
+  constexpr auto kVertex = rex::gpu::Shader::HostVertexShaderType::kVertex;
+  CHECK(Translate(features, ucode, rex::xenos::ShaderType::kPixel, false, kVertex, 0, true) ==
+        Translate(features, ucode, rex::xenos::ShaderType::kPixel, false, kVertex, 0, false));
+}
+
+REX_TEST_CASE("Vertex shaders are not made fast", "[gpu]") {
+  const auto ucode = MultiplyUcode(false);
+  const rex::gpu::SPIRVShaderTranslator::Features features(true);
+  constexpr auto kVertex = rex::gpu::Shader::HostVertexShaderType::kVertex;
+  CHECK(Translate(features, ucode, rex::xenos::ShaderType::kVertex, false, kVertex, 0, true) ==
+        Translate(features, ucode, rex::xenos::ShaderType::kVertex, false, kVertex, 0, false));
+}
+
+REX_TEST_CASE("Fast pixel shaders sample 2D textures with an implicit LOD", "[gpu]") {
+  const auto ucode = TextureFetchUcode();
+  const ArithmeticCounts exact = CountPixelArithmetic(ucode, false);
+  const ArithmeticCounts fast = CountPixelArithmetic(ucode, true);
+  CHECK(exact.implicit_lod_samples == 0);
+  CHECK(exact.explicit_lod_samples == 2);
+  CHECK(fast.implicit_lod_samples == 2);
+  CHECK(fast.explicit_lod_samples == 0);
+}
+
+REX_TEST_CASE("Fast pixel shaders multiply texture offsets by the size's reciprocal", "[gpu]") {
+  // Half a texel in X; both coordinates also take the translator's rounding offset.
+  const auto ucode = TextureFetchUcode(1);
+  CHECK(CountPixelArithmetic(ucode, false).divisions == 2);
+  CHECK(CountPixelArithmetic(ucode, true).divisions == 0);
+}
+
+REX_TEST_CASE("Only fast pixel shaders declare the texture fetch values", "[gpu]") {
+  const auto ucode = TextureFetchUcode();
+  constexpr auto kVertex = rex::gpu::Shader::HostVertexShaderType::kVertex;
+  for (rex::xenos::ShaderType type :
+       {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    for (bool fast : {false, true}) {
+      const std::vector<u32> words = Translate(rex::gpu::SPIRVShaderTranslator::Features(true),
+                                               ucode, type, false, kVertex, 0, fast);
+      const bool declared = fast && type == rex::xenos::ShaderType::kPixel;
+      CHECK(DeclaresMember(words, "texture_fetch_values") == declared);
+      CHECK(DeclaresMember(words, "texture_results_scaled") == declared);
+    }
+  }
+}
+
+REX_TEST_CASE("The texture fetch values are those of the fetch constant", "[gpu]") {
+  rex::gpu::SPIRVShaderTranslator::SystemConstants constants{};
+  rex::xenos::TextureFetch fetch{};
+  fetch.size_2d.width = 256 - 1;
+  fetch.size_2d.height = 128 - 1;
+  fetch.lod_bias = -48;
+  fetch.exp_adjust = -2;
+  CHECK(constants.SetTextureFetchValues(3, fetch));
+  CHECK_FALSE(constants.SetTextureFetchValues(3, fetch));
+  CHECK(constants.texture_fetch_values[3][0] == 1.0f / 256.0f);
+  CHECK(constants.texture_fetch_values[3][1] == 1.0f / 128.0f);
+  CHECK(constants.texture_fetch_values[3][2] == -1.5f);
+  CHECK(constants.texture_fetch_values[3][3] == 0.25f);
+  CHECK(constants.texture_results_scaled == 0b1000);
+
+  // Without an exponent, only an integer format scales the results.
+  fetch.exp_adjust = 0;
+  CHECK(constants.SetTextureFetchValues(3, fetch));
+  CHECK(constants.texture_fetch_values[3][3] == 1.0f);
+  CHECK(constants.texture_results_scaled == 0);
+  constants.texture_integer_scale_bits[3] = 1;
+  CHECK(constants.SetTextureFetchValues(3, fetch));
+  CHECK(constants.texture_results_scaled == 0b1000);
+}
 
 REX_TEST_CASE("A scalar kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
   // kills_eq r1.x, r0.w
@@ -862,8 +1042,12 @@ REX_TEST_CASE("The system constants follow the standard uniform buffer layout", 
   ucode[1] = kExecEnd << 12;
   for (rex::xenos::ShaderType type :
        {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
-    const std::vector<std::string> misaligned = MisalignedSystemConstants(Translate(ucode, type));
-    CAPTURE(misaligned);
-    CHECK(misaligned.empty());
+    for (bool fast_pixel_shaders : {false, true}) {
+      const std::vector<std::string> misaligned = MisalignedSystemConstants(Translate(
+          rex::gpu::SPIRVShaderTranslator::Features(true), ucode, type, false,
+          rex::gpu::Shader::HostVertexShaderType::kVertex, 0, fast_pixel_shaders));
+      CAPTURE(misaligned);
+      CHECK(misaligned.empty());
+    }
   }
 }

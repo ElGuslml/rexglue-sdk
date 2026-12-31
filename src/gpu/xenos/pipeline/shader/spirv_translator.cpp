@@ -10,8 +10,10 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -168,9 +170,39 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
                           : modification.pixel.dynamic_addressable_register_count;
 }
 
+bool SPIRVShaderTranslator::SystemConstants::SetTextureFetchValues(
+    u32 fetch_constant_index, const xenos::TextureFetch& fetch_constant) {
+  const f32 values[] = {
+      1.0f / static_cast<f32>(fetch_constant.size_2d.width + 1),
+      1.0f / static_cast<f32>(fetch_constant.size_2d.height + 1),
+      static_cast<f32>(fetch_constant.lod_bias) * (1.0f / 32.0f),
+      std::ldexp(1.0f, fetch_constant.exp_adjust),
+  };
+  const u32 bit = u32{1} << fetch_constant_index;
+  const bool scaled =
+      fetch_constant.exp_adjust || texture_integer_scale_bits[fetch_constant_index];
+  const u32 results_scaled = scaled ? texture_results_scaled | bit : texture_results_scaled & ~bit;
+  f32(&current)[4] = texture_fetch_values[fetch_constant_index];
+  if (texture_results_scaled == results_scaled && !std::memcmp(current, values, sizeof(values))) {
+    return false;
+  }
+  texture_results_scaled = results_scaled;
+  std::memcpy(current, values, sizeof(values));
+  return true;
+}
+
 void SPIRVShaderTranslator::StartTranslation() {
   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
                                             nullptr);
+
+  is_fast_pixel_shader_ = fast_pixel_shaders_ && !is_depth_only_fragment_shader_ &&
+                          IsPixelShader() && !GetCurrentShader().IsDepthWritten() &&
+                          !GetCurrentShader().GetMemExportEMWritten();
+  is_fast_straight_pixel_shader_ =
+      is_fast_pixel_shader_ && GetCurrentShader().GetLabelAddresses().empty();
+  if (is_fast_straight_pixel_shader_) {
+    finite_values_.Reset();
+  }
 
   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::CapabilityTessellation
                                                   : spv::CapabilityShader);
@@ -257,6 +289,12 @@ void SPIRVShaderTranslator::StartTranslation() {
   builder_->addDecoration(type_uint4_array_8, spv::DecorationArrayStride, sizeof(u32) * 4);
   static_assert(offsetof(SystemConstants, texture_integer_scale_bits) % 16 == 0,
                 "std140 requires 16-byte alignment for uint4 arrays");
+  spv::Id type_float4_array_32 = spv::NoResult;
+  if (is_fast_pixel_shader_) {
+    type_float4_array_32 =
+        builder_->makeArrayType(type_float4, builder_->makeUintConstant(32), sizeof(f32) * 4);
+    builder_->addDecoration(type_float4_array_32, spv::DecorationArrayStride, sizeof(f32) * 4);
+  }
   const SystemConstant system_constants[] = {
       {"flags", offsetof(SystemConstants, flags), type_uint},
       {"vertex_index_load_address", offsetof(SystemConstants, vertex_index_load_address),
@@ -311,21 +349,32 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_integer_scale_bits", offsetof(SystemConstants, texture_integer_scale_bits),
        type_uint4_array_8},
-      // Declared only with SetDynamicResolutionScale, so the other shaders stay as they were.
+      // Declared only with SetDynamicResolutionScale or in fast pixel shaders, so the other shaders
+      // stay as they were.
       {"texture_resolution_scale", offsetof(SystemConstants, texture_resolution_scale),
        type_float4},
       {"pixel_position_scale_reciprocal",
        offsetof(SystemConstants, pixel_position_scale_reciprocal), type_float2},
+      // Declared only in fast pixel shaders.
+      {"texture_results_scaled", offsetof(SystemConstants, texture_results_scaled), type_uint},
+      {"texture_fetch_values", offsetof(SystemConstants, texture_fetch_values),
+       type_float4_array_32},
   };
   static_assert(offsetof(SystemConstants, texture_resolution_scale) % (sizeof(f32) * 4) == 0,
                 "std140: a vec4 member is aligned to 16 bytes");
   static_assert(offsetof(SystemConstants, pixel_position_scale_reciprocal) % (sizeof(f32) * 2) == 0,
                 "std140: a vec2 member is aligned to 8 bytes");
-  static_assert(kSystemConstantPixelPositionScaleReciprocal + 1 ==
+  static_assert(offsetof(SystemConstants, texture_fetch_values) % (sizeof(f32) * 4) == 0,
+                "std140: a vec4 array is aligned to 16 bytes");
+  static_assert(kSystemConstantTextureFetchValues + 1 ==
                     sizeof(system_constants) / sizeof(system_constants[0]),
-                "the dynamic resolution scale's members are the last two");
+                "the fast pixel shaders' members are the last two");
+  static_assert(
+      kSystemConstantPixelPositionScaleReciprocal + 1 == kSystemConstantTextureResultsScaled,
+      "the dynamic resolution scale's members are the two before them");
   const size_t system_constant_count =
-      rex::CountOf(system_constants) - (dynamic_resolution_scale_ ? 0 : 2);
+      rex::CountOf(system_constants) -
+      (is_fast_pixel_shader_ ? 0 : (dynamic_resolution_scale_ ? 2 : 4));
   id_vector_temp_.clear();
   id_vector_temp_.reserve(system_constant_count);
   for (size_t i = 0; i < system_constant_count; ++i) {

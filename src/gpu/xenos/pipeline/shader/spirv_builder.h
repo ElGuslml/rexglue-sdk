@@ -35,6 +35,12 @@ class SPIRVBuilder : public spv::Builder {
   spv::Id CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id operand1, spv::Id operand2,
                        spv::Id operand3, spv::Id operand4);
 
+  /**
+   * With true, the NoContraction operations created from now on go without the decoration, so the
+   * driver may fuse a multiplication and an addition. False at first.
+   */
+  void SetContractionAllowed(bool allowed) { is_contraction_allowed_ = allowed; }
+
   spv::Id CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id, spv::Id operand);
   spv::Id CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
                                    spv::Id operand2);
@@ -133,6 +139,9 @@ class SPIRVBuilder : public spv::Builder {
 
     Branch current_branch_ = Branch::kSelection;
   };
+
+ private:
+  bool is_contraction_allowed_ = false;
 };
 
 }  // namespace rex::gpu

@@ -12,6 +12,7 @@
 #include <climits>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <utility>
 
@@ -27,6 +28,7 @@ namespace rex::gpu {
 void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
+  TrackFiniteValues(instr);
 
   u32 used_result_components = instr.result.GetUsedResultComponents();
   u32 needed_words =
@@ -419,6 +421,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
 void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
+  TrackFiniteValues(instr);
 
   StartNewBlockIfTerminated();
 
@@ -625,6 +628,24 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
+    // SetFastPixelShaders: what depends on the fetch constant alone, from the system constants.
+    const bool use_fetch_values =
+        is_fast_pixel_shader_ && instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch;
+    auto load_fetch_value = [&](int component) {
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureFetchValues));
+      id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(fetch_constant_index)));
+      id_vector_temp_.push_back(builder_->makeIntConstant(component));
+      return builder_->createLoad(
+          builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                      id_vector_temp_),
+          spv::NoPrecision);
+    };
+    // The reciprocal of the size is all that the offsets of normalized 2D coordinates take from it.
+    const bool use_size_reciprocal = use_fetch_values &&
+                                     instr.dimension == xenos::FetchOpDimension::k2D &&
+                                     !instr.attributes.unnormalized_coordinates;
+
     u32 size_needed_components = 0b000;
     bool data_is_3d_needed = false;
     if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
@@ -643,7 +664,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         }
       }
     } else {
-      size_needed_components |= offsets_not_zero;
+      if (!use_size_reciprocal) {
+        size_needed_components |= offsets_not_zero;
+      }
       switch (instr.dimension) {
         case xenos::FetchOpDimension::k1D:
           if (instr.attributes.unnormalized_coordinates) {
@@ -939,9 +962,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                               coordinate_ref, size_component);
         } else {
           if (component_offset != spv::NoResult) {
-            REX_ASSERT(size_component != spv::NoResult);
+            REX_ASSERT(use_size_reciprocal || size_component != spv::NoResult);
             spv::Id component_offset_normalized = builder_->CreateNoContractionBinOp(
-                spv::OpFDiv, type_float, component_offset, size_component);
+                use_size_reciprocal ? spv::OpFMul : spv::OpFDiv, type_float, component_offset,
+                use_size_reciprocal ? load_fetch_value(static_cast<int>(i)) : size_component);
             coordinate_ref = builder_->CreateNoContractionBinOp(
                 spv::OpFAdd, type_float, coordinate_ref, component_offset_normalized);
           }
@@ -1255,14 +1279,18 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         spv::Id fetch_constant_word_4_signed =
             builder_->createUnaryOp(spv::OpBitcast, type_int, fetch_constant_word_4);
 
-        spv::Id lod = builder_->CreateNoContractionBinOp(
-            spv::OpFMul, type_float,
-            builder_->createUnaryOp(
-                spv::OpConvertSToF, type_float,
-                builder_->createTriOp(spv::OpBitFieldSExtract, type_int,
-                                      fetch_constant_word_4_signed, builder_->makeUintConstant(12),
-                                      builder_->makeUintConstant(10))),
-            builder_->makeFloatConstant(1.0f / 32.0f));
+        spv::Id lod =
+            use_fetch_values
+                ? load_fetch_value(2)
+                : builder_->CreateNoContractionBinOp(
+                      spv::OpFMul, type_float,
+                      builder_->createUnaryOp(
+                          spv::OpConvertSToF, type_float,
+                          builder_->createTriOp(spv::OpBitFieldSExtract, type_int,
+                                                fetch_constant_word_4_signed,
+                                                builder_->makeUintConstant(12),
+                                                builder_->makeUintConstant(10))),
+                      builder_->makeFloatConstant(1.0f / 32.0f));
         if (instr.attributes.use_register_lod) {
           lod = builder_->CreateNoContractionBinOp(
               spv::OpFAdd, type_float, builder_->createLoad(var_main_tfetch_lod_, spv::NoPrecision),
@@ -1273,8 +1301,17 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               spv::OpFAdd, type_float, lod, builder_->makeFloatConstant(instr.attributes.lod_bias));
         }
 
+        // The host's own gradients and a bias (SetFastPixelShaders) are the same LOD as explicit
+        // gradients times 2^lod. Not with a register LOD: games set it far past the host's limit of
+        // the bias (maxSamplerLodBias, about 16), and the constant's and the instruction's biases
+        // reach that limit at most.
+        const bool use_implicit_lod = is_fast_straight_pixel_shader_ && use_computed_lod &&
+                                      instr.dimension == xenos::FetchOpDimension::k2D &&
+                                      !instr.attributes.use_register_lod &&
+                                      !instr.attributes.use_register_gradients;
+
         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
-        if (use_computed_lod) {
+        if (use_computed_lod && !use_implicit_lod) {
           // The LOD is applied as a scale of the gradients, 2^lod, so it is clamped first: a
           // register LOD far outside the mip range (555307D5 sets 150 to read a cube map's smallest
           // mip) makes the scale infinite, and an infinite scale times a zero derivative makes NaN
@@ -1723,6 +1760,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, gradient_length,
                                                    texels_per_unit));
             sample_operands_mask = spv::ImageOperandsLodMask;
+          } else if (use_implicit_lod) {
+            texture_parameters.bias = lod;
+            // createTextureCall adds the bias to the mask itself.
+            sample_operands_mask = spv::ImageOperandsMaskNone;
           } else if (use_computed_lod) {
             texture_parameters.gradX = gradients_h;
             texture_parameters.gradY = gradients_v;
@@ -1886,6 +1927,25 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
+        // SetFastPixelShaders: most textures scale nothing, and skip all that follows.
+        std::optional<SPIRVBuilder::IfBuilder> if_results_scaled;
+        spv::Id unscaled_result[4] = {};
+        if (use_fetch_values) {
+          id_vector_temp_.clear();
+          id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureResultsScaled));
+          spv::Id results_scaled = builder_->createBinOp(
+              spv::OpBitwiseAnd, type_uint,
+              builder_->createLoad(
+                  builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                              id_vector_temp_),
+                  spv::NoPrecision),
+              builder_->makeUintConstant(u32{1} << fetch_constant_index));
+          if_results_scaled.emplace(
+              builder_->createBinOp(spv::OpINotEqual, type_bool, results_scaled, const_uint_0_),
+              spv::SelectionControlDontFlattenMask, *builder_);
+          std::copy(std::begin(result), std::end(result), std::begin(unscaled_result));
+        }
+
         // num_format is applied after signs and gamma. Fixed-point textures sample as
         // normalized host values, so an integer num_format scales them back to guest
         // integer units here. Ported from Xenia Canary d119505289.
@@ -1948,10 +2008,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
-        spv::Id result_exponent_bias = builder_->CreateBinBuiltinCall(
-            type_float, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1,
-            builder_->createTriOp(spv::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
-                                  builder_->makeUintConstant(13), builder_->makeUintConstant(6)));
+        spv::Id result_exponent_bias =
+            use_fetch_values
+                ? load_fetch_value(3)
+                : builder_->CreateBinBuiltinCall(
+                      type_float, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1,
+                      builder_->createTriOp(
+                          spv::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
+                          builder_->makeUintConstant(13), builder_->makeUintConstant(6)));
         {
           u32 result_remaining_components = used_result_nonzero_components;
           u32 result_component_index;
@@ -1959,6 +2023,17 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             result_remaining_components &= ~(UINT32_C(1) << result_component_index);
             result[result_component_index] = builder_->CreateNoContractionBinOp(
                 spv::OpFMul, type_float, result[result_component_index], result_exponent_bias);
+          }
+        }
+
+        if (if_results_scaled) {
+          if_results_scaled->MakeEndIf();
+          u32 result_remaining_components = used_result_nonzero_components;
+          u32 result_component_index;
+          while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
+            result_remaining_components &= ~(UINT32_C(1) << result_component_index);
+            result[result_component_index] = if_results_scaled->CreateMergePhi(
+                result[result_component_index], unscaled_result[result_component_index]);
           }
         }
       }
