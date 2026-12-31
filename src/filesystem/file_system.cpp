@@ -415,7 +415,8 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
                         {},
                         mounts.provider,
                         mounts.vfs_overlays,
-                        mounts.vfs_write_overlay};
+                        mounts.vfs_write_overlay,
+                        mounts.stream_read_ahead};
   if (auto mounted = MountWithScratch(game_entry, mounts.scratch_root); !mounted) {
     return Err(BuildError(CodeOf(mounted.error()), std::format("game source cannot be mounted, {}",
                                                                mounted.error().message)));

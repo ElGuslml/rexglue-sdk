@@ -32,18 +32,27 @@ bool IsHostName(std::string_view name) {
 
 class HostStream final : public NodeStream {
  public:
-  HostStream(Access access, std::unique_ptr<HostFile> file)
-      : access_(access), file_(std::move(file)) {}
+  HostStream(Access access, std::unique_ptr<HostFile> file, std::shared_ptr<ReadAhead> read_ahead)
+      : access_(access),
+        file_(std::move(file)),
+        read_ahead_(std::move(read_ahead)),
+        streams_(read_ahead_ ? std::make_shared<StreamedFile>(file_->GetPath(),
+                                                              read_ahead_->GetWindow())
+                             : nullptr) {}
 
   [[nodiscard]] Result<size_t> Read(std::span<u8> buffer, u64 offset) override {
     if (!CanRead(access_)) {
       return Err<size_t>(
           BuildError(FileSystemError::kAccessDenied, "the file was opened without read"));
     }
+    const auto begin = read_ahead_ ? StreamTracker::Clock::now() : StreamTracker::Clock::time_point{};
     REX_TRY(const size_t count, file_->Read(offset, buffer));
     if (count == 0 && !buffer.empty()) {
       return Err<size_t>(
           BuildError(FileSystemError::kEndOfFile, "read starts at or past the end of the file"));
+    }
+    if (read_ahead_) {
+      read_ahead_->OnRead(streams_, offset, count, begin, StreamTracker::Clock::now());
     }
     return count;
   }
@@ -89,12 +98,18 @@ class HostStream final : public NodeStream {
   Access access_;
   std::unique_ptr<HostFile> file_;
   std::unique_ptr<memory::MappedMemory> map_;
+  std::shared_ptr<ReadAhead> read_ahead_;
+  std::shared_ptr<StreamedFile> streams_; /**< Null for none. */
 };
 
 }  // namespace
 
-HostLayer::HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping)
-    : root_(std::move(root)), writable_(writable), hides_bookkeeping_(hides_bookkeeping) {}
+HostLayer::HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping,
+                     u64 read_ahead)
+    : root_(std::move(root)),
+      writable_(writable),
+      hides_bookkeeping_(hides_bookkeeping),
+      read_ahead_(read_ahead ? std::make_shared<ReadAhead>(read_ahead) : nullptr) {}
 
 VolumeStat HostLayer::GetVolume() const {
   return {"STFS", 0, 255, kAllocationUnits, kAllocationUnits, 1, kBytesPerSector};
@@ -177,7 +192,8 @@ Result<std::vector<LayerEntry>> HostLayer::List(std::string_view path) {
 
 Result<std::unique_ptr<NodeStream>> HostLayer::Open(std::string_view path, Access access) {
   REX_TRY(std::unique_ptr<HostFile> file, HostFile::OpenExisting(HostPath(path), access));
-  return std::unique_ptr<NodeStream>(std::make_unique<HostStream>(access, std::move(file)));
+  return std::unique_ptr<NodeStream>(std::make_unique<HostStream>(
+      access, std::move(file), CanWrite(access) ? nullptr : read_ahead_));
 }
 
 Result<LayerEntry> HostLayer::Create(std::string_view path, FileAttributes attributes) {

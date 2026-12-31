@@ -277,7 +277,8 @@ Result<void> TitleState::LoadKernel() {
              .vfs_write_overlay = game_vfs_write_overlay_root_,
              .scratch_root = scratch_root,
              .update_root = update_data_root_,
-             .game_flags = game_flags_});
+             .game_flags = game_flags_,
+             .stream_read_ahead = u64{GetKernelSettings().stream_read_ahead_mb.Get()} << 20});
         !mounted) {
       return fail(X_STATUS_UNSUCCESSFUL, mounted.error().message);
     }

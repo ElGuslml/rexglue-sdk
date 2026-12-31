@@ -152,6 +152,7 @@ add_executable(
   filesystem/overlay_test.cpp
   filesystem/overwrite_test.cpp
   filesystem/providers_test.cpp
+  filesystem/read_ahead_test.cpp
   filesystem/rename_test.cpp
   filesystem/wildcard_test.cpp
   filesystem/write_overlay_test.cpp

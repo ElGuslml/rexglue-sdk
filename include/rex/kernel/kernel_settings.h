@@ -27,6 +27,12 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
   REX_SETTING(u32, license_mask, 0, "Content license mask", kLockedInGame);
   REX_SETTING(std::string, command_line, "", "Arguments the title sees after default.xex",
               kLockedInGame);
+  REX_SETTING(u32, stream_read_ahead_mb, 8,
+              "Read this many MB ahead, on another thread, of a game file the title reads in order "
+              "with pauses between (music, a video): a title that reads it on the thread that draws "
+              "waits for the disk otherwise, about 0.1 s for a hard disk that stopped meanwhile. For "
+              "a game in a folder. 0: off",
+              Range{0, 64}, kLockedInGame);
   REX_SETTING(bool, signin_ui_cancel, false,
               "XamShowSigninUI acts as the system's sign-in UI closed without signing anyone in "
               "(XN_SYS_UI on, then off), as when the player cancels it on the console, instead of "

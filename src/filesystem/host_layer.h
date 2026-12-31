@@ -21,6 +21,7 @@
 
 #include "filesystem/host_file.h"
 #include "filesystem/layer.h"
+#include "filesystem/read_ahead.h"
 
 namespace rex::filesystem {
 
@@ -32,8 +33,10 @@ class HostLayer final : public Layer {
    * @param writable True to create, write, move and remove files.
    * @param hides_bookkeeping True to hide the whiteout file and the copies in progress of a write
    *        folder from List and Stat.
+   * @param read_ahead The bytes to read ahead of a file the title reads as a stream, 0 for none.
    */
-  HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping);
+  HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping,
+            u64 read_ahead = 0);
 
   [[nodiscard]] bool IsWritable() const override { return writable_; }
   [[nodiscard]] bool CanChange() const override { return true; }
@@ -57,6 +60,7 @@ class HostLayer final : public Layer {
   std::filesystem::path root_;
   bool writable_;
   bool hides_bookkeeping_;
+  std::shared_ptr<ReadAhead> read_ahead_; /**< Null for none. Shared with the open files. */
 };
 
 }  // namespace rex::filesystem

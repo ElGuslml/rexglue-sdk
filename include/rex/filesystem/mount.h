@@ -82,6 +82,8 @@ struct StandardMounts {
   std::filesystem::path update_root;
   /** kWritable lets a folder game root accept writes in place. */
   MountFlags game_flags = MountFlags::kNone;
+  /** MountEntry::stream_read_ahead of the game's folder. */
+  u64 stream_read_ahead = 0;
 };
 
 struct MountEntry {
@@ -104,6 +106,11 @@ struct MountEntry {
    * ignores it and takes its writes in place when flags holds kWritable.
    */
   std::filesystem::path vfs_write_overlay;
+  /**
+   * A host folder's: the bytes kept read ahead, on another thread, of a file the title reads in
+   * order with pauses between (music, a video), so that it does not wait for the disk. 0 for none.
+   */
+  u64 stream_read_ahead = 0;
 };
 
 }  // namespace rex::filesystem

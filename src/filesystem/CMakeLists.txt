@@ -12,6 +12,7 @@ add_library(
   null_layer.cpp
   provider.cpp
   provider_layer.cpp
+  read_ahead.cpp
   stfs.cpp
   svod.cpp
   wildcard.cpp
