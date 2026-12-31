@@ -67,10 +67,24 @@ class DrawExtentEstimator {
    *
    * @param vertex_shader Vertex shader with analyzed ucode.
    * @param constant_z_out Receives the screen-space depth if all vertices have the same one.
+   * @param check_facing With face culling on, decide by the side the primitive shows; otherwise a
+   *                     draw with culling is never proven.
    * @return False whenever coverage cannot be proven.
    */
   bool GetCoverageRectangle(const Shader& vertex_shader, u32 width, u32 height,
-                            CoverageRectangle& rectangle_out, std::optional<f32>& constant_z_out);
+                            CoverageRectangle& rectangle_out, std::optional<f32>& constant_z_out,
+                            bool check_facing = false);
+
+  /**
+   * Finds the coordinates an interpolator's x and y give across the draw the last
+   * GetCoverageRectangle proved, when the primitive is a rectangle and they are one too: x changes
+   * only along the target's X, y only along its Y, without perspective.
+   *
+   * @param coordinates_out x at the target's left edge and its change per pixel, then y at the top
+   *                        edge and its change per pixel.
+   * @return False when they vary in any other way.
+   */
+  bool GetCoverageCoordinates(u32 interpolator, f64 coordinates_out[4]) const;
 
   /**
    * Runs a pixel shader whose color outputs don't depend on the pixel on the CPU.
@@ -165,6 +179,16 @@ class DrawExtentEstimator {
    */
   u32 constant_interpolator_mask_ = 0;
   f32 constant_interpolators_[16][4] = {};
+
+  /**
+   * The vertices of the last GetCoverageRectangle in the order drawn, for GetCoverageCoordinates:
+   * their positions on the target, their W, and their interpolators' x and y. None if it failed.
+   */
+  u32 vertex_count_ = 0;
+  f64 vertex_positions_[4][2] = {};
+  f32 vertex_ws_[4] = {};
+  u32 vertex_interpolator_mask_ = 0;
+  f32 vertex_interpolators_[4][16][2] = {};
 };
 
 }  // namespace rex::gpu

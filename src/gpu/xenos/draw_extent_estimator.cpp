@@ -324,13 +324,16 @@ void DrawExtentEstimator::ColorExportSink::Export(xenos::ucode::ExportRegister e
 
 bool DrawExtentEstimator::GetCoverageRectangle(const Shader& vertex_shader, u32 width, u32 height,
                                                CoverageRectangle& rectangle_out,
-                                               std::optional<f32>& constant_z_out) {
+                                               std::optional<f32>& constant_z_out,
+                                               bool check_facing) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = register_file_;
 
   constant_z_out.reset();
   constant_interpolator_mask_ = 0;
+  vertex_count_ = 0;
+  vertex_interpolator_mask_ = 0xFFFF;
   if (!width || !height) {
     return false;
   }
@@ -386,7 +389,7 @@ bool DrawExtentEstimator::GetCoverageRectangle(const Shader& vertex_shader, u32 
   // Culling and polygon mode can leave the primitive undrawn or drawn as lines or points.
   auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
   if (!is_rectangle) {
-    if (pa_su_sc_mode_cntl.cull_front || pa_su_sc_mode_cntl.cull_back) {
+    if (!check_facing && (pa_su_sc_mode_cntl.cull_front || pa_su_sc_mode_cntl.cull_back)) {
       return false;
     }
     if (pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode &&
@@ -537,6 +540,13 @@ bool DrawExtentEstimator::GetCoverageRectangle(const Shader& vertex_shader, u32 
         constant_interpolator_mask_ &= ~(static_cast<u32>(1) << j);
       }
     }
+    for (u32 j = 0; j < 16; ++j) {
+      if ((position_export_sink.GetInterpolatorMask(j) & 0b0011) != 0b0011) {
+        vertex_interpolator_mask_ &= ~(static_cast<u32>(1) << j);
+      }
+      std::memcpy(vertex_interpolators_[i][j], position_export_sink.GetInterpolator(j),
+                  sizeof(f32) * 2);
+    }
     u32 position_mask = position_export_sink.GetPositionMask();
     const f32* position = position_export_sink.GetPosition();
     if ((position_mask & 0b0011) != 0b0011) {
@@ -590,12 +600,17 @@ bool DrawExtentEstimator::GetCoverageRectangle(const Shader& vertex_shader, u32 
     }
     vertices[i][0] = x;
     vertices[i][1] = y;
+    vertex_positions_[i][0] = x;
+    vertex_positions_[i][1] = y;
+    vertex_ws_[i] = pa_cl_vte_cntl.vtx_xy_fmt ? 1.0f : position[3];
   }
   shader_interpreter_.SetExportSink(nullptr);
   if (!vertices_ok) {
     constant_interpolator_mask_ = 0;
     return false;
   }
+
+  const u32 drawn_vertex_count = vertex_count;
 
   // The polygon: the triangle; for a rectangle, the parallelogram completed by mirroring the vertex
   // opposite to the longest edge (the diagonal) across it, as the host rectangle list expansion
@@ -658,6 +673,14 @@ bool DrawExtentEstimator::GetCoverageRectangle(const Shader& vertex_shader, u32 
   if (!(std::fabs(area2) > 0.0)) {
     return false;
   }
+  if (!is_rectangle) {
+    // The side shown: with Y down, a counterclockwise polygon has a negative area here. It is the
+    // same for every triangle of a convex polygon.
+    bool is_front = (area2 < 0.0) == (pa_su_sc_mode_cntl.face == 0);
+    if (is_front ? pa_su_sc_mode_cntl.cull_front : pa_su_sc_mode_cntl.cull_back) {
+      return false;
+    }
+  }
 
   // Sample positions are strictly inside the pixel squares, so a closed convex polygon containing
   // the corners of a rectangle of pixels covers all their samples regardless of the fill rules.
@@ -719,6 +742,45 @@ bool DrawExtentEstimator::GetCoverageRectangle(const Shader& vertex_shader, u32 
   rectangle_out.height = static_cast<u32>(bottom - top);
   if (z_constant) {
     constant_z_out = z_value;
+  }
+  if (axis_aligned) {
+    vertex_count_ = drawn_vertex_count;
+  }
+  return true;
+}
+
+bool DrawExtentEstimator::GetCoverageCoordinates(u32 interpolator, f64 coordinates_out[4]) const {
+  if (!vertex_count_ || interpolator >= 16 ||
+      !(vertex_interpolator_mask_ & (static_cast<u32>(1) << interpolator))) {
+    return false;
+  }
+  for (u32 i = 1; i < vertex_count_; ++i) {
+    if (vertex_ws_[i] != vertex_ws_[0]) {
+      return false;
+    }
+  }
+  for (u32 axis = 0; axis < 2; ++axis) {
+    // The two ends along the axis, which any two vertices apart give; the others must agree.
+    u32 low = 0, high = 0;
+    for (u32 i = 1; i < vertex_count_; ++i) {
+      low = vertex_positions_[i][axis] < vertex_positions_[low][axis] ? i : low;
+      high = vertex_positions_[i][axis] > vertex_positions_[high][axis] ? i : high;
+    }
+    f64 start = vertex_positions_[low][axis];
+    f64 length = vertex_positions_[high][axis] - start;
+    if (!(length > 0.0)) {
+      return false;
+    }
+    f64 first = vertex_interpolators_[low][interpolator][axis];
+    f64 change = (vertex_interpolators_[high][interpolator][axis] - first) / length;
+    for (u32 i = 0; i < vertex_count_; ++i) {
+      f64 expected = first + (vertex_positions_[i][axis] - start) * change;
+      if (!(std::fabs(vertex_interpolators_[i][interpolator][axis] - expected) <= 1e-6)) {
+        return false;
+      }
+    }
+    coordinates_out[axis * 2] = first - start * change;
+    coordinates_out[axis * 2 + 1] = change;
   }
   return true;
 }
