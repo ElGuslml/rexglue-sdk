@@ -57,6 +57,11 @@ set(REXSYSTEM_SOURCES
 )
 
 add_library(rexruntime SHARED ${REXSYSTEM_SOURCES})
+if(WIN32)
+    target_sources(rexruntime PRIVATE ../input/midi/input_capabilities.rc)
+    set_source_files_properties(../input/midi/input_capabilities.rc PROPERTIES
+        COMPILE_OPTIONS "/I${REXGLUE_ROOT}/src/input/midi")
+endif()
 add_library(rex::runtime ALIAS rexruntime)
 add_library(rex::system ALIAS rexruntime)
 add_library(rex::kernel ALIAS rexruntime)

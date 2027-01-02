@@ -22,6 +22,8 @@ add_executable(unit_tests
     system/steam_bridge_test.cpp
     system/upnp_test.cpp
     input/input_assignment_test.cpp
+    input/midi_drums_test.cpp
+    input/midi_assignment_test.cpp
     input/mnk_binds_test.cpp
     codegen/codegen_writer_test.cpp
     codegen/output_partition_test.cpp

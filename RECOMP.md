@@ -191,3 +191,8 @@ Features a game turns on from its own code (a `[[midasm_hook]]` that calls them)
   for every game, then force-push it.
 - **Patch files** for someone who wants them on another checkout of the SDK:
   `git format-patch bd833a2..recomp`.
+
+
+## Proposed: MIDI drum input backport
+
+The SDK owns MIDI device lifetime, note/pulse processing, layout parsing and keyboard/player assignment (`src/input/midi`, `src/input/sdl/midi_input`). Empty settings preserve existing input behavior. The runtime advertises a versioned capability resource for independently updated launchers. See `src/input/midi/README.md` for the protocol, limits and tests.

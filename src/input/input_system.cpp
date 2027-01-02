@@ -22,6 +22,8 @@
 #include <rex/input/input_system.h>
 #include <rex/input/mnk/mnk_input_driver.h>
 #include <rex/input/nop/nop_input_driver.h>
+
+#include "midi/midi_drums_driver.h"
 #include <rex/input/sdl/sdl_input_driver.h>
 #include <rex/input/state_merge.h>
 #include <rex/input/tap_strum.h>
@@ -422,6 +424,12 @@ DeviceId InputSystem::ChooseDeviceForUser(uint32_t user_index) const {
   if (ids.empty()) {
     return DeviceId::kInvalid;
   }
+  // A MIDI kit and its menu keyboard speak as one drum kit, even when the
+  // keyboard was used last. Other users retain their normal physical device.
+  for (DeviceId id : ids) {
+    const auto* info = DeviceInfoFor(id);
+    if (info && info->with_keyboard) return id;
+  }
   // Prefer the pad in hand, so button glyphs follow it rather than whichever
   // device enumerated first.
   DeviceId chosen = active_devices_.Active(user_index);
@@ -733,7 +741,7 @@ X_RESULT InputSystem::GetStateForUI(uint32_t user_index, X_INPUT_STATE* out_stat
     if (song_layout && !song) {
       continue;
     }
-    if (info && PlayAsGuitar(*info, &state.gamepad)) {
+    if (info && !(chosen && chosen->with_keyboard) && PlayAsGuitar(*info, &state.gamepad)) {
       whammy = true;
       whammy_rx = std::max<int32_t>(whammy_rx, state.gamepad.thumb_rx);
     }
@@ -1064,6 +1072,8 @@ std::unique_ptr<InputSystem> CreateDefaultInputSystem(bool tool_mode) {
         input->AddDriver(std::move(sdl_driver));
       }
     }
+
+    AddMidiDrumsDrivers(input.get());
 
     // MnK driver (keyboard/mouse -> controller emulation)
     auto mnk_driver = std::make_unique<mnk::MnkInputDriver>(nullptr, 0);
