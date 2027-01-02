@@ -9,6 +9,8 @@
  * @modified    Tom Clay & Rien Gupta, 2026 - Adapted for ReXGlue runtime (POSIX + macOS)
  */
 
+#include <cerrno>
+#include <cstring>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -81,8 +83,10 @@ class PosixMappedMemory : public MappedMemory {
       data_ = nullptr;
     }
     if (file_descriptor_ >= 0) {
-      if (truncate_size) {
-        ftruncate(file_descriptor_, static_cast<off_t>(truncate_size));
+      if (truncate_size && ftruncate(file_descriptor_, static_cast<off_t>(truncate_size)) != 0) {
+        // The file keeps its mapped length: said, as nothing here can be returned to the caller.
+        REXLOG_ERROR("Unable to truncate a mapped file to {} bytes: {}", truncate_size,
+                     std::strerror(errno));
       }
       close(file_descriptor_);
       file_descriptor_ = -1;
